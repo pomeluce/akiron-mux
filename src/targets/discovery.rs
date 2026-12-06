@@ -215,35 +215,55 @@ fn discover_wsl_targets(local_runner: Arc<dyn CommandRunner>) -> (Vec<Target>, V
         .collect();
     let distro_names: BTreeSet<String> = distros.iter().map(|distro| distro.name.clone()).collect();
     for distro in distros {
-        let user = run_wsl(&local_runner, &["-d", &distro.name, "--", "id", "-un"])
-            .ok()
-            .filter(|output| output.success())
-            .map(|output| output.stdout.trim().to_owned())
-            .filter(|user| !user.is_empty());
-        let home = run_wsl(&local_runner, &["-d", &distro.name, "--", "sh", "-c", "printf %s \"$HOME\""])
+        let user = run_wsl(
+            &local_runner,
+            &[
+                "-d",
+                &distro.name,
+                "--exec",
+                "/bin/sh",
+                "-c",
+                "PATH=\"$PATH:/run/current-system/sw/bin:/usr/bin:/bin\"; id -un",
+            ],
+        )
+        .ok()
+        .filter(|output| output.success())
+        .map(|output| output.stdout.trim().to_owned())
+        .filter(|user| !user.is_empty());
+        let home = run_wsl(&local_runner, &["-d", &distro.name, "--exec", "/bin/sh", "-c", "printf %s \"$HOME\""])
             .ok()
             .filter(|output| output.success())
             .map(|output| output.stdout.trim().to_owned())
             .filter(|home| home.starts_with('/'));
 
-        let (os_name, arch) = run_wsl(&local_runner, &["-d", &distro.name, "--", "uname", "-sm"])
-            .ok()
-            .filter(|output| output.success())
-            .map(|output| {
-                let mut parts = output.stdout.split_whitespace();
-                (parts.next().map(str::to_lowercase), parts.next().map(ToOwned::to_owned))
-            })
-            .unwrap_or((None, None));
+        let (os_name, arch) = run_wsl(
+            &local_runner,
+            &[
+                "-d",
+                &distro.name,
+                "--exec",
+                "/bin/sh",
+                "-c",
+                "PATH=\"$PATH:/run/current-system/sw/bin:/usr/bin:/bin\"; uname -sm",
+            ],
+        )
+        .ok()
+        .filter(|output| output.success())
+        .map(|output| {
+            let mut parts = output.stdout.split_whitespace();
+            (parts.next().map(str::to_lowercase), parts.next().map(ToOwned::to_owned))
+        })
+        .unwrap_or((None, None));
 
         let install_id = run_wsl(
             &local_runner,
             &[
                 "-d",
                 &distro.name,
-                "--",
-                "sh",
+                "--exec",
+                "/bin/sh",
                 "-c",
-                "cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null",
+                "PATH=\"$PATH:/run/current-system/sw/bin:/usr/bin:/bin\"; cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null",
             ],
         )
         .ok()

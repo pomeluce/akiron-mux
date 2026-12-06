@@ -315,7 +315,12 @@ impl Palette
 
 pub fn palette(light: bool, reduce_transparency: bool) -> Palette
 {
-    match (light, reduce_transparency) {
+    palette_for_platform(light, reduce_transparency, cfg!(target_os = "windows"))
+}
+
+pub(crate) fn palette_for_platform(light: bool, reduce_transparency: bool, is_windows: bool) -> Palette
+{
+    let mut p = match (light, reduce_transparency) {
         (true, true) => Palette {
             light: true,
             opaque: true,
@@ -436,7 +441,15 @@ pub fn palette(light: bool, reduce_transparency: bool) -> Palette
             warning: hsla(43. / 360., 0.96, 0.56, 1.),
             danger: hsla(0. / 360., 0.91, 0.71, 1.),
         },
+    };
+    if is_windows && !reduce_transparency {
+        p.background = if light {
+            hsla(215. / 360., 0.30, 0.96, 0.94)
+        } else {
+            hsla(222. / 360., 0.25, 0.105, 0.92)
+        };
     }
+    p
 }
 
 pub fn liquid_glass_shadows(p: Palette, elevated: bool) -> Vec<BoxShadow>
@@ -772,5 +785,18 @@ mod tests
         assert_eq!(parse_kde_font_family("PingFang SC,11,-1,5,50,0,0,0,0,0"), Some("PingFang SC".to_owned()));
         assert_eq!(parse_kde_font_family("Noto Sans"), Some("Noto Sans".to_owned()));
         assert_eq!(parse_kde_font_family(""), None);
+    }
+
+    #[test]
+    fn windows_translucent_background_is_cohesive()
+    {
+        use super::palette_for_platform;
+
+        assert!(palette_for_platform(true, false, true).background.a >= 0.92);
+        assert!(palette_for_platform(false, false, true).background.a >= 0.90);
+        assert_eq!(palette_for_platform(true, true, true).background.a, 1.0);
+        assert_eq!(palette_for_platform(false, true, true).background.a, 1.0);
+        assert!((palette_for_platform(true, false, false).background.a - 0.78).abs() < 1e-6);
+        assert!((palette_for_platform(false, false, false).background.a - 0.68).abs() < 1e-6);
     }
 }

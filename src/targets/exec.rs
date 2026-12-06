@@ -702,8 +702,11 @@ mod tests
         assert!(script.contains("-lic"));
         assert!(!script.contains("grep -E"));
 
-        let syntax = std::process::Command::new("/bin/sh").args(["-n", "-c", script]).output().unwrap();
-        assert!(syntax.status.success(), "sh -n stderr: {}", String::from_utf8_lossy(&syntax.stderr));
+        #[cfg(unix)]
+        {
+            let syntax = std::process::Command::new("/bin/sh").args(["-n", "-c", script]).output().unwrap();
+            assert!(syntax.status.success(), "sh -n stderr: {}", String::from_utf8_lossy(&syntax.stderr));
+        }
     }
 
     fn sample_wsl_target() -> Target
@@ -944,6 +947,7 @@ mod tests
         assert!(!is_windows_absolute("relative/tool.exe"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn unix_path_bootstrap_preserves_native_order_and_syntax()
     {

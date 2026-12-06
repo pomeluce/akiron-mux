@@ -716,6 +716,8 @@ pub struct ToolDetection
     pub config_paths: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_notes: Vec<String>,
     #[serde(default)]
     pub checked_at: Option<String>,
     #[serde(flatten, default)]

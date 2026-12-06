@@ -33,6 +33,7 @@ pub fn export(store: &ConfigStore, config: &AppConfig) -> Result<PathBuf>
                     "reason": detection.reason.as_deref().map(redact_target_text),
                     "config_paths": detection.config_paths.iter().map(|path| redact_target_path(path)).collect::<Vec<_>>(),
                     "warnings": detection.warnings.iter().map(|warning| redact_target_text(warning)).collect::<Vec<_>>(),
+                    "probe_notes": detection.probe_notes.iter().map(|note| redact_target_text(note)).collect::<Vec<_>>(),
                 }));
             }
         }

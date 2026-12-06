@@ -126,6 +126,7 @@ fn test_target(home: &Path, kind: TargetKind, version: &str) -> Target
                 reason: None,
                 config_paths: Vec::new(),
                 warnings: Vec::new(),
+                probe_notes: Vec::new(),
                 checked_at: None,
                 extra: Default::default(),
             },
@@ -1163,6 +1164,7 @@ fn diagnostics_export_produces_valid_json_for_wsl_and_windows_paths()
         reason: Some(r"C:\Users\winbob\err /home/wslalice failed".to_owned()),
         config_paths: vec!["/home/wslalice/.antigravity/settings.json".to_owned()],
         warnings: vec![],
+        probe_notes: vec![],
         checked_at: None,
         extra: Default::default(),
     });

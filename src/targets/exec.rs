@@ -76,6 +76,13 @@ if [ -n "$_akmux_mnt" ]; then PATH="${PATH:+$PATH:}$_akmux_mnt"; fi
 export PATH
 "#;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VersionProbe
+{
+    pub version: Option<String>,
+    pub notes: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct TargetExecutor
 {
@@ -231,44 +238,76 @@ fi"
         }
     }
 
-    pub fn version_of(&self, executable: &str) -> Option<String>
+    pub fn probe_version(&self, executable: &str) -> VersionProbe
     {
+        let mut notes = Vec::new();
         if self.target.is_windows_native() {
-            if let Some((target, shim_args)) = resolve_scoop_shim(executable) {
-                if let Ok(output) = self.run(&build_windows_version_spec(&target, &shim_args)) {
-                    if let Some(version) = extract_version_from_output(&output) {
-                        return Some(version);
-                    }
-                }
+            let (shim_target, shim_note) = inspect_scoop_shim(executable);
+            if let Some(note) = shim_note {
+                notes.push(note);
             }
-            if let Ok(output) = self.run(&build_windows_version_spec(executable, &[])) {
-                if let Some(version) = extract_version_from_output(&output) {
-                    return Some(version);
+            if let Some((target, shim_args)) = shim_target {
+                let res = self.run(&apply_native_cwd(build_windows_version_spec(&target, &shim_args), &self.target.home));
+                if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
+                    return VersionProbe {
+                        version: Some(version),
+                        notes: Vec::new(),
+                    };
                 }
+                notes.push(format_probe_note("shim", &res));
             }
+            let res = self.run(&apply_native_cwd(build_windows_version_spec(executable, &[]), &self.target.home));
+            if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
+                return VersionProbe {
+                    version: Some(version),
+                    notes: Vec::new(),
+                };
+            }
+            notes.push(format_probe_note("direct", &res));
+
             let lower = executable.to_ascii_lowercase();
             if !lower.ends_with(".cmd") && !lower.ends_with(".bat") && !lower.ends_with(".ps1") {
-                if let Ok(output) = self.run(&CommandSpec::new("cmd.exe").args(["/D", "/C", executable, "--version"]).timeout(VERSION_TIMEOUT)) {
-                    if let Some(version) = extract_version_from_output(&output) {
-                        return Some(version);
-                    }
+                let res = self.run(&apply_native_cwd(
+                    CommandSpec::new("cmd.exe").args(["/D", "/C", executable, "--version"]).timeout(VERSION_TIMEOUT),
+                    &self.target.home,
+                ));
+                if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
+                    return VersionProbe {
+                        version: Some(version),
+                        notes: Vec::new(),
+                    };
                 }
+                notes.push(format_probe_note("cmd", &res));
             }
-            return None;
+            return VersionProbe { version: None, notes };
         }
 
-        if let Ok(output) = self.run(&CommandSpec::new(executable).args(["--version"]).timeout(VERSION_TIMEOUT)) {
-            if let Some(version) = extract_version_from_output(&output) {
-                return Some(version);
-            }
+        let res = self.run(&CommandSpec::new(executable).args(["--version"]).timeout(VERSION_TIMEOUT));
+        if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
+            return VersionProbe {
+                version: Some(version),
+                notes: Vec::new(),
+            };
         }
+        notes.push(format_probe_note("direct", &res));
+
         let script = format!(
             "{UNIX_PATH_BOOTSTRAP}_exe_dir=\"${{1%/*}}\"\nif [ -n \"$_exe_dir\" ] && [ \"$_exe_dir\" != \"$1\" ] && [ -d \"$_exe_dir\" ]; then PATH=\"$_exe_dir:$PATH\"; export PATH; fi\n\"$1\" --version"
         );
-        let output = self
-            .run(&CommandSpec::new("/bin/sh").args(["-lc", &script, "akmux", executable]).timeout(VERSION_TIMEOUT))
-            .ok()?;
-        extract_version_from_output(&output)
+        let res = self.run(&CommandSpec::new("/bin/sh").args(["-lc", &script, "akmux", executable]).timeout(VERSION_TIMEOUT));
+        if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
+            return VersionProbe {
+                version: Some(version),
+                notes: Vec::new(),
+            };
+        }
+        notes.push(format_probe_note("sh", &res));
+        VersionProbe { version: None, notes }
+    }
+
+    pub fn version_of(&self, executable: &str) -> Option<String>
+    {
+        self.probe_version(executable).version
     }
 
     fn make_private_with_mode(&self, native_path: &str, mode: &str) -> Result<()>
@@ -489,22 +528,94 @@ fn find_in_path_env(name: &str, path_var: Option<&std::ffi::OsStr>, pathext_var:
     first_candidate
 }
 
-fn resolve_scoop_shim(executable: &str) -> Option<(String, Vec<String>)>
+fn apply_native_cwd(spec: CommandSpec, home: &str) -> CommandSpec
+{
+    if !home.trim().is_empty() && Path::new(home).is_dir() {
+        spec.cwd(home)
+    } else {
+        spec
+    }
+}
+
+fn redact_probe_string(raw: &str) -> String
+{
+    crate::core::redaction::redact_user_segments_in_text(&crate::core::redaction::redact_text(raw))
+}
+
+fn format_probe_preview(raw: &str) -> String
+{
+    let redacted = redact_probe_string(raw);
+    let collapsed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut count = collapsed.chars();
+    let preview: String = count.by_ref().take(120).collect();
+    if count.next().is_some() {
+        format!("{preview}...")
+    } else {
+        preview
+    }
+}
+
+fn format_probe_note(label: &str, result: &std::result::Result<CommandOutput, CommandError>) -> String
+{
+    match result {
+        Err(error) => redact_probe_string(&format!("{label}: error={error}")),
+        Ok(output) => {
+            let stdout_text = decode_output_text(&output.stdout, &output.stdout_bytes);
+            let stderr_text = decode_output_text(&output.stderr, &output.stderr_bytes);
+            let stdout_preview = format_probe_preview(&stdout_text);
+            let stderr_preview = format_probe_preview(&stderr_text);
+            let stdout_len = if !output.stdout_bytes.is_empty() {
+                output.stdout_bytes.len()
+            } else {
+                output.stdout.len()
+            };
+            let stderr_len = if !output.stderr_bytes.is_empty() {
+                output.stderr_bytes.len()
+            } else {
+                output.stderr.len()
+            };
+            format!(
+                "{label}: status={:?}, stdout_bytes={stdout_len}, stderr_bytes={stderr_len}, stdout={stdout_preview:?}, stderr={stderr_preview:?}",
+                output.status
+            )
+        }
+    }
+}
+
+fn inspect_scoop_shim(executable: &str) -> (Option<(String, Vec<String>)>, Option<String>)
 {
     let exe_path = Path::new(executable);
     if !exe_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
-        return None;
+        return (None, None);
     }
     let shim_path = exe_path.with_extension("shim");
-    let contents = std::fs::read_to_string(&shim_path).ok()?;
-    let (target, args) = parse_scoop_shim(&contents)?;
+    let bytes = match std::fs::read(&shim_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        Err(error) => return (None, Some(redact_probe_string(&format!("shim-file: read error={error}")))),
+    };
+    let contents = if is_utf16_bytes(&bytes) {
+        crate::targets::discovery::decode_wsl_output(&bytes)
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let Some((target, args)) = parse_scoop_shim(&contents) else {
+        return (None, Some("shim-file: unparseable".to_owned()));
+    };
     let target_path = Path::new(&target);
     let resolved = if !is_windows_absolute(&target) && target_path.is_relative() {
         shim_path.parent().map(|dir| dir.join(target_path).to_string_lossy().into_owned()).unwrap_or(target)
     } else {
         target
     };
-    Some((resolved, args))
+    let note = redact_probe_string(&format!("shim-file: target={resolved} args_count={}", args.len()));
+    (Some((resolved, args)), Some(note))
+}
+
+#[cfg(test)]
+fn resolve_scoop_shim(executable: &str) -> Option<(String, Vec<String>)>
+{
+    inspect_scoop_shim(executable).0
 }
 
 fn build_windows_version_spec(program: &str, extra_args: &[String]) -> CommandSpec
@@ -534,13 +645,17 @@ fn build_windows_version_spec(program: &str, extra_args: &[String]) -> CommandSp
     }
 }
 
+fn is_utf16_bytes(bytes: &[u8]) -> bool
+{
+    bytes.starts_with(&[0xff, 0xfe]) || (bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).any(|byte| *byte == 0))
+}
+
 fn decode_output_text(text: &str, bytes: &[u8]) -> String
 {
     if bytes.is_empty() {
         return text.to_owned();
     }
-    let looks_utf16 = bytes.starts_with(&[0xff, 0xfe]) || (bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).any(|byte| *byte == 0));
-    if looks_utf16 {
+    if is_utf16_bytes(bytes) {
         crate::targets::discovery::decode_wsl_output(bytes)
     } else {
         text.to_owned()
@@ -974,5 +1089,59 @@ mod tests
         let mnt_pos = parts.iter().position(|p| *p == mnt_dir).unwrap();
         assert!(custom_pos < local_pos);
         assert!(local_pos < mnt_pos);
+    }
+
+    #[test]
+    fn resolve_scoop_shim_decodes_utf16le_with_bom()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_path = dir.path().join("claude.exe");
+        let shim_path = dir.path().join("claude.shim");
+        std::fs::write(&exe_path, b"").unwrap();
+        let content = "path = \"C:\\Users\\alice\\scoop\\apps\\claude-code\\current\\claude.exe\"\r\nargs = --test\r\n";
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in content.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&shim_path, bytes).unwrap();
+
+        assert_eq!(
+            resolve_scoop_shim(&exe_path.to_string_lossy()),
+            Some((r"C:\Users\alice\scoop\apps\claude-code\current\claude.exe".to_owned(), vec!["--test".to_owned()]))
+        );
+    }
+
+    #[test]
+    fn probe_version_captures_redacted_notes_on_failure_and_clears_on_success()
+    {
+        let runner = Arc::new(ScriptedRunner::default());
+        runner.responses.lock().unwrap().push_back(Ok(CommandOutput {
+            status: Some(1),
+            stdout: "Authorization: Bearer sk-secret-123456".to_owned(),
+            stdout_bytes: Vec::new(),
+            stderr: r"C:\Users\alice\broken".to_owned(),
+            stderr_bytes: Vec::new(),
+            truncated: false,
+        }));
+        runner.responses.lock().unwrap().push_back(Err(CommandError::Timeout {
+            stage: "cmd.exe".to_owned(),
+            seconds: 12,
+        }));
+
+        let target = sample_windows_native_target();
+        let executor = TargetExecutor::with_runner(&target, runner.clone());
+        let failed = executor.probe_version(r"C:\missing\codex.exe");
+        assert_eq!(failed.version, None);
+        assert_eq!(failed.notes.len(), 2);
+        assert!(failed.notes[0].starts_with("direct: status=Some(1)"));
+        assert!(!failed.notes[0].contains("sk-secret-123456"));
+        assert!(!failed.notes[0].contains("alice"));
+        assert!(failed.notes[1].contains("cmd: error="));
+        assert!(failed.notes[1].contains("12 seconds"));
+
+        runner.push_ok("codex-cli 0.174.0\n", "");
+        let ok = executor.probe_version(r"C:\missing\codex.exe");
+        assert_eq!(ok.version.as_deref(), Some("0.174.0"));
+        assert!(ok.notes.is_empty());
     }
 }

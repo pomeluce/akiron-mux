@@ -386,8 +386,14 @@ pub fn detect_tool(target: &Target, tool: ToolId, executor: &TargetExecutor, io:
         ToolId::ClaudeCode => ("claude", None),
     };
     let executable = executor.find_executable(executable_name);
-    let version = executable.as_deref().and_then(|path| executor.version_of(path));
+    let probe = executable.as_deref().map(|path| executor.probe_version(path));
+    let version = probe.as_ref().and_then(|result| result.version.clone());
     let installed = executable.is_some();
+    let probe_notes = if installed && version.is_none() {
+        probe.map(|result| result.notes).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let below_minimum = minimum.zip(version.as_deref()).is_some_and(|(minimum, version)| !version_at_least(version, minimum));
 
     let mut warnings = Vec::new();
@@ -440,6 +446,7 @@ pub fn detect_tool(target: &Target, tool: ToolId, executor: &TargetExecutor, io:
         reason,
         config_paths,
         warnings,
+        probe_notes,
         checked_at: Some(now_rfc3339()),
         extra: Default::default(),
     }

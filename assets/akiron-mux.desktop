@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=AkironMux
-Comment=Unified Claude Code and Codex session workspace
-Exec=akiron-mux
+Comment=Model provider configuration manager for Antigravity, Codex and Claude Code
+Exec=akmux
 Icon=akiron-mux
+StartupWMClass=akiron-mux
 Terminal=false
 Categories=Development;

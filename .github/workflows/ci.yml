@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-14
+          components: rustfmt, clippy
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev libfreetype-dev \
+            libasound2-dev libvulkan-dev libgl1-mesa-dev
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Core tests
+        run: cargo test --no-default-features
+      - name: GUI tests
+        run: cargo test --lib --features gui
+
+  windows:
+    name: Windows core tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-14
+      - name: GUI compile check
+        run: cargo check --features gui
+      - name: Core tests
+        run: cargo test --no-default-features
+
+  macos:
+    name: macOS core tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-14
+      - name: Core tests
+        run: cargo test --no-default-features
+      - name: GUI compile check
+        run: cargo check --features gui

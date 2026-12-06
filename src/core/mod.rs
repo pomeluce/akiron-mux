@@ -1,6 +1,16 @@
-pub mod agent_configuration;
-pub mod codex_catalog;
+pub mod apply;
+pub mod backup;
+pub mod catalog;
+pub mod command;
 pub mod config;
-pub mod env;
-pub mod models;
-pub mod native_history;
+pub mod credentials;
+pub mod diagnostics;
+pub mod error;
+pub mod files;
+pub mod fingerprint;
+pub mod import;
+pub mod model;
+pub mod redaction;
+pub mod service;
+
+pub use error::{Error, Result};

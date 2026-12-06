@@ -1,0 +1,10 @@
+# gpui-pre-macros 0.3.15 / gpui-pre 0.3.15 (via gpui-kit 0.12) use nightly
+# features without declaring them. Use target.'cfg(all())' rather than [build]
+# so Nixpkgs' target.<triple>.rustflags appends to (instead of overriding) these
+# flags. Valid only with the nightly toolchain declared in rust-toolchain.toml.
+[target.'cfg(all())']
+rustflags = [
+  "-Zcrate-attr=feature(trim_prefix_suffix)",
+  "-Zcrate-attr=feature(drop_guard)",
+  "-Zcrate-attr=allow(unused_features)",
+]

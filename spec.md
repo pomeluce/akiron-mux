@@ -1,1073 +1,796 @@
-# AkironMux Live Session Workbench
-
-> Product and technical specification
->
-> Version: 0.6.0
->
-> Status: Implementation draft
-
-## 1. Decision
-
-AkironMux is the displayed product name for the live Claude Code and Codex session
-workbench. It consists of a host-side session daemon, the existing TUI, an
-embedded local WebUI, and separately installed desktop and mobile GUI clients.
-
-The existing AkironMux TUI remains responsible for:
-
-- API providers and model profiles
-- provider switching and proxy configuration
-- usage statistics
-- provider-oriented history and usage views
-- TUI-specific application settings
-
-The TUI will not embed or emulate an interactive terminal. Installed GUI clients
-are the primary live-session interface. The daemon's embedded WebUI remains
-available only through the local listener for loopback use.
-
-```text
-AkironMux TUI                  Desktop / Android GUI
-Providers / Usage / History    Live sessions + xterm.js
-          |                       | local or HTTPS/WSS
-          +-----------------------+
-                         |
-               akmux-sessiond daemon
-                 |               |
-        local listener      remote listener
-          127.0.0.1        authenticated API
-                 \               /
-                  PTY + Claude Code / Codex
-```
-
-The implementation remains in the AkironMux repository so configuration,
-history, packaging, service management, and agent launch behavior can be shared.
-The user-facing executables are `akmux` and `akmux-sessiond`. Runtime data uses
-the `akmux` directory and `akmux.db`; existing `akiron-mux` and `ccswitch`
-directories are copied forward without deleting the legacy data.
-
-The long-term naming scheme is:
-
-```text
-Brand           Akiron
-Project         AkironMux
-Repository      akiron-mux
-CLI             akmux
-Nix namespace   programs.akmux
-```
-
-## 2. Product Model
-
-Canonical product terms are defined in [CONTEXT.md](CONTEXT.md). This section
-specifies the behavior and data contracts that apply to those concepts.
-
-### 2.1 Agent
-
-The supported Agent kinds are:
-
-```rust
-enum AgentKind {
-    Claude,
-    Codex,
-}
-```
-
-Selecting an Agent does not select or replace an API Provider. Existing AkironMux
-providers continue to describe API endpoints, credentials, Model Profiles, and
-model catalogs.
-
-### 2.2 Managed session
-
-The Managed Session data contract is:
-
-```rust
-struct SessionInfo {
-    id: SessionId,
-    agent: AgentKind,
-    title: String,
-    cwd: PathBuf,
-    status: SessionStatus,
-    created_at: DateTime<Utc>,
-    exit_code: Option<i32>,
-    error: Option<String>,
-}
-```
-
-Clients never own process or PTY handles. Closing or refreshing a client does not
-stop Managed Sessions.
-
-### 2.3 Native history session
-
-The existing `session_history` rows index Claude and Codex native history files.
-Opening one in the WebUI creates a Managed Session using the compatible native
-resume command. Native History Sessions are not the source of truth for live
-process state.
-Native History Ingestion uses one typed Agent interface for discovery, revision,
-cleanup, persistence, and progress. Claude and Codex file formats are internal
-adapters. Session and usage revisions are independent. Each changed file and its
-sync index commit atomically; an unreadable or malformed file retains its last
-valid indexed state while database failures stop the ingestion run.
-The session service exposes these records to the WebUI and classifies them
-dynamically. Codex internal child threads identified by `parent_thread_id` are
-hidden from native history and contribute their message and usage totals to the
-parent thread. Explicit `/fork` sessions remain independent history records.
-
-Opening Native History is idempotent by Native Session Key. A matching Managed
-Session in Starting, Running, or Error state is selected instead of starting a
-second Agent process; only an exited and removed session may be resumed again.
-The backend enforces this invariant across clients and concurrent requests. The
-client keeps the active matching instance when possible and otherwise selects
-the newest match. It does not automatically close duplicate instances left by an
-older client or backend.
-
-### 2.4 Workspace organization
-
-The WebUI organizes directories into the Project, General, and Other scopes
-defined in [CONTEXT.md](CONTEXT.md):
-
-- **Projects** are user-created, persisted directory entries. A project owns
-  history in its root and descendants. Project paths cannot overlap the General
-  root or another project by ancestor/descendant relationship.
-- **General** is one persisted root directory for non-project work. A new
-  session may use the root directly or optionally create a named child directory
-  for resource isolation.
-- **Other** contains scanned native histories outside Projects and General.
-  These directories are navigational records; creating new sessions there is not
-  allowed. Recently opened and pinned entries are shown first.
-
-Classification precedence is `Project > General > Other` and is recomputed after
-projects or the General root changes.
-
-### 2.5 Native titles
-
-New-session forms do not accept a title. Until the native tool provides one, the
-UI uses the project or directory name as a temporary label. Claude `custom-title`
-events are authoritative. Codex `thread_name` changes are synchronized as a
-best-effort signal because Codex does not expose title provenance.
-
-### 2.6 Backend connection
-
-An installed GUI persists a list of backend connection profiles:
-
-```rust
-enum BackendKind {
-    Local,
-    Remote,
-}
-
-struct BackendProfile {
-    id: BackendProfileId,
-    name: String,
-    kind: BackendKind,
-    base_url: Url,
-    credential_ref: Option<CredentialRef>,
-    expected_instance_id: Option<BackendInstanceId>,
-}
-```
-
-A Local profile accepts only `localhost`, `127.0.0.1`, or `[::1]` and does not
-require a device credential. Desktop clients contain one built-in Local profile
-that cannot be deleted, although its loopback port may be edited. Android does
-not create a Local profile because its loopback interface is the phone itself.
-
-A Remote profile requires an HTTPS base URL and a device credential. Profile
-names are unique within one client. A client may store multiple profiles but
-connects to only one backend at a time. Switching profiles disconnects GUI HTTP
-and WebSocket activity from the previous backend without stopping its managed
-sessions. An unreachable selected backend remains selected and shows a recoverable
-error; the client never silently falls back to Local.
-
-Non-secret profile metadata, ordering, and the active profile are client-owned.
-Installed clients persist them through a Tauri-native configuration store. Device
-credentials are stored separately in the operating-system credential store. A
-credential-store failure permits an in-memory connection for the current process
-only and must never fall back to `localStorage` or a plaintext configuration file.
-
-The native Backend Profile Lifecycle is the authority for pairing, Backend
-Instance ID confirmation, capability validation, activation, refresh, and
-revocation ordering. WebView callers submit typed intents and receive typed
-outcomes for identity confirmation, authentication requirements, offline
-selection, and revocation warnings; expected lifecycle states are not encoded in
-error strings. Identity confirmation uses an opaque, single-use native challenge
-that expires after two minutes and is bound to the pending operation.
-
-Profile metadata is replaced atomically. Pairing stores the Device Credential
-before committing metadata and removes the new credential if that commit fails.
-Deletion destroys the local credential before committing metadata removal; a
-metadata failure therefore leaves a profile that requires re-authentication,
-never a silently usable credential. Server-side revocation is best-effort and a
-failure is returned as a typed warning after local deletion completes.
-
-On upgrade, an existing loopback `akironmux-backend-address` value is imported
-into the built-in Local profile. A non-loopback legacy value requires explicit
-re-creation and authentication. Backups may migrate non-secret profiles, but a
-restored Remote profile is marked as requiring authentication.
-
-Each backend profile remembers its last active session and navigation expansion
-state. Theme, language, terminal font size, material opacity, and sidebar width
-remain global client preferences. Server-owned workspace sorting remains on the
-selected backend.
-
-### 2.7 Session attention
-
-Session attention is independent of Managed Session process state. Interaction
-Attention is emitted whenever the primary Agent or one of its Child Agent Runs
-requires user input or permission. Completion Attention is emitted only after a
-Primary Agent Turn has finished and no Child Agent Run remains active. Child
-completion and Agent process exit do not produce Completion Attention.
-
-Agent adapters classify completion before broadcasting attention to clients, so
-in-application markers, taskbar attention, and system notifications share the
-same behavior. Codex completion uses the event `thread-id` and the canonical first
-`session_meta`: a non-empty `parent_thread_id` identifies an internal child and is
-suppressed, while an explicit `/fork` remains independent. Missing or unreadable
-metadata is retried briefly and then fails closed with a diagnostic entry. Claude
-registers `Stop`, never `SubagentStop`, and suppresses a `Stop` while its hook
-payload reports active agent-like background work; an ordinary background shell
-task alone does not suppress completion.
-
-## 3. Process Architecture
-
-### 3.1 Daemon
-
-`akmux-sessiond` is the AkironMux session backend binary. It owns:
-
-- Claude and Codex child processes
-- PTY master and input handles
-- bounded terminal output buffers
-- live session metadata
-- WebSocket clients
-- HTTP API and embedded WebUI assets
-- graceful process cleanup
-
-The daemon is disabled by default. Enabling Session backend in TUI settings starts
-it automatically; disabling the setting stops it. Normal use must not require
-running `akmux-sessiond` manually.
-
-### 3.2 Service lifecycle
-
-Linux and Nix/Home Manager use a systemd user service:
-
-```text
-WantedBy=default.target
-Restart=on-failure
-ExecStart=akmux-sessiond
-```
-
-Later packaging may add launchd and Windows service definitions. The runtime and
-HTTP service must remain platform-neutral where `portable-pty` supports the target.
-
-Stopping the daemon closes all PTYs and child processes. Browser disconnects do
-not affect process lifetime.
-
-Normally exited Claude Code and Codex processes are removed from the managed
-session list automatically after a short grace period. Failed launches remain
-visible so their error can be inspected and the session can be restarted or
-closed.
-
-### 3.3 Network boundary
-
-The daemon owns two independent listeners. Local and Remote are explicit security
-modes, not classifications inferred from a request's source address.
-
-```text
-Local   http://127.0.0.1:17321   loopback only, embedded WebUI, no device token
-Remote  http://<bind>:17322      API only, every operation authenticated
-```
-
-The Local port remains configurable through `AKMUX_SESSION_PORT`; the legacy
-`CCSWITCH_SESSION_PORT` remains a compatibility fallback. The Local listener
-accepts only loopback Host values and trusted loopback or packaged-application
-origins. It is the only listener that serves embedded WebUI assets.
-
-The Remote listener has an independently configurable bind address and defaults
-to disabled. It may bind to loopback for Caddy or Tailscale Serve, or to a specific
-private, LAN, or Tailnet address. Binding `0.0.0.0` is an advanced operation that
-requires an explicit high-risk confirmation. A Remote listener must not start
-without at least one valid device credential. Public IP bindings are rejected by
-default. The documented deployment boundary requires a firewall, Tailnet, or TLS
-reverse proxy and must never expose the plaintext listener directly to the public
-Internet.
-
-The daemon does not terminate TLS in the first Remote release and does not read
-certificate private keys. Installed clients connect to a configured public URL
-such as `https://host.example.com`; that URL is separate from the bind address and
-is required for Host validation, diagnostics, and pairing payloads. It must use
-HTTPS and contain no user information, path, query, or fragment. Caddy and
-Tailscale Serve examples are documented, but AkironMux does not automatically
-modify proxies, DNS, firewalls, or Tailnet configuration.
-
-Remote request validation does not trust `X-Forwarded-For`, `X-Forwarded-Host`,
-or related proxy headers. Host is matched against the configured public URL and
-Origin remains a browser-isolation check rather than an identity mechanism.
-The authenticated device identity is the authorization boundary.
-
-### 3.4 Service configuration and lifecycle
-
-The TUI's Session backend setting is the service master switch. Disabling it
-stops both listeners. Enabling it starts Local; a separate Remote setting controls
-the Remote listener. Remote bind address, port, public URL, enabled state, device
-credential records, and audit metadata are stored in `akmux.db`. Token plaintext
-is never stored there.
-
-Changing Remote listener settings must not terminate managed Claude or Codex
-processes. The preferred implementation dynamically adds, replaces, or removes
-the Remote listener inside the running daemon. Until that is available, a change
-that would restart the daemon is rejected while managed sessions are running and
-the user is instructed to close them explicitly. Silent session termination is
-not allowed.
-
-CLI provides the complete configuration, device, pairing, diagnostics, and audit
-surface. TUI settings provides the master and Remote switches, listener status,
-QR pairing, and common device-revocation actions. Complex proxy diagnostics and
-bind configuration remain in CLI.
-
-### 3.5 Backend identity and protocol compatibility
-
-Each daemon persists a random backend instance ID and reports an explicit API
-protocol version and capability set after authentication. A client pins the
-instance ID when saving a profile. If the same URL later returns a different ID,
-the client requires explicit confirmation before replacing the pin.
-
-An incompatible API protocol major version rejects the connection. Minor-version
-differences use advertised capabilities to disable unsupported features. Remote
-clients never downgrade security features such as device authentication,
-WebSocket tickets, or control leases. A loopback Local client may enter a clearly
-labelled compatibility mode for an older backend.
-
-## 4. Runtime Interface
-
-The session service depends on a deep `SessionManager` interface. HTTP handlers do
-not access PTY or child-process objects.
-
-```rust
-impl SessionManager {
-    fn list(&self) -> Vec<SessionInfo>;
-    fn create(&self, request: CreateSession) -> Result<SessionInfo>;
-    fn get(&self, id: &SessionId) -> Option<SessionHandle>;
-    fn restart(&self, id: &SessionId) -> Result<()>;
-    fn close(&self, id: &SessionId) -> Result<()>;
-    fn shutdown(&self);
-}
-
-impl SessionHandle {
-    fn write(&self, bytes: Vec<u8>) -> Result<()>;
-    fn resize(&self, rows: u16, cols: u16) -> Result<()>;
-    fn subscribe(&self) -> broadcast::Receiver<SessionStreamEvent>;
-    fn scrollback(&self) -> Vec<u8>;
-}
-```
-
-Each session has independent command routing and output buffering. One blocked or
-failed session must not block manager commands for other sessions.
-
-Terminal output is treated as bytes. ANSI parsing and rendering belong to
-xterm.js, not the Rust service.
-
-## 5. Agent Drivers
-
-Agent-specific executable behavior is isolated behind drivers:
-
-```text
-Claude new       claude
-Claude picker    claude --resume
-Claude resume    claude --resume <native-id>
-Codex new        codex
-Codex picker     codex resume
-Codex resume     codex resume <native-id>
-```
-
-Drivers own executable names, arguments, resume syntax, and future environment
-overrides. Secrets are inherited from the user's configured environment and are
-never returned through the session API.
-
-## 6. HTTP and WebSocket API
-
-### 6.1 Authentication model
-
-Remote device credentials are host-control credentials. They allow directory
-browsing and creation, Claude/Codex process creation and management, terminal
-output access, and arbitrary PTY input under the daemon user's permissions. The
-product must describe this scope directly and must not offer a misleading
-read-only device Token.
-
-Each installed client device has an independent credential record containing a
-device name, public Token ID, creation time, last-used time, and active or revoked
-state. Credentials are long-lived until explicitly revoked. The printable format
-is versioned and contains a public lookup ID plus at least 256 bits of random
-secret material:
-
-```text
-akmux_1_<token-id>_<secret>
-```
-
-The daemon stores only an HMAC-SHA-256 digest indexed by Token ID. The HMAC key is
-a random server pepper held in a separate, permission-restricted file.
-Verification uses a constant-time comparison. The
-database and pepper must be backed up together; losing the pepper invalidates all
-device credentials and requires re-pairing. Neither credentials nor terminal
-content may appear in logs, diagnostics, exports, or audit records.
-
-Every Remote `/api/*` request requires `Authorization: Bearer <device-token>`.
-Missing or invalid authentication returns `401`; an authenticated identity without
-permission returns `403`. Authentication covers read and write routes, including
-health details, directory browsing, settings, history, and terminal access. CORS
-preflight does not require a Bearer Token but validates the configured Origin,
-method, and headers exactly and permits `Authorization` explicitly.
-
-The only anonymous Remote routes are:
-
-```text
-GET  /healthz     reachability only; no version, path, or host details
-POST /api/pair    consumes an unexpired pairing request
-```
-
-Authentication and pairing failures use an in-memory source and Token/pairing-ID
-rate limiter with exponential backoff. Restarting the daemon clears the limiter;
-malicious traffic must not permanently lock out valid devices. HTTP request body
-sizes, concurrent WebSockets, and WebSocket idle time are bounded.
-
-### 6.2 Pairing and device lifecycle
-
-The normal mobile pairing flow is:
-
-```text
-CLI/TUI creates a 60-second pending pairing request
-        -> displays a local QR code
-phone scans akmux://pair payload
-        -> submits device name and pairing code
-CLI/TUI displays the request source and asks for confirmation
-        -> user accepts
-phone receives a device Token directly into secure storage
-        -> pairing request becomes permanently invalid
-```
-
-The QR payload includes only the HTTPS public URL, backend display name, and
-single-use pairing code. It never contains a long-lived device Token and is
-generated locally without uploading data. Unknown deep-link parameters,
-non-HTTPS URLs, reused codes, and expired codes are rejected. An unconfirmed or
-unclaimed request expires after 60 seconds without creating an active credential.
-
-For headless servers and automation, an explicitly requested interactive CLI
-command may create a device and print a complete Token exactly once:
-
-```text
-akmux backend device create --name <name> --show-token
-```
-
-The command refuses non-interactive output by default. A revoked device loses
-authorization immediately: the daemon closes its active HTTP/WebSocket control
-connections and terminal subscriptions without stopping managed agent processes.
-The audit log records device creation, pairing, last use, revocation, and failed
-authentication metadata for 30 days. It never records Token material, terminal
-input, terminal output, or commands.
-
-Deleting a Remote profile from a GUI removes the local secure credential and, by
-default, requests server-side device revocation. If the backend is unreachable,
-the local profile can still be removed but the client warns that server-side
-revocation is unconfirmed. Deleting a profile never closes remote managed sessions.
-
-### 6.3 HTTP endpoints
-
-```text
-GET    /api/health
-POST   /api/auth/ws-ticket
-GET    /api/directories?path=<encoded-directory>
-GET    /api/sessions
-POST   /api/sessions
-POST   /api/sessions/:id/restart
-DELETE /api/sessions/:id
-GET    /api/sessions/:id/terminal    WebSocket upgrade
-GET    /api/workspaces
-POST   /api/projects
-PATCH  /api/projects/:id
-DELETE /api/projects/:id
-GET    /api/history
-POST   /api/history/refresh
-GET    /api/settings
-PATCH  /api/settings
-```
-
-Create request:
-
-```json
+# AkironMux 新版本产品与技术设计
+
+> 状态：设计已确认
+> 适用范围：下一代本地模型供应配置管理器
+> 本文替换旧版“会话工作台”规格；旧版会话、用量、代理和远程后端设计不属于本版本。
+
+## 1. 设计结论
+
+Akmux 新版本是一个使用 Rust、GPUI 和 GPUI KIT 构建的桌面配置管理器。它只管理 Antigravity CLI、Codex CLI 和 Claude Code 的模型供应配置，让用户在一个 GUI 中为不同执行目标保存、切换、应用和恢复配置。
+
+GUI 写入各 CLI 官方会读取的用户配置文件。用户随后仍然直接在普通终端执行原生 CLI；Akmux 不要求通过自己的启动器运行工具，不修改 Shell 启动文件，也不依靠常驻后台进程注入环境变量。
+
+本版本不保留旧版本的 TUI、会话管理、用量统计、会话历史、代理、远程后端、WebUI、移动端和云端能力。旧版本的代码、数据库和配置不做兼容迁移；用户已有的原生 CLI 配置可以通过只读探测和显式导入进入新配置。
+
+### 1.1 已确认的产品决定
+
+| 领域 | 决定 |
+| --- | --- |
+| 主入口 | 纯 GPUI 桌面 GUI |
+| 管理对象 | 执行目标 × 工具 × 配置 |
+| 支持工具 | Antigravity CLI、Codex CLI、Claude Code |
+| 执行目标 | macOS/Linux/Windows 原生主机、Windows WSL2 发行版 |
+| 配置生效 | 写入官方用户配置文件；下一次 CLI 启动读取 |
+| 官方登录 | 用户在各 CLI 中完成；GUI 不实现 OAuth、不启动登录流程 |
+| 密钥 | Akmux 主配置只保存凭据引用；应用时写入 CLI 要求的原生文件 |
+| 备份 | 集中写入 Akmux 配置目录的 backups 目录 |
+| 后台服务 | 无 |
+| 网络服务 | 无 |
+| 遥测 | 默认无 |
+| 视觉 | 液态玻璃语言，按平台能力渐进增强并提供 fallback |
+
+### 1.2 非目标
+
+本版本不实现：
+
+- TUI、Akmux CLI、会话启动或会话恢复；
+- Claude/Codex/Antigravity 会话历史和用量统计；
+- Claude 代理服务、模型名转换或请求转发；
+- WebSocket、远程后端、设备配对、移动端客户端；
+- API 供应商余额、套餐、价格和用量同步；
+- Antigravity 模型目录维护；
+- 自动安装、升级或卸载三种 CLI；
+- SSH、容器、远程主机、Android、Web；
+- 云端同步、账号系统和默认遥测。
+
+## 2. 术语和核心模型
+
+### 2.1 执行目标
+
+执行目标是一个具有独立用户目录、CLI 安装状态和原生配置文件的环境：
+
+- macOS 原生主机；
+- Linux 原生主机；
+- Windows 原生主机；
+- Windows 上的一个 WSL2 发行版及其默认用户。
+
+每个目标有稳定 ID、显示名称、目标类型、操作系统信息、用户信息、HOME 路径和探测结果。WSL Ubuntu、WSL Debian 即使属于同一台 Windows 主机，也必须是两个独立目标。
+
+### 2.2 工具
+
+支持的工具类型为：
+
+~~~text
+Antigravity
+Codex
+ClaudeCode
+~~~
+
+工具适配器负责发现可执行文件、解析版本、定位用户配置、读取外部状态、生成应用计划和验证结果。工具适配器不拥有 GUI 生命周期，也不启动交互式登录。
+
+### 2.3 配置
+
+一个配置是某个工具在某个执行目标上的命名供应方案。配置可以是：
+
+- 官方模式：清除 Akmux 管理的第三方覆盖，让原生 CLI 使用官方登录和默认服务；
+- 第三方模式：写入第三方 URL、Key 及该工具所需的模型覆盖或 Catalog。
+
+每个工具/目标可以有多个配置，但同一时刻只有一个当前配置。配置切换是显式操作，不按当前目录、项目或工作区自动切换。
+
+### 2.4 期望状态和应用状态
+
+- 期望状态：Akmux JSON 中保存的当前配置和工具字段。
+- 应用状态：目标原生文件实际包含的配置。
+- 外部变更：用户或 CLI 在 Akmux 之外修改了原生文件。
+- 受管字段：Akmux 明确声明可以写入和清理的字段。
+- 非受管字段：Akmux 读取但不修改的字段。
+- 生成文件：Akmux 为目标工具生成的 Catalog、状态或辅助文件。
+
+GUI 必须显示期望状态与应用状态是否一致。外部变更不能静默覆盖。
+
+## 3. 支持平台和能力矩阵
+
+### 3.1 首发平台
+
+首发构建和验收平台：
+
+- macOS 15+，Apple Silicon 与 Intel；
+- Windows 10/11 64 位；
+- Linux x86_64，以 Ubuntu 24.04 作为 CI 和手工验收基线；
+- Windows WSL2，多发行版探测。
+
+不承诺 Android、Web、SSH、容器和远程主机。
+
+### 3.2 工具能力
+
+平台是否支持某个工具，由运行时探测结果决定：
+
+- CLI 不存在：显示未安装；
+- 版本无法解析：显示需要检查；
+- 版本低于适配器最低版本：允许编辑草稿，但禁止应用；
+- 配置文件不可解析：显示修复和备份入口，不覆盖原文件；
+- 命令超时或返回错误：显示具体目标、命令阶段和脱敏错误。
+
+Google 当前文档将 Antigravity 企业网关的 CLI 支持列为 macOS arm64 和 Linux x86_64；Windows 原生目标当前按不支持企业网关处理（可通过 WSL2 目标管理）。若目标不支持网关，GUI 显示不支持，不写入用户以为会生效的网关配置。Windows 原生 Claude Code 和 Codex CLI 仍独立管理。
+
+## 4. 进程和模块架构
+
+新版本是单一 GPUI GUI 进程加 Rust 配置核心，不保留常驻服务。
+
+~~~text
+GPUI Application
+├── UI shell and navigation
+├── Target discovery
+├── Tool adapters
+│   ├── Antigravity adapter
+│   ├── Codex adapter
+│   └── Claude Code adapter
+├── Desired-state store
+├── Credential-store adapter
+├── Apply planner and transaction runner
+├── Backup and restore manager
+└── Diagnostics and redaction
+~~~
+
+### 4.1 GUI 进程
+
+GUI 负责：
+
+- 目标列表和状态刷新；
+- 配置增删改、切换和导入；
+- Codex Catalog 编辑；
+- 应用预览、应用、回滚和备份恢复；
+- 非交互探测和用户显式触发的测试；
+- Key 掩码、错误展示、语言和视觉设置。
+
+GUI 不负责：
+
+- 修改已经运行的 CLI 进程；
+- 代替用户完成浏览器登录；
+- 启动后台代理；
+- 维持网络连接或远程会话。
+
+### 4.2 子进程调用
+
+需要读取版本、探测状态、刷新路径或测试配置时，GUI 按需启动原生子进程：
+
+- 原生目标直接启动命令；
+- WSL 目标通过 wsl.exe -d <发行版> -u <用户> -- <命令> 执行；
+- 所有子进程具备超时、取消、工作目录和输出大小限制；
+- Key 不作为命令行参数传递；
+- stdout、stderr 和错误对象统一脱敏。
+
+官方登录不是 GUI 子进程任务。界面只提示用户进入对应 CLI 执行登录，再点击重新探测。
+
+## 5. 执行目标
+
+### 5.1 原生目标
+
+原生目标使用当前用户的 HOME 和平台默认配置目录。GUI 记录实际探测到的可执行文件和配置路径，不把路径猜测写入应用结果。
+
+### 5.2 WSL 目标发现
+
+Windows GUI 启动和手动刷新时执行发行版发现。发现流程：
+
+1. 调用 WSL 列表命令获取已安装发行版；
+2. 读取发行版运行状态和默认用户；
+3. 解析默认用户的 HOME；
+4. 在该 HOME 中探测三种 CLI 和配置文件；
+5. 生成稳定的发行版目标 ID。
+
+只发现和配置已安装的发行版，不创建、安装或升级 WSL。发行版停止不删除目标；发行版被卸载时目标标记为失效；之后重新安装同名发行版视为新目标。
+
+如果默认用户无法解析、目标 HOME 不可写或 CLI 配置实际位于另一个用户目录，目标进入“需要修正”状态，GUI 不写入 root 或猜测用户目录。
+
+### 5.3 目标隔离
+
+每个目标独立保存：
+
+- 工具配置列表和当前配置；
+- 原生文件路径；
+- Codex Catalog；
+- 应用记录；
+- 备份索引；
+- 外部变更指纹。
+
+目标之间不共享 auth 文件、Catalog 路径或当前状态。Akmux 的主配置可以位于 Windows GUI 的配置目录，但 WSL 目标的生成文件必须物化到 WSL 自己可访问的路径。
+
+## 6. Akmux 持久化配置
+
+### 6.1 文件位置
+
+Akmux 使用操作系统用户配置目录下的独立目录：
+
+- Windows：%APPDATA%/akmux/；
+- macOS：~/Library/Application Support/akmux/；
+- Linux：$XDG_CONFIG_HOME/akmux/，未设置时使用 ~/.config/akmux/。
+
+WSL 目标由 Windows GUI 管理，期望状态和备份仍归 Windows GUI 的 Akmux 配置目录；目标工具文件和生成 Catalog 物化到 WSL 目标路径。
+
+### 6.2 主配置文件
+
+主文件为：
+
+~~~text
+<akmux-config>/config.json
+~~~
+
+写入采用临时文件、flush、权限设置和原子替换。示例结构：
+
+~~~json
 {
-  "agent": "codex",
-  "title": "",
-  "cwd": "/home/user/project",
-  "rows": 30,
-  "cols": 100,
-  "resume": false,
-  "resume_id": null
+  "schema_version": 1,
+  "targets": [
+    {
+      "id": "wsl:Ubuntu",
+      "kind": "wsl",
+      "display_name": "WSL Ubuntu",
+      "distribution": "Ubuntu",
+      "user": "developer",
+      "home": "/home/developer",
+      "tools": {
+        "antigravity": {
+          "profiles": [],
+          "active_profile_id": null
+        },
+        "codex": {
+          "profiles": [],
+          "active_profile_id": null
+        },
+        "claude_code": {
+          "profiles": [],
+          "active_profile_id": null
+        }
+      }
+    }
+  ],
+  "ui": {
+    "language": "zh-CN",
+    "theme": "system",
+    "linux_titlebar": "embedded",
+    "reduce_transparency": false,
+    "reduce_motion": false
+  }
 }
-```
-
-Set `resume` to `true` with no `resume_id` to launch the agent's native history
-picker. A non-null `resume_id` takes precedence and resumes that exact native
-session.
-
-The directory endpoint canonicalizes the requested path and returns its parent,
-the user's home directory, and sorted child directories. It never returns files.
-Dot-prefixed directories are hidden by default and can be included with the
-`show_hidden=true` query parameter.
-This endpoint powers the in-app directory browser and avoids relying on a native
-browser file picker, which is unsuitable when the service runs in WSL or another
-host environment.
-
-Authenticated health and capability discovery returns the backend instance ID,
-application version, API protocol version, capability set, and host metadata
-needed to verify a connection. Adding or editing a Remote profile must pass this
-authenticated connection test before it can be saved. Local profiles may be
-saved while their service is offline. Backends that support explicit terminal
-snapshot framing advertise the `terminal-replay-v1` capability.
-
-### 6.4 WebSocket authentication and protocol
-
-A Remote client first exchanges its Bearer Token over HTTPS for a WebSocket
-ticket. A ticket is valid for 30 seconds, can be used exactly once, and is bound
-to one device and one managed session. Long-lived credentials are never placed in
-a URL or sent as a WebSocket frame. Reconnection obtains a new ticket.
-
-Server to browser:
-
-- binary frames: raw PTY output
-- text frames: typed JSON events for `replay`, `status`, `lease`,
-  `lease-recovery`, `attention`, `authorization-revoked`, and `protocol-error`
-
-Browser to server:
-
-- binary frames: UTF-8 terminal input
-- text frames: resize or control JSON
-
-```json
-{ "type": "resize", "rows": 30, "cols": 100 }
-```
-
-On connection, the server sends the current lease first so an eligible writer can
-synchronize the PTY size before output is rendered. It then sends a `replay`
-event with `replace: false`, the bounded scrollback as one binary frame, and the
-current status. The binary frame is present even when the snapshot is empty, so
-the replay marker always applies to exactly one frame.
-
-If a browser falls behind the bounded live-output channel, the server sends a
-fresh `replay` event with `replace: true` followed by the latest scrollback
-snapshot. The client replaces its terminal buffer without reconnecting. Clients
-accept the legacy `reset` event as a replacement marker during minor-version
-compatibility. Unknown event or control types are ignored and logged; malformed
-known controls receive `protocol-error` without terminating the managed session.
-
-### 6.5 Terminal control lease
-
-Multiple clients may observe one managed session, but only one concrete terminal
-WebSocket connection holds its control lease and may send PTY input. The first
-eligible connection obtains control; other connections remain read-only and may
-scroll, copy, inspect details, or request control. Lease state includes a monotonic
-version and the controlling device name and is broadcast to all viewers.
-
-Taking control atomically transfers the lease. The previous connection remains
-open, immediately becomes read-only, and displays which device took control. Two
-concurrent takeovers are ordered by the server: the first request succeeds and a
-later requester receives the latest lease state. The default policy permits
-immediate takeover with notification; a backend setting may require confirmation
-from the current controller.
-
-The lease belongs to a WebSocket connection, not merely a device, so two windows
-on one computer cannot both write. Local clients participate using a temporary
-local device identity without a persistent Token. Disconnecting grants a 30-second
-recovery window. A reconnect using the same connection recovery credential may
-restore control during that window; after expiry it reconnects read-only and may
-request takeover. Network changes follow the same rule.
-
-## 7. GUI and Embedded WebUI
-
-The browser interface is a workbench, not a landing page.
-
-```text
-+-----------------------------------------------------------------------+
-| AkironMux                                      Language  Theme         |
-+--------------------+-----------------------------+--------------------+
-| Sessions   History +| implementation   Running   | Session details    |
-| All  Claude  Codex  +-----------------------------+                    |
-| implementation     >|                             | Agent              |
-| review               |      xterm.js terminal     | Status             |
-| tests                |                             | Working directory  |
-|                      |                             |                    |
-+--------------------+-----------------------------+--------------------+
-| AkironMux version                working directory        session count|
-+-----------------------------------------------------------------------+
-```
-
-Required MVP behavior:
-
-- list all Claude and Codex sessions
-- filter and search unified Claude/Codex native history
-- create a session with an agent and a directory scope; General optionally creates
-  a named child directory
-- open a concrete native history record with its exact resume ID
-- choose the working directory through a custom in-app directory browser
-- show or hide dot-prefixed directories in the directory browser
-- organize history as Project, General, and Other directory groups
-- label Projects as Workspaces in the client while retaining Project as the
-  backend domain term
-- show Workspace and General section `...`/`+` icon actions with tooltips
-- let users edit a Workspace name, path, and icon, and override General/Other
-  directory icons; icon overrides are client-owned appearance preferences
-- switch active terminals without stopping inactive sessions
-- preserve browser terminal state while switching
-- resize the active PTY using xterm fit measurements
-- restart failed sessions
-- confirm before closing a running session
-- reconnect after page refresh
-- automatically remove normally exited sessions
-- display reliable Starting, Running, Exited, and Error states
-- support Material Design 3 light and dark application themes
-- support English and Simplified Chinese interface text
-
-The terminal remains the dominant surface and fills the available central
-workspace. The shell follows a Codex Desktop-like workbench structure: a compact
-application title bar, a translucent acrylic navigation sidebar with Projects,
-General, Other, and Settings, and a raised main work surface. Claude/Codex output
-and session details share that work surface; details open as an internal drawer
-instead of a fixed global inspector.
-The application uses restrained Material Design 3 tokens, stable pane dimensions,
-and accessible control sizes. Claude Code and Codex terminal output keeps its
-native ANSI and truecolor palette independently of the light or dark application
-shell. The WebUI does not duplicate provider editing or usage charts. Its settings
-modal contains client preferences plus backend-owned General root and project
-organization settings.
-
-Theme and language preferences are stored locally in the browser. The initial
-theme follows the operating-system preference, and the initial language follows
-the browser language when no saved choice exists.
-
-### 7.1 Backend selection and management
-
-Installed desktop and mobile clients expose the active backend in the title or
-top application bar. The selector shows profile name, Local or Remote type, and
-connection state and provides fast switching. Settings owns profile creation,
-editing, ordering, connection testing, re-authentication, and deletion.
-
-Only the selected backend has active GUI polling and terminal WebSockets. Leaving
-a backend does not stop its sessions, and the first release does not generate
-client notifications for non-active backends. Switching is blocked while an IME
-composition is active and instructs the user to commit or cancel the composition;
-normal terminal characters have already been streamed and are not replayed.
-
-The Unified Sessions client publishes one snapshot tagged with the selected
-Backend Profile and a monotonically increasing generation. A backend switch
-immediately hides the previous live session list and restores only the target
-profile's persisted active-session hint; the target backend must provide a fresh
-Managed Session list. Results from create, resume, close, and polling requests
-belonging to an older generation are ignored.
-
-Tabs, keyboard cycling, tray actions, creation, and native-history resume use one
-user-selection intent that clears Managed and Native attention, persists the
-selection for that Backend Profile, and focuses the terminal. Restoring a saved
-selection and reconciling a polling response do not request focus. Removing the
-active session through close or process exit selects and focuses its adjacent
-session. Attention freshness and duplicate suppression are Unified Sessions
-policy; platform notification and tray APIs remain client adapters.
-
-Backend reconnect uses exponential backoff capped at 30 seconds. Reconnection
-does not reload the React application or discard xterm scrollback, UI state, or
-an unfinished IME composition. After reconnecting, the client retrieves bounded
-server scrollback, session state, capabilities, and the current control lease.
-
-### 7.2 System material and opacity
-
-The appearance setting is named Background material and Material transparency,
-not Acrylic. Its meaning is consistent across native backdrops:
-
-```text
-0%     fully opaque AkironMux background color
-100%   un-tinted native system material
-```
-
-On Windows 11 the native material is Mica. Windows 10 falls back to Acrylic.
-The native material follows AkironMux's resolved light or dark theme rather than
-the Windows system theme, including when the user overrides the application theme.
-Switching the application theme updates both WebUI color tokens and
-`MicaLight`/`MicaDark` or the corresponding Acrylic tint.
-
-The desktop native-appearance layer owns resolved appearance state, platform
-application, and restoration after window events. Windows-specific DWM messages
-and backdrop APIs remain inside its Windows adapter; other platforms use the
-same application seam without compiling Windows implementation details.
-
-The WebView overlay interpolates from an application tint to transparent. The
-dark tint uses a deeper neutral black so increasing transparency does not produce
-a pale or washed-out dark shell. The light tint uses a neutral light gray. The
-terminal stays opaque so ANSI and truecolor output remains stable. Floating
-dialogs retain a lightly translucent, more opaque surface for legibility.
-
-### 7.3 Installed-client credential handling
-
-Remote device credentials never enter WebView `localStorage`. Desktop clients use
-the operating-system credential manager; Android uses hardware-backed Keystore
-where available, and iOS later uses Keychain. Frontend state stores only a
-credential reference. Secrets are masked, excluded from logs and error objects,
-and cleared from application memory when practical after use.
-
-Android offers an optional per-backend requirement for biometric or device-lock
-confirmation before connecting. It is disabled by default. A per-backend screen
-capture protection option is also disabled by default and applies to terminal and
-pairing surfaces when enabled.
-
-## 8. Android Client
-
-### 8.1 Release scope
-
-The first mobile target is Android 10 and newer. It is distributed initially as
-signed GitHub Release APKs: a recommended `arm64-v8a` package and a universal APK
-containing `arm64-v8a`, `armeabi-v7a`, and `x86_64`. GitHub Actions receives a
-stable release keystore through repository secrets; the keystore has an offline
-backup because losing it prevents seamless upgrades. Google Play distribution
-and iOS are later phases.
-
-The Android application is a Tauri mobile client of a Remote backend. It does not
-contain or launch `akmux-sessiond`. First launch offers QR scan, manual HTTPS URL
-and Token entry, and pairing-text import from the clipboard. Camera permission is
-requested only after the user chooses scan. Successful manual Token import stores
-the credential in Keystore and attempts to clear the clipboard, while explaining
-that clipboard clearing is not reliable on every Android vendor.
-
-### 8.2 Mobile workbench
-
-Mobile uses a dedicated terminal-first layout rather than a compressed desktop
-window. It has:
-
-- a top bar for backend and session selection
-- a side drawer for Workspaces, General, Other, and session history
-- a full-width, full-height terminal using safe-area and dynamic viewport insets
-- a keyboard toolbar with Esc, Tab, Ctrl, arrow keys, paste, and hide keyboard
-- portrait and landscape layouts with a collapsible toolbar in landscape
-
-`Ctrl` is a one-shot modifier for the next key and locks when double-tapped. The
-terminal validates software-keyboard composition, Chinese IME input, long-press
-selection, copy and paste, `visualViewport` resizing, and reconnection after
-Wi-Fi/cellular transitions. Touch targets meet mobile accessibility sizing.
-Pointer-based desktop sorting must not interfere with drawer scrolling.
-
-The first Android release supports directory browsing, Workspace/history viewing,
-new session creation, and exact native-session resume. Workspace editing, icon
-editing, and manual drag sorting are hidden until a later mobile release.
-
-Android back navigation and application exit disconnect the client without
-closing any managed session. Closing Claude or Codex requires the explicit Close
-session action.
-
-### 8.3 Mobile notification boundary
-
-While the application is active, events for an unfocused session use native local
-notifications and distinct interaction-required and session-completed signals.
-When the application is backgrounded, WebSocket delivery and local notification
-creation are best-effort only. The first Android release does not promise that an
-authorization request or completion alert will arrive while suspended or closed.
-
-Reliable background delivery requires a later FCM/APNs service, device push-token
-registration, server-side event delivery, and notification deep links. iOS must
-not rely on a persistent background WebSocket. This limitation is stated in
-settings and release documentation.
-
-## 9. Output and Resource Limits
-
-Each session keeps a bounded raw output buffer. The MVP limit is 1 MiB per session.
-When the limit is exceeded, the oldest bytes are discarded.
-
-WebSocket broadcasts use bounded channels. Slow clients must not create unbounded
-memory growth or slow the PTY reader.
-
-The service limits title and path request sizes and rejects nonexistent working
-directories before process creation.
-
-## 10. Persistence
-
-Live PTY metadata remains in memory, but workspace organization and settings are
-persisted in SQLite immediately. The service imports native history on startup,
-when directory roots change, and on explicit refresh. Managed sessions are not
-claimed to survive a daemon restart; native history remains resumable.
-
-## 11. Packaging
-
-The package contains:
-
-```text
-bin/akmux
-bin/akmux-sessiond
-lib/systemd/user/akmux-sessiond.service
-```
-
-The production WebUI build is embedded in `akmux-sessiond`. Runtime use does not
-require Node.js, npm, a source checkout, or network access.
-
-Home Manager installs the AkironMux session service unit when configured. The
-persisted TUI setting remains authoritative: unless Session backend is enabled,
-the service exits without binding port 17321.
-
-The standalone desktop package uses Tauri 2 and remains separate from
-`akmux-sessiond`. Windows x64 is distributed as an NSIS installer. The desktop
-application contains the built-in `http://127.0.0.1:17321` Local profile and can
-store multiple authenticated Remote profiles.
-Windows packages use a per-machine NSIS installation under Program Files and
-therefore request administrator elevation. The installer, executable, taskbar,
-and in-application brand mark are generated from the same transparent
-`web/session-ui/public/akiron.svg` source.
-
-The standalone desktop package changes the top-right primary action to a
-settings button while keeping New session and History in the session panel. Its
-settings surface includes:
-
-- default session working directory
-- backend profile management and connection diagnostics
-- background material and material transparency
-- theme and language preferences
-
-On Windows 11, Mica is applied by the native Tauri window behind one shared
-translucent application background; Windows 10 uses Acrylic as a compatibility
-fallback. The material follows the application's resolved theme. The
-desktop window uses an application-rendered title bar with connection status and
-minimize, maximize/restore, and close controls. The sidebar can be resized from
-its right edge, persists its width locally, and is capped at one third of the
-window width.
-
-The Android package is a separately signed Tauri application and contains no
-daemon binary. Mobile and desktop assets derive from the same offline application
-icon source. Platform-specific Tauri configuration separates desktop window
-effects and title-bar permissions from Android safe-area, notification, camera,
-deep-link, credential-store, and screen-capture capabilities.
-
-## 12. Delivery Plan
-
-Phases 1 through 6 describe the implemented Local workbench baseline. Phases 7
-through 11 define the approved extension plan and are delivered independently so
-each security boundary can be tested and rolled back.
-
-### Phase 1: daemon and one terminal
-
-- agent drivers
-- PTY session runtime
-- bounded output buffer
-- HTTP health and session APIs
-- one WebSocket terminal
-- xterm.js WebUI
-- loopback and Origin/Host validation
-
-### Phase 2: multi-session workbench
-
-- concurrent sessions
-- filtering and switching
-- restart and confirmed close
-- reconnect and scrollback replay
-- responsive narrow desktop/browser layout
-- Material Design 3 light and dark themes
-- English and Simplified Chinese localization
-- custom directory browser
-- automatic cleanup of normally exited sessions
-
-### Phase 3: product integration
-
-- systemd and Home Manager startup
-- packaged embedded assets
-- TUI History action opens/resumes in WebUI
-- diagnostics and service status
-
-### Phase 4: workspace integration
-
-- project, General, and Other workspace migrations
-- native history browsing and exact resume
-- settings persistence and sorting/pinning
-- native title synchronization
-- bounded transcript export
-
-### Phase 5: structured agents
-
-- Codex App Server transport
-- Claude structured transport
-- normalized tool, approval, usage, and task events
-
-### Phase 6: standalone desktop frontend
-
-- Tauri-based separately packaged AkironMux desktop application
-- Windows x64 NSIS test package built independently from `akmux-sessiond`
-- configurable backend address and connection diagnostics
-- per-machine NSIS installation and shared transparent application icons
-- custom desktop title bar and native Windows backdrop effects
-- resizable sidebar capped at one third of the application width
-- desktop settings surface and adjustable non-terminal transparency
-- existing embedded WebUI retained for direct browser access
-
-### Phase 7: system material correction
-
-- synchronize Mica or Acrylic light/dark mode with the resolved AkironMux theme
-- redefine the opacity slider as opaque application tint to pure native material
-- deepen the dark overlay tint and keep terminal and dialog contrast stable
-- rename Acrylic settings to platform-neutral Background material terminology
-
-### Phase 8: authenticated Remote backend
-
-- independent Local and Remote listeners and dynamic listener lifecycle
-- Remote public URL, Host validation, API protocol, capabilities, and instance ID
-- per-device versioned Tokens with keyed digests and external pepper
-- authenticated HTTP, anonymous minimal health, rate limiting, and audit records
-- 60-second QR pairing with CLI/TUI confirmation and headless Token creation
-- 30-second one-use WebSocket tickets and immediate device revocation
-- terminal control leases, takeover state, read-only observers, and recovery grace
-- Caddy examples, Tailscale Serve guidance, and connection diagnostics
-
-### Phase 9: multi-backend installed clients
-
-- Local and Remote backend profile model with one active backend
-- Tauri-native non-secret profile persistence and legacy loopback migration
-- Windows credential storage with temporary in-memory fallback only
-- active-backend selector, connection testing, identity pinning, and re-authentication
-- profile-scoped active-session/navigation state and reconnect without UI reload
-- profile deletion with default server-side device revocation
-
-### Phase 10: Android client
-
-- Tauri Android project, platform configuration, capabilities, and Keystore storage
-- QR/deep-link, manual, and clipboard pairing flows
-- terminal-first portrait and landscape UI with safe-area and keyboard handling
-- mobile terminal shortcut toolbar, IME, selection, paste, and network recovery
-- Android 10+ smoke and UI tests
-- signed arm64 and universal APK GitHub Release artifacts
-
-### Phase 11: iOS and reliable push
-
-- iOS-specific layout, Keychain, signing, packaging, and App Store preparation
-- FCM/APNs device registration and server-side background event delivery
-- notification deep links and documented delivery semantics
-- optional multi-backend background monitoring after the push security model is reviewed
-
-## 13. Acceptance Criteria
-
-### 13.1 Local workbench baseline
-
-1. `akmux-sessiond` starts without launching the TUI when the backend setting is enabled.
-2. The service binds only to the loopback address.
-3. The WebUI loads without external network dependencies.
-4. Claude Code and Codex can each start inside xterm.js.
-5. Terminal input, ANSI output, cursor behavior, paste, and resize work.
-6. At least three sessions can run concurrently.
-7. Refreshing or closing the browser does not stop sessions.
-8. Switching sessions does not mix terminal output.
-9. Normally exited sessions disappear automatically; failed sessions remain
-   manageable and can be restarted or closed.
-10. Stopping the daemon cleans up managed child processes.
-11. Foreign Host and Origin values are rejected.
-12. The application supports light/dark themes and English/Simplified Chinese.
-13. Working directories can be selected using the in-app directory browser.
-14. Project, General, and Other history groups classify dynamically.
-15. Existing TUI and CLI behavior remains unchanged.
-16. Clicking a Native History Session selects its existing non-exited Managed
-    Session without starting a duplicate Agent process, including concurrent and
-    multi-client resume requests.
-17. Child Agent Run completion never produces Completion Attention, while child
-    permission or input requests still produce Interaction Attention.
-
-### 13.2 System material
-
-1. Material transparency spans a visibly opaque application tint at `0%` and
-   pure native material at `100%` without changing the terminal surface.
-2. Windows 11 Mica and Windows 10 Acrylic follow the AkironMux resolved theme even
-   when it differs from the Windows system theme.
-3. Dark mode remains deep and neutral at high transparency instead of becoming
-   pale or washed out.
-4. In dark mode, taskbar previews and redraws triggered by Windows window events
-   do not expose a light fallback background.
-5. Selecting a Managed Session with its tab or with `Ctrl+Tab` or
-   `Ctrl+Shift+Tab` focuses the selected terminal for immediate input.
-
-### 13.3 Remote backend security
-
-1. Enabling Remote adds `17322` without changing Local `17321`; disabling Remote
-   removes only the Remote listener and does not stop sessions.
-2. Remote refuses to start without a valid device credential and rejects public
-   or wildcard binds unless the documented explicit safeguards are satisfied.
-3. Every non-pairing Remote API and terminal operation rejects missing or invalid
-   credentials, while Local loopback behavior remains compatible.
-4. Device Token plaintext is displayed or delivered once, is absent from the
-   database and logs, and is independently revocable.
-5. QR pairing expires in 60 seconds, requires CLI/TUI confirmation, and never
-   embeds a long-lived Token.
-6. WebSocket tickets expire after 30 seconds, are single-use, and are bound to a
-   device and managed session.
-7. Revoking a device immediately disconnects its control connections without
-   terminating Claude or Codex processes.
-8. A second terminal viewer is read-only; takeover keeps the previous viewer
-   connected but immediately removes its input permission.
-9. Instance-ID changes and incompatible Remote protocol versions require explicit
-   user action and cannot trigger a security downgrade.
-
-### 13.4 Multi-backend GUI
-
-1. Desktop stores multiple uniquely named backend profiles and connects to only
-   the selected profile.
-2. Local profiles accept loopback URLs only; Remote profiles require HTTPS,
-   successful authentication, and backend identity confirmation before saving.
-3. Remote credentials use the system credential store and never appear in
-   `localStorage` or plaintext profile files.
-4. Switching profiles does not stop sessions, does not silently fall back to
-   Local, and restores the selected backend's last active session and navigation.
-5. Network reconnect does not reload the GUI or discard terminal/UI state.
-6. Active Remote profile refreshes do not overlap, late results from a previously
-   selected profile are ignored, and identity changes stop automatic refresh
-   until the user explicitly confirms or cancels them.
-7. Switching Backend Profiles never renders a cached live session list from the
-   previous backend, and late session operations cannot mutate the selected
-   backend's Unified Sessions snapshot.
-
-### 13.5 Android
-
-1. Android 10+ can pair with a Remote backend using QR, manual Token, or clipboard
-   import and persist the credential in Keystore.
-2. Portrait and landscape layouts respect safe areas and software-keyboard viewport
-   changes while keeping the terminal usable.
-3. The terminal toolbar sends Esc, Tab, Ctrl combinations, arrows, and paste; IME,
-   selection, copy, and reconnection are validated on a physical device.
-4. Exiting the application disconnects the client but leaves managed sessions running.
-5. CI produces signed arm64 and universal APK artifacts without exposing the
-   signing key or backend credentials.
-6. Product text states that background notifications are best-effort until push
-   delivery is implemented.
-
-## 14. Validation
-
-Required automated checks:
-
-```text
-cargo fmt --all
-cargo check --offline
-nix develop -c cargo clippy --all-targets --offline -- -D warnings
-cargo test --offline
-pnpm build
-git diff --check
-```
-
-Runtime validation uses deterministic local shell fixtures rather than requiring
-Claude or Codex credentials in CI. Browser validation covers desktop layout,
-terminal connection, create, switch, resize, restart, and close flows.
-
-Remote security tests must additionally cover:
-
-- Local and Remote listener isolation and lifecycle
-- exact Host and Origin validation without trusting forwarded headers
-- missing, malformed, incorrect, valid, and revoked device Tokens
-- Token digest persistence and scans proving plaintext never reaches storage or logs
-- pairing expiry, reuse rejection, confirmation, cancellation, and concurrent claims
-- WebSocket ticket expiry, single use, device/session binding, and reconnect issuance
-- immediate revocation of active HTTP/WebSocket identities
-- rate-limit backoff and recovery without permanent lockout
-- control-lease acquisition, concurrent takeover ordering, read-only enforcement,
-  previous-controller demotion, and 30-second recovery
-- protocol-major rejection, capability downgrade, and backend instance-ID changes
-
-Installed-client tests use fake credential-store adapters to verify that Remote
-Tokens never enter WebView persistence or error output. Integration tests exercise
-the platform credential implementation where CI supports it.
-
-Android validation includes narrow touch-enabled browser tests plus Tauri Android
-smoke builds. Release acceptance also requires physical Android 10+ device checks
-for QR and deep links, Keystore persistence, portrait and landscape safe areas,
-software keyboard and Chinese IME behavior, terminal shortcuts, selection and
-paste, Wi-Fi/cellular reconnection, notification limitations, and application exit.
-Signing secrets must be available only to protected release jobs and must not be
-present in artifacts or logs.
+~~~
+
+实际 schema 必须允许未来增加字段；未知字段在读写时保留或通过版本迁移处理。主配置不保存 API Key、OAuth token、auth 文件内容或完整认证 JSON。
+
+### 6.3 凭据引用
+
+工具配置中的秘密只保存凭据引用，例如：
+
+~~~json
+{
+  "credential_ref": "credential://wsl-Ubuntu/codex/profile-third-party"
+}
+~~~
+
+凭据引用不能单独恢复秘密。完整秘密由操作系统凭据存储管理。
+
+### 6.4 配置导入
+
+首次启动不读取旧 Akmux/ccswitch 数据库，也不复制旧目录。GUI 可以只读探测三种 CLI 的当前原生文件，并提供“导入为新配置”：
+
+- 未经用户确认不写入 Akmux 主配置；
+- 未经用户确认不覆盖原生文件；
+- 导入创建新的 schema 记录；
+- 导入过程不删除旧数据库或旧配置；
+- 导入结果明确标记字段来源和未识别字段。
+
+## 7. 凭据和安全
+
+### 7.1 秘密存储
+
+优先使用平台凭据存储：
+
+- Windows Credential Manager；
+- macOS Keychain；
+- Linux Secret Service/Keyring；
+- WSL 由 Windows GUI 通过 Windows 凭据存储保管。
+
+如果目标平台没有可用凭据存储，Akmux 禁止保存新的秘密，不降级到主配置明文。已有 CLI 原生文件可以只读探测，但新的第三方配置必须先解决凭据存储。
+
+### 7.2 原生文件中的秘密
+
+某些 CLI 只接受原生文件中的实际 Key。Akmux 因而可能需要把 Key 物化到：
+
+- Antigravity 的用户 settings；
+- Codex 的 auth.json；
+- Claude Code 的 settings.json。
+
+这是 CLI 格式的约束。Akmux 自己的主配置、日志、错误、Catalog 和普通应用记录不得保存明文 Key。原生文件在 Unix 上强制设置用户私有读写权限（0600/0700），在 Windows 上继承用户目录的当前用户访问权限。
+
+### 7.3 界面和日志
+
+- GUI 默认只显示掩码、凭据来源和最后更新时间；
+- 不提供默认的“复制完整 Key”按钮；
+- 日志、崩溃信息、进程输出、差异预览和诊断导出统一脱敏；
+- 诊断导出由用户显式触发，去除 Key、认证内容、请求内容和路径中的用户名；
+- 不把秘密放入命令行参数、临时文件名或 URL。
+
+## 8. 应用、备份和恢复
+
+### 8.1 应用流程
+
+每个“目标 × 工具”是一个独立原子应用单元：
+
+~~~text
+编辑草稿
+  -> 保存 Akmux 状态
+  -> 读取并解析目标原生文件
+  -> 检查外部变更和受管字段冲突
+  -> 生成差异预览
+  -> 创建集中式备份
+  -> 写入临时文件并验证
+  -> 原子替换原生文件
+  -> 重新读取并验证应用状态
+  -> 记录成功应用
+~~~
+
+应用期间任何文件写入、解析、权限或验证失败，都恢复该工具上一次成功快照。一个目标的 Codex 应用失败不回滚已经成功应用的 Claude；“应用目标全部变更”只是按工具顺序执行并逐项报告。
+
+### 8.2 外部变更
+
+应用前计算文件指纹并比较上一次应用记录：
+
+- 无外部变更：按计划应用；
+- 受管字段被外部修改：要求用户选择导入当前值、覆盖或取消；
+- 只有非受管字段变化：合并保留非受管字段；
+- 文件损坏或无法解析：只提供备份恢复和手动修复入口。
+
+### 8.3 集中式备份
+
+所有备份集中在：
+
+~~~text
+<akmux-config>/backups/<timestamp>/<target-id>/<tool>/
+~~~
+
+备份包含本次将修改的原生文件、生成 Catalog、应用前状态和 schema 元数据，不在原文件旁创建 .bak 文件。默认保留最近 20 次快照；用户可以锁定快照，锁定快照不被自动清理。
+
+包含秘密的快照使用可用的 OS 凭据派生加密封装或严格平台权限。无法建立安全保护时，拒绝创建包含秘密的备份并提示用户。备份浏览器默认只显示时间、目标、工具、文件名、摘要和是否含秘密。
+
+### 8.4 恢复
+
+恢复前显示快照内容摘要和将覆盖的文件。恢复也是一个目标 × 工具原子操作：
+
+- 先备份当前状态；
+- 校验快照与目标、工具和文件格式匹配；
+- 原子恢复；
+- 重新探测并更新应用记录；
+- 失败时恢复恢复前状态。
+
+## 9. 工具适配器契约
+
+每个适配器实现：
+
+~~~text
+detect(target) -> ToolDetection
+read_native_state(target) -> NativeState
+parse_external_state(native_state) -> ExternalState
+plan(profile, target, external_state) -> ApplyPlan
+apply(plan) -> ApplyResult
+verify(target, expected_state) -> VerificationResult
+~~~
+
+适配器只修改自己声明的受管字段。未知字段、非受管字段和用户扩展数据必须保留。
+
+### 9.1 Antigravity CLI
+
+#### 配置路径
+
+默认用户文件：
+
+~~~text
+~/.antigravity/settings.json
+~~~
+
+若上述默认路径不存在而存在旧路径 `~/.gemini/config/config.json`，适配器可回退读取该旧路径。WSL 使用发行版默认用户的对应 HOME。GUI 以实际探测路径为准。
+
+#### 网关模式
+
+GUI patch 以下字段：
+
+~~~json
+{
+  "gateway": {
+    "enabled": true,
+    "url": "https://example.com",
+    "apiKey": "<credential material>",
+    "wireProtocol": "genai"
+  }
+}
+~~~
+
+wireProtocol 只允许 genai 或 openai。Akmux 首版只管理 URL、API Key 和 wire protocol。CA 证书、额外 headers、模型列表、安全策略、快捷键和其他 settings 字段保留给用户或 CLI。
+
+用户在 agy 中通过 /model 查看供应商模型。Akmux 不请求、缓存、编辑或维护 Antigravity 模型列表。
+
+#### 官方模式
+
+官方配置会删除或禁用 Akmux 管理的 gateway 子树，保留其他字段。用户随后进入 agy CLI 完成 Google 登录。GUI 只检查文件、版本和可见状态，不启动登录。
+
+#### 优先级和覆盖
+
+Antigravity 的管理员文件和环境变量可能覆盖用户 settings。检测到更高优先级来源时：
+
+- 不删除管理员文件；
+- 不自动修改用户的 Shell；
+- 不声称用户文件是最终生效值；
+- 在 GUI 显示来源、最终值来源和可执行修复提示。
+
+Windows 原生目标若探测到当前 agy 不支持网关，网关配置入口显示“不支持”，官方配置仍可按可用能力清理用户网关设置。
+
+### 9.2 Codex CLI
+
+#### 受管文件
+
+~~~text
+~/.codex/config.toml
+~/.codex/auth.json
+~~~
+
+Akmux 永远保持：
+
+~~~toml
+model_provider = "akmux"
+~~~
+
+非 Akmux provider、用户未管理的 Codex 设置和未知 TOML 字段保留。
+
+#### 官方模式
+
+官方模式写入：
+
+~~~toml
+[model_providers.akmux]
+name = "OpenAI"
+base_url = "https://chatgpt.com/backend-api/codex"
+wire_api = "responses"
+requires_openai_auth = true
+~~~
+
+同时：
+
+- 删除 Akmux 生成的第三方 URL；
+- 清除 model_catalog_json 引用；
+- 若存在之前切换第三方时锁定的官方 auth.json 备份则自动恢复；否则清理 Akmux 管理的第三方 auth.json 并先集中备份；
+- 不生成伪造官方 OAuth 内容；
+- 用户如尚未登录可进入 Codex CLI 自己完成官方登录；
+- GUI 重新探测后显示认证文件状态。
+
+#### 第三方 Responses API 模式
+
+第三方模式只改变 model_providers.akmux 的供应商部分：
+
+~~~toml
+[model_providers.akmux]
+name = "<配置名称>"
+base_url = "https://provider.example/v1"
+wire_api = "responses"
+requires_openai_auth = true
+~~~
+
+第三方 API Key 写入 Codex 要求的 auth.json。Akmux 主配置只保存凭据引用，应用前备份原生 auth 文件。
+
+普通第三方配置不重命名模型；Codex 继续使用其原生模型名。只有供应商没有 Codex 原生支持的 GPT 模型时才启用自定义 Catalog。
+
+#### Custom Catalog
+
+Catalog 是 GUI 可编辑的数据对象，不是用户必须手动维护的绝对路径。
+
+编辑器继续支持当前能力：
+
+- slug、显示名、描述；
+- context window、max context window；
+- effective context window percent；
+- default reasoning effort、supported reasoning efforts；
+- input modalities；
+- parallel tool calls；
+- verbosity；
+- search tool；
+- 默认模型标记。
+
+GUI 保存逻辑源并为每个目标生成目标可访问的 Catalog 文件。原生 config.toml 的 model_catalog_json 指向该目标的物化文件：
+
+- 原生主机：使用主机目标可访问的 Akmux 生成路径；
+- WSL：将 Catalog 物化到 WSL 目标用户可访问路径，config.toml 引用 WSL 路径；
+- 备份和恢复仍由 Windows GUI 的 Akmux 备份目录统一管理。
+
+Catalog 保存前校验字段类型、必填项、枚举值和 JSON/TOML 结构。Catalog 错误禁止应用，但不影响其他工具。
+
+### 9.3 Claude Code
+
+#### 受管文件
+
+~~~text
+~/.claude/settings.json
+~~~
+
+GUI 只修改 env 中由 Akmux 管理的字段。其他 env 和顶层设置保留。
+
+#### 官方模式
+
+清除以下 Akmux 管理的字段：
+
+~~~text
+ANTHROPIC_BASE_URL
+ANTHROPIC_AUTH_TOKEN
+ANTHROPIC_MODEL
+ANTHROPIC_DEFAULT_OPUS_MODEL
+ANTHROPIC_DEFAULT_SONNET_MODEL
+ANTHROPIC_DEFAULT_HAIKU_MODEL
+ANTHROPIC_DEFAULT_FABLE_MODEL
+CLAUDE_CODE_SUBAGENT_MODEL
+~~~
+
+用户随后进入 Claude Code CLI 自己完成官方登录。GUI 不启动 OAuth，也不生成官方认证文件。
+
+#### 第三方模式
+
+至少写入：
+
+~~~text
+ANTHROPIC_BASE_URL
+ANTHROPIC_AUTH_TOKEN
+~~~
+
+模型覆盖全部可选（均支持独立启用 `1M 上下文` 并自动附加 `[1m]` 后缀）：
+
+~~~text
+ANTHROPIC_MODEL
+ANTHROPIC_DEFAULT_OPUS_MODEL
+ANTHROPIC_DEFAULT_SONNET_MODEL
+ANTHROPIC_DEFAULT_HAIKU_MODEL
+ANTHROPIC_DEFAULT_FABLE_MODEL
+CLAUDE_CODE_SUBAGENT_MODEL
+~~~
+
+空值表示交给 Claude Code 或供应商默认值，应用时删除对应字段；不得写入空字符串或保留旧的 Akmux 覆盖。模型值只由 Claude 适配器按字段写入，不实现 Codex Catalog 或 Antigravity 模型列表。
+
+## 10. GUI 信息架构
+
+### 10.1 首屏
+
+首屏先选择执行目标：
+
+~~~text
+目标导航
+├── macOS 本机
+├── Windows 本机
+├── WSL Ubuntu
+└── WSL Debian
+
+当前目标
+├── Antigravity 卡片
+├── Codex 卡片
+└── Claude Code 卡片
+~~~
+
+工具卡片显示：
+
+- CLI 安装和版本；
+- 当前配置名称和模式；
+- 期望状态/应用状态；
+- 认证文件状态；
+- 最后应用时间；
+- 外部变更或不支持原因；
+- 配置、应用、检查、备份入口。
+
+### 10.2 配置编辑
+
+通用编辑器支持：
+
+- 配置名称；
+- 官方/第三方模式；
+- URL；
+- Key 输入、替换和掩码；
+- 工具特定字段；
+- 保存草稿；
+- 差异预览；
+- 应用和恢复。
+
+Codex 额外提供 Catalog 编辑器。Antigravity 不提供模型列表编辑器。Claude 为六项模型覆盖提供独立可空字段与 1M 上下文开关。
+
+### 10.3 状态和检查
+
+“检查状态”只执行非交互本地探测：
+
+- CLI 是否存在及版本；
+- 配置文件是否可解析；
+- 期望字段与原生文件是否一致；
+- 官方认证文件是否存在且可识别；
+- 登录需要浏览器或交互输入时显示“请进入 CLI 完成”。
+
+Akmux 不发起供应商网络测试请求、不消耗额度。
+
+### 10.4 语言、可访问性和视觉
+
+支持中文和 English。关键错误、路径、版本和“官方登录请进入 CLI”提示完整本地化。
+
+液态玻璃视觉分层：
+
+1. 所有平台：半透明/不透明背景、圆角、边框、层次、渐变高光和统一颜色/间距 token；
+2. 支持的平台：窗口级系统材质或 blur；
+3. 不支持的平台：高对比度不透明 fallback。
+
+界面支持键盘导航、系统缩放、减少透明度和减少动画。视觉效果不能降低路径、错误、Key 状态或当前目标的可读性。
+
+## 11. 设计约束和已知风险
+
+### 11.1 Antigravity 版本差异
+
+官方文档当前同时定义管理员文件、环境变量和用户 settings 的优先级。实际 CLI 版本可能改变用户文件 schema 或平台支持。适配器必须先检测版本和文件能力；没有可靠能力时显示不支持，不静默写入。
+
+### 11.2 Windows 原生 agy
+
+官方企业网关文档目前没有把 Windows 原生 agy CLI 列入 CLI 支持平台。Windows GUI 仍可探测和管理已安装 CLI 的官方用户配置，原生目标当前禁用网关模式并提示使用 WSL2；待官方支持后再开放。
+
+### 11.3 系统凭据
+
+Linux Secret Service、Windows Credential Manager、macOS Keychain 和 WSL 跨边界读取的行为需要平台测试。没有可靠凭据存储时必须 fail closed。
+
+### 11.4 GPUI 液态玻璃
+
+GPUI/GPUI KIT 的窗口级 blur、渲染器和操作系统材质存在差异。产品验收的是一致的信息层级和视觉语言，不是三平台相同的 backdrop blur。GPUI KIT 依赖版本必须锁定，目标平台真实构建后再冻结视觉能力矩阵。
+
+### 11.5 原生文件契约
+
+实际 CLI 版本、认证文件 schema、配置字段和默认路径必须在适配器实现前用安装版本和官方文档核验。Akmux 不实现猜测性的迁移，不覆盖无法解析的文件。
+
+## 12. 验收标准
+
+### 12.1 目标和配置
+
+- GUI 可以发现原生主机和 WSL2 目标；
+- WSL 发行版、用户、HOME 和配置文件路径不会互相混用；
+- 每个目标可以为三个工具分别创建多个配置并切换一个当前配置；
+- 配置草稿、应用状态和外部变更清晰可见；
+- 旧 Akmux/ccswitch 数据库不会被读取或自动迁移。
+
+### 12.2 Antigravity
+
+- 网关模式写入用户 settings 的受管 gateway 字段；
+- 官方模式清除受管 gateway 字段；
+- 其他 Antigravity settings 保留；
+- GUI 不加载模型列表，agy /model 负责显示；
+- Windows 不支持网关时明确显示不支持；
+- 管理员文件或环境覆盖时显示实际来源。
+
+### 12.3 Codex
+
+- 官方和第三方都保持 model_provider = "akmux"；
+- 官方模式清理第三方 URL、Key 和 Catalog 引用；
+- 第三方模式只切换 URL，把 Key 写入 auth.json；
+- Catalog 可以在 GUI 中编辑、校验、生成和恢复；
+- WSL 的 config.toml 引用 WSL 可访问的物化 Catalog；
+- 非受管 TOML 字段保留。
+
+### 12.4 Claude Code
+
+- 官方模式清理全部 Akmux 管理字段；
+- 第三方模式写入 URL/Key；
+- 六个模型覆盖项可以独立为空并单独控制 `[1m]` 后缀；
+- 空值删除字段，非空值写入；
+- 非受管 env 和顶层 settings 保留。
+
+### 12.5 安全和恢复
+
+- Key 不进入 Akmux 主 JSON、日志、诊断或命令行参数；
+- 无凭据存储时不能保存新 Key；
+- 原生文件按平台设置最小权限；
+- 应用前集中备份到 Akmux backups；
+- 失败恢复到上一次成功快照；
+- 备份默认不直接展示秘密；
+- 用户可以显式恢复并再次验证。
+
+### 12.6 GUI 和平台
+
+- macOS、Linux、Windows 原生构建成功；
+- Windows GUI 可以发现并管理 WSL2；
+- 中文/English 可切换；
+- 视觉 fallback 下信息仍清晰可读；
+- 键盘导航、缩放、减少透明度和减少动画有效；
+- 无后台服务、云请求、遥测或登录流程。
+
+## 13. 测试策略
+
+### 13.1 Rust 单元测试
+
+覆盖：
+
+- schema 版本、读写和原子替换；
+- 目标 ID、WSL 发行版解析和默认用户解析；
+- JSON/TOML patch 与未知字段保留；
+- 外部变更指纹和冲突分类；
+- Antigravity gateway patch；
+- Codex provider、auth 和 Catalog 生成；
+- Claude 可空模型字段；
+- 应用计划、失败恢复和备份索引；
+- Key 脱敏和诊断导出；
+- 凭据存储抽象的 fake 实现。
+
+### 13.2 集成测试
+
+使用没有真实 Key 的临时目标目录和 fake CLI：
+
+- 原生主机三工具配置应用；
+- WSL 命令调用和路径物化；
+- 官方模式清理；
+- 第三方 URL/Key/Catalog；
+- 原生文件外部修改；
+- 损坏文件拒绝覆盖；
+- 应用中断和恢复；
+- 多目标之间没有路径、Key 或 Catalog 串用。
+
+### 13.3 GUI 测试
+
+覆盖：
+
+- 目标发现和失效状态；
+- 工具卡片和配置编辑；
+- Codex Catalog 编辑器；
+- 差异预览、应用、失败、恢复；
+- 备份浏览和恢复；
+- 中文/English；
+- 键盘导航和减少透明度；
+- GPUI KIT 在每个首发平台的构建和基本渲染。
+
+### 13.4 发布前手工矩阵
+
+至少验证：
+
+- macOS 原生三个 CLI；
+- Linux Ubuntu 24.04 原生三个 CLI；
+- Windows 原生 Claude/Codex 和可探测的 agy；
+- Windows WSL2 Ubuntu、Debian 或等价发行版；
+- Windows Credential Manager、macOS Keychain、Linux Secret Service；
+- WSL 配置文件、auth.json 和 Catalog 的读写权限；
+- GPUI blur 可用和 fallback 两种视觉状态；
+- 无凭据、无 CLI、低版本 CLI、损坏配置和外部覆盖。
+
+## 14. 实施顺序
+
+### Phase 0：适配器和平台可行性验证
+
+- 锁定 GPUI/GPUI KIT 版本并完成四类平台构建；
+- 用安装版本核验三种 CLI 的路径、字段和认证文件；
+- 验证 Antigravity 用户 settings、管理员覆盖和 Windows 能力探测；
+- 验证 WSL 默认用户、HOME、权限和 Catalog 物化；
+- 验证三平台凭据存储和安全备份。
+
+Phase 0 未通过前不冻结 UI 细节和文件契约。
+
+### Phase 1：Rust 核心
+
+- schema、目标模型、配置存储；
+- 凭据存储抽象；
+- 备份、恢复、脱敏；
+- patch/merge、外部变更和应用事务；
+- fake CLI 和临时文件测试。
+
+### Phase 2：三种工具适配器
+
+- Antigravity；
+- Codex provider/auth/Catalog；
+- Claude Code；
+- 原生状态读取和验证；
+- WSL 目标执行器。
+
+### Phase 3：GPUI GUI
+
+- 目标导航；
+- 工具卡片；
+- 配置编辑器；
+- Codex Catalog 编辑器；
+- 差异、应用、备份和恢复；
+- 语言、可访问性和液态玻璃 fallback。
+
+### Phase 4：平台验证和发布
+
+- macOS/Linux/Windows 构建；
+- WSL2 真实环境；
+- 凭据和备份安全验证；
+- CLI 版本兼容矩阵；
+- 文档、安装包和验收测试。

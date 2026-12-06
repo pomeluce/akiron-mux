@@ -176,6 +176,9 @@ impl CommandRunner for LocalCommandRunner
     fn run(&self, spec: &CommandSpec) -> std::result::Result<CommandOutput, CommandError>
     {
         let stage = spec.program.clone();
+        if spec.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Err(CommandError::Cancelled { stage });
+        }
         let mut command = Command::new(&spec.program);
         command.args(&spec.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(cwd) = &spec.cwd {

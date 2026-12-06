@@ -310,7 +310,11 @@ impl Target
 
     pub fn is_windows_native(&self) -> bool
     {
-        self.kind == TargetKind::Native && (cfg!(windows) || self.os.as_deref() == Some("windows"))
+        self.kind == TargetKind::Native
+            && match self.os.as_deref() {
+                Some(os) => os.eq_ignore_ascii_case("windows"),
+                None => cfg!(windows),
+            }
     }
 
     pub fn is_antigravity_gateway_unsupported(&self) -> bool
@@ -895,5 +899,35 @@ mod tests
         assert!(validate_credential_ref("credential://wsl-Ubuntu/codex/prof-1").is_ok());
         assert!(validate_credential_ref("credential://target/wsl-Ubuntu/codex/prof-1").is_err());
         assert!(validate_credential_ref("credential://wsl-Ubuntu/codex/").is_err());
+    }
+
+    #[test]
+    fn is_windows_native_respects_explicit_target_os()
+    {
+        let base = Target {
+            id: "t".to_owned(),
+            kind: TargetKind::Native,
+            display_name: "t".to_owned(),
+            distribution: None,
+            user: None,
+            home: "/home/dev".to_owned(),
+            os: Some("linux".to_owned()),
+            arch: None,
+            status: TargetStatus::Ready,
+            status_reason: None,
+            tools: Default::default(),
+            detections: Default::default(),
+            install_id: None,
+            extra: Default::default(),
+        };
+        assert!(!base.is_windows_native());
+
+        let mut win_native = base.clone();
+        win_native.os = Some("windows".to_owned());
+        assert!(win_native.is_windows_native());
+
+        let mut wsl_win = win_native;
+        wsl_win.kind = TargetKind::Wsl;
+        assert!(!wsl_win.is_windows_native());
     }
 }

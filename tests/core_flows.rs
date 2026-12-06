@@ -340,7 +340,8 @@ key = "value"
     assert!(config.contains("[model_providers.other]"));
     assert!(config.contains("[unknown]"));
     assert!(config.contains("model = \"custom-model\""));
-    assert!(config.contains(&catalog_path.to_string_lossy().to_string()));
+    let doc: toml_edit::DocumentMut = config.parse().unwrap();
+    assert_eq!(doc["model_catalog_json"].as_str(), Some(catalog_path.to_string_lossy().as_ref()));
     assert!(harness.io.exists(&catalog_path));
     assert_eq!(harness.status(ToolId::Codex).sync, SyncState::InSync);
 
@@ -996,14 +997,19 @@ fn antigravity_detects_official_login_from_credential_user_scope_and_oauth_token
         .unwrap()
         .parent()
         .unwrap()
-        .join(".config/antigravity/credential-user-scope");
+        .join(".config")
+        .join("antigravity")
+        .join("credential-user-scope");
     assert_eq!(harness.status(ToolId::Antigravity).auth.unwrap().kind, AuthKind::Missing);
     harness.write(&scope_path, "");
     assert_eq!(harness.status(ToolId::Antigravity).auth.unwrap().kind, AuthKind::Official);
 
     // 2. Fallback ~/.gemini/antigravity-cli/antigravity-oauth-token
     let harness_token = Harness::new("1.10.0");
-    let token_path = Path::new(&harness_token.target.home).join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let token_path = Path::new(&harness_token.target.home)
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token");
     assert_eq!(harness_token.status(ToolId::Antigravity).auth.unwrap().kind, AuthKind::Missing);
     harness_token.write(&token_path, "");
     assert_eq!(harness_token.status(ToolId::Antigravity).auth.unwrap().kind, AuthKind::Official);
@@ -1011,14 +1017,22 @@ fn antigravity_detects_official_login_from_credential_user_scope_and_oauth_token
     // 3. macOS ~/Library/Application Support/Antigravity/credential-user-scope
     let mut harness_mac = Harness::new("1.10.0");
     harness_mac.config.targets[0].os = Some("macos".to_owned());
-    let mac_scope = Path::new(&harness_mac.target.home).join("Library/Application Support/Antigravity/credential-user-scope");
+    let mac_scope = Path::new(&harness_mac.target.home)
+        .join("Library")
+        .join("Application Support")
+        .join("Antigravity")
+        .join("credential-user-scope");
     harness_mac.write(&mac_scope, "");
     assert_eq!(harness_mac.status(ToolId::Antigravity).auth.unwrap().kind, AuthKind::Official);
 
     // 4. Windows %APPDATA%/Antigravity/credential-user-scope
     let mut harness_win = Harness::new("1.10.0");
     harness_win.config.targets[0].os = Some("windows".to_owned());
-    let win_scope = Path::new(&harness_win.target.home).join("AppData/Roaming/Antigravity/credential-user-scope");
+    let win_scope = Path::new(&harness_win.target.home)
+        .join("AppData")
+        .join("Roaming")
+        .join("Antigravity")
+        .join("credential-user-scope");
     harness_win.write(&win_scope, "");
     assert_eq!(harness_win.status(ToolId::Antigravity).auth.unwrap().kind, AuthKind::Official);
 }

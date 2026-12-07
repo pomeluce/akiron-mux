@@ -1282,7 +1282,7 @@ mod tests
         use std::os::unix::fs::symlink;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
 
         let real_bin = root.join("apps").join("codex").join("0.174.0").join("bin");
         std::fs::create_dir_all(&real_bin).unwrap();
@@ -1322,7 +1322,7 @@ mod tests
         use std::os::unix::fs::symlink;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
 
         let real_bin = root.join("apps").join("codex").join("0.174.0").join("bin");
         std::fs::create_dir_all(&real_bin).unwrap();

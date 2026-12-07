@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -255,6 +255,33 @@ fi"
                     };
                 }
                 notes.push(format_probe_note("shim", &res));
+
+                let resolved_target = resolve_reparse_components(Path::new(&target))
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| target.clone());
+                let resolved_args: Vec<String> = shim_args
+                    .iter()
+                    .map(|arg| {
+                        let arg_path = Path::new(arg);
+                        if arg_path.is_absolute() || is_windows_absolute(arg) {
+                            resolve_reparse_components(arg_path)
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| arg.clone())
+                        } else {
+                            arg.clone()
+                        }
+                    })
+                    .collect();
+                if resolved_target != target || resolved_args != shim_args {
+                    let res = self.run(&apply_native_cwd(build_windows_version_spec(&resolved_target, &resolved_args), &self.target.home));
+                    if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
+                        return VersionProbe {
+                            version: Some(version),
+                            notes: Vec::new(),
+                        };
+                    }
+                    notes.push(format_probe_note("shim-resolved", &res));
+                }
             }
             let res = self.run(&apply_native_cwd(build_windows_version_spec(executable, &[]), &self.target.home));
             if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
@@ -264,6 +291,20 @@ fi"
                 };
             }
             notes.push(format_probe_note("direct", &res));
+
+            if let Some(resolved) = resolve_reparse_components(Path::new(executable)) {
+                let resolved_str = resolved.to_string_lossy().into_owned();
+                if resolved_str != executable {
+                    let res = self.run(&apply_native_cwd(build_windows_version_spec(&resolved_str, &[]), &self.target.home));
+                    if let Some(version) = res.as_ref().ok().and_then(extract_version_from_output) {
+                        return VersionProbe {
+                            version: Some(version),
+                            notes: Vec::new(),
+                        };
+                    }
+                    notes.push(format_probe_note("direct-resolved", &res));
+                }
+            }
 
             let lower = executable.to_ascii_lowercase();
             if !lower.ends_with(".cmd") && !lower.ends_with(".bat") && !lower.ends_with(".ps1") {
@@ -465,6 +506,81 @@ fn is_windows_absolute(path: &str) -> bool
     let has_drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
     let is_unc = path.starts_with(r"\\");
     has_drive || is_unc
+}
+
+fn strip_windows_device_prefix(raw: &str) -> String
+{
+    let rest = if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest
+    } else if let Some(rest) = raw.strip_prefix(r"\??\") {
+        rest
+    } else {
+        return raw.to_owned();
+    };
+
+    if let Some(unc) = rest.strip_prefix("UNC\\").or_else(|| rest.strip_prefix("unc\\")) {
+        return format!(r"\\{unc}");
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+        return rest.to_owned();
+    }
+    raw.to_owned()
+}
+
+fn resolve_reparse_components(input: &Path) -> Option<PathBuf>
+{
+    const MAX_HOPS: usize = 16;
+    let mut candidate = input.to_path_buf();
+    let mut changed = false;
+
+    for _ in 0..MAX_HOPS {
+        let mut prefix = PathBuf::new();
+        let mut replaced: Option<PathBuf> = None;
+        let mut components = candidate.components();
+
+        while let Some(component) = components.next() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => {
+                    prefix.push(component.as_os_str());
+                }
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    prefix.pop();
+                }
+                Component::Normal(part) => {
+                    prefix.push(part);
+                    if let Ok(raw_target) = std::fs::read_link(&prefix) {
+                        let cleaned_target = raw_target.to_str().map(strip_windows_device_prefix).map(PathBuf::from).unwrap_or(raw_target);
+                        let mut next_path = if cleaned_target.is_absolute() || cleaned_target.to_str().is_some_and(is_windows_absolute) {
+                            cleaned_target
+                        } else if let Some(parent) = prefix.parent() {
+                            parent.join(cleaned_target)
+                        } else {
+                            cleaned_target
+                        };
+                        for remaining in components {
+                            next_path.push(remaining.as_os_str());
+                        }
+                        replaced = Some(next_path);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(next) = replaced {
+            if next != candidate {
+                candidate = next;
+                changed = true;
+                continue;
+            }
+            return None;
+        }
+        return changed.then_some(prefix);
+    }
+
+    None
 }
 
 fn find_in_windows_path(name: &str) -> Option<String>
@@ -1143,5 +1259,133 @@ mod tests
         let ok = executor.probe_version(r"C:\missing\codex.exe");
         assert_eq!(ok.version.as_deref(), Some("0.174.0"));
         assert!(ok.notes.is_empty());
+    }
+
+    #[test]
+    fn strip_windows_device_prefix_handles_drive_unc_and_volume_paths()
+    {
+        assert_eq!(strip_windows_device_prefix(r"\\?\C:\Users\alice\codex.exe"), r"C:\Users\alice\codex.exe");
+        assert_eq!(strip_windows_device_prefix(r"\??\D:/tools/claude.exe"), "D:/tools/claude.exe");
+        assert_eq!(strip_windows_device_prefix(r"\\?\UNC\server\share\tool.exe"), r"\\server\share\tool.exe");
+        assert_eq!(strip_windows_device_prefix(r"\??\unc\server\share\tool.exe"), r"\\server\share\tool.exe");
+        assert_eq!(
+            strip_windows_device_prefix(r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\tool.exe"),
+            r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\tool.exe"
+        );
+        assert_eq!(strip_windows_device_prefix(r"C:\Users\alice\codex.exe"), r"C:\Users\alice\codex.exe");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_reparse_components_handles_nested_relative_and_cyclic_links()
+    {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let real_bin = root.join("apps").join("codex").join("0.174.0").join("bin");
+        std::fs::create_dir_all(&real_bin).unwrap();
+        let real_exe = real_bin.join("codex.exe");
+        std::fs::write(&real_exe, b"").unwrap();
+
+        let current_link = root.join("apps").join("codex").join("current");
+        symlink("0.174.0", &current_link).unwrap();
+
+        let via_current = current_link.join("bin").join("codex.exe");
+        assert_eq!(resolve_reparse_components(&via_current), Some(real_exe.clone()));
+
+        // Relative link with `..` + nested symlink
+        let alias_dir = root.join("aliases");
+        std::fs::create_dir_all(&alias_dir).unwrap();
+        let rel_link = alias_dir.join("codex_home");
+        symlink("../apps/codex/current", &rel_link).unwrap();
+        assert_eq!(resolve_reparse_components(&rel_link.join("bin").join("codex.exe")), Some(real_exe));
+
+        // Non-link path returns None
+        let plain_file = root.join("plain.exe");
+        std::fs::write(&plain_file, b"").unwrap();
+        assert_eq!(resolve_reparse_components(&plain_file), None);
+
+        // Symlink cycle terminates cleanly without hanging
+        let loop_a = root.join("loop_a");
+        let loop_b = root.join("loop_b");
+        symlink(&loop_b, &loop_a).unwrap();
+        symlink(&loop_a, &loop_b).unwrap();
+        assert_eq!(resolve_reparse_components(&loop_a.join("file")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_version_windows_falls_back_to_reparse_resolved_shim_and_direct_paths()
+    {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let real_bin = root.join("apps").join("codex").join("0.174.0").join("bin");
+        std::fs::create_dir_all(&real_bin).unwrap();
+        let real_exe = real_bin.join("codex.exe");
+        let real_cli_js = real_bin.join("cli.js");
+        std::fs::write(&real_exe, b"").unwrap();
+        std::fs::write(&real_cli_js, b"").unwrap();
+
+        let current_link = root.join("apps").join("codex").join("current");
+        symlink("0.174.0", &current_link).unwrap();
+
+        let shims_dir = root.join("shims");
+        std::fs::create_dir_all(&shims_dir).unwrap();
+        let shim_exe = shims_dir.join("codex.exe");
+        let shim_file = shims_dir.join("codex.shim");
+        let target_via_current = current_link.join("bin").join("codex.exe");
+        let arg_via_current = current_link.join("bin").join("cli.js");
+        std::fs::write(&shim_exe, b"").unwrap();
+        std::fs::write(
+            &shim_file,
+            format!("path = \"{}\"\nargs = \"{}\" --flag\n", target_via_current.display(), arg_via_current.display()),
+        )
+        .unwrap();
+
+        let runner = Arc::new(ScriptedRunner::default());
+        runner.responses.lock().unwrap().push_back(Err(CommandError::Io {
+            stage: target_via_current.to_string_lossy().into_owned(),
+            message: "无法遍历该路径，因为它包含不受信任的装入点。 (os error 448)".to_owned(),
+        }));
+        runner.push_ok("codex-cli 0.174.0\n", "");
+
+        let target = sample_windows_native_target();
+        let executor = TargetExecutor::with_runner(&target, runner.clone());
+        let probed = executor.probe_version(&shim_exe.to_string_lossy());
+        assert_eq!(probed.version.as_deref(), Some("0.174.0"));
+        assert!(probed.notes.is_empty());
+
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].program, target_via_current.to_string_lossy());
+        assert_eq!(calls[1].program, real_exe.to_string_lossy());
+        assert_eq!(calls[1].args, vec![real_cli_js.to_string_lossy().into_owned(), "--flag".to_owned(), "--version".to_owned()]);
+        drop(calls);
+
+        // Direct symlinked executable fallback (`direct` fails with Io error -> `direct-resolved` succeeds)
+        let direct_link = root.join("direct-codex.exe");
+        symlink(&target_via_current, &direct_link).unwrap();
+        let runner2 = Arc::new(ScriptedRunner::default());
+        runner2.responses.lock().unwrap().push_back(Err(CommandError::Io {
+            stage: direct_link.to_string_lossy().into_owned(),
+            message: "os error 448".to_owned(),
+        }));
+        runner2.push_ok("codex-cli 0.174.0\n", "");
+
+        let executor2 = TargetExecutor::with_runner(&target, runner2.clone());
+        let probed2 = executor2.probe_version(&direct_link.to_string_lossy());
+        assert_eq!(probed2.version.as_deref(), Some("0.174.0"));
+        assert!(probed2.notes.is_empty());
+
+        let calls2 = runner2.calls.lock().unwrap();
+        assert_eq!(calls2.len(), 2);
+        assert_eq!(calls2[0].program, direct_link.to_string_lossy());
+        assert_eq!(calls2[1].program, real_exe.to_string_lossy());
+        assert_eq!(calls2[1].args, vec!["--version"]);
     }
 }

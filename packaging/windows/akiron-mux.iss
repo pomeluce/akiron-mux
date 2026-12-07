@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "2.0.5"
+  #define AppVersion "2.0.6"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\dist"
@@ -21,6 +21,9 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#if VER >= EncodeVer(6, 7, 0, 0)
+RedirectionGuard=no
+#endif
 LicenseFile=..\..\LICENSE
 SetupIconFile=..\..\assets\icons\akiron-mux.ico
 UninstallDisplayIcon={app}\akmux.exe

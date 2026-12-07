@@ -4,7 +4,7 @@ mod settings;
 mod workbench;
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use akmux_core::core::apply::ApplyOptions;
@@ -16,6 +16,7 @@ use akmux_core::core::model::{
     Target, TargetStatus, ThemeModePreference, ToolId, UiSettings, WireProtocol,
 };
 use akmux_core::core::service::{blank_profile, AkmuxService, ApplyPreview, ToolStatus};
+use akmux_core::targets::discovery::{native_target, RefreshOptions};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::IconName;
 #[cfg(target_os = "windows")]
@@ -205,10 +206,22 @@ pub(super) struct ImportState
 
 pub struct AkmuxApp
 {
-    pub(super) service: Option<Rc<AkmuxService>>,
+    pub(super) service: Option<Arc<AkmuxService>>,
     pub(super) config: AppConfig,
     pub(super) selected_target: Option<String>,
     pub(super) statuses: BTreeMap<ToolId, ToolStatus>,
+    pub(super) targets_refreshing: bool,
+    pub(super) targets_refresh_gen: u64,
+    pub(super) targets_refresh_task: Option<Task<()>>,
+    pub(super) status_loading: bool,
+    pub(super) status_gen: u64,
+    pub(super) status_task: Option<Task<()>>,
+    pub(super) preview_loading: bool,
+    pub(super) preview_gen: u64,
+    pub(super) preview_task: Option<Task<()>>,
+    pub(super) import_loading: bool,
+    pub(super) import_gen: u64,
+    pub(super) import_task: Option<Task<()>>,
     pub(super) panel: Panel,
     pub(super) editor: Option<EditorState>,
     pub(super) pending_nav: Option<PendingNavigation>,
@@ -245,7 +258,7 @@ impl AkmuxApp
         let fallback_lang = detect_fallback_language();
         let mut fatal = None;
         let service = match AkmuxService::open_default() {
-            Ok(service) => Some(Rc::new(service)),
+            Ok(service) => Some(Arc::new(service)),
             Err(error) => {
                 fatal = Some(i18n::localized_error(fallback_lang, &error));
                 None
@@ -253,27 +266,26 @@ impl AkmuxApp
         };
 
         let mut config = AppConfig::default();
-        let mut warnings = Vec::new();
+        let warnings = Vec::new();
         if let Some(service) = &service {
             match service.load() {
                 Ok(loaded) => {
                     config = loaded;
-                    match service.refresh_targets(&mut config) {
-                        Ok(items) => warnings.extend(items),
-                        Err(error) => warnings.push(i18n::localized_error(config.ui.language, &error)),
-                    }
                 }
                 Err(error) => {
                     fatal = Some(i18n::localized_error(fallback_lang, &error));
                 }
             }
         }
+        if fatal.is_none() && !config.targets.iter().any(|target| target.status != TargetStatus::Missing) {
+            config.targets.push(native_target());
+        }
 
         let selected_target = config
             .targets
             .iter()
             .find(|target| target.status == TargetStatus::Ready)
-            .or_else(|| config.targets.first())
+            .or_else(|| config.targets.iter().find(|target| target.status != TargetStatus::Missing))
             .map(|target| target.id.clone());
 
         let mut subscriptions = Vec::new();
@@ -313,6 +325,18 @@ impl AkmuxApp
             config,
             selected_target,
             statuses: BTreeMap::new(),
+            targets_refreshing: false,
+            targets_refresh_gen: 0,
+            targets_refresh_task: None,
+            status_loading: false,
+            status_gen: 0,
+            status_task: None,
+            preview_loading: false,
+            preview_gen: 0,
+            preview_task: None,
+            import_loading: false,
+            import_gen: 0,
+            import_task: None,
             panel: Panel::Overview,
             editor: None,
             pending_nav: None,
@@ -332,7 +356,10 @@ impl AkmuxApp
             _subscriptions: subscriptions,
         };
         app.sync_visual_theme(window, cx);
-        app.refresh_statuses(cx);
+        if app.fatal.is_none() {
+            app.refresh_statuses(cx);
+            app.start_target_refresh(false, false, window, cx);
+        }
         app
     }
 
@@ -388,40 +415,90 @@ impl AkmuxApp
         self.statuses.get(&tool)
     }
 
+    pub(super) fn visible_targets(&self) -> Vec<Target>
+    {
+        self.config.targets.iter().filter(|target| target.status != TargetStatus::Missing).cloned().collect()
+    }
+
     pub(super) fn refresh_statuses(&mut self, cx: &mut Context<Self>)
     {
-        self.statuses.clear();
+        self.status_gen = self.status_gen.wrapping_add(1);
+        let gen = self.status_gen;
         if self.fatal.is_some() {
+            self.statuses.clear();
+            self.status_loading = false;
+            self.status_task = None;
             return;
         }
         let Some(service) = self.service.as_ref().cloned() else {
+            self.statuses.clear();
+            self.status_loading = false;
+            self.status_task = None;
             return;
         };
         let Some(target_id) = self.selected_target.clone() else {
+            self.statuses.clear();
+            self.status_loading = false;
+            self.status_task = None;
             return;
         };
-        for tool in ToolId::ALL {
-            match service.status(&self.config, &target_id, tool) {
-                Ok(status) => {
-                    self.statuses.insert(tool, status);
+
+        self.status_loading = true;
+        let config_snapshot = self.config.clone();
+        self.status_task = Some(cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    ToolId::ALL
+                        .into_iter()
+                        .map(|tool| (tool, service.status(&config_snapshot, &target_id, tool)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.status_gen != gen {
+                    return;
                 }
-                Err(error) => {
-                    self.fail(i18n::localized_error(self.language(), &error), cx);
+                this.status_loading = false;
+                this.statuses.clear();
+                for (tool, result) in results {
+                    match result {
+                        Ok(status) => {
+                            this.statuses.insert(tool, status);
+                        }
+                        Err(error) => {
+                            this.fail(i18n::localized_error(this.language(), &error), cx);
+                        }
+                    }
                 }
-            }
-        }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn cancel_tab_loads(&mut self)
+    {
+        self.preview_gen = self.preview_gen.wrapping_add(1);
+        self.preview_loading = false;
+        self.preview_task = None;
+        self.import_gen = self.import_gen.wrapping_add(1);
+        self.import_loading = false;
+        self.import_task = None;
     }
 
     fn ensure_selection(&mut self)
     {
-        let valid = self.selected_target.as_ref().is_some_and(|id| self.config.targets.iter().any(|target| &target.id == id));
+        let valid = self
+            .selected_target
+            .as_ref()
+            .is_some_and(|id| self.config.targets.iter().any(|target| &target.id == id && target.status != TargetStatus::Missing));
         if !valid {
             self.selected_target = self
                 .config
                 .targets
                 .iter()
                 .find(|target| target.status == TargetStatus::Ready)
-                .or_else(|| self.config.targets.first())
+                .or_else(|| self.config.targets.iter().find(|target| target.status != TargetStatus::Missing))
                 .map(|target| target.id.clone());
         }
     }
@@ -438,6 +515,9 @@ impl AkmuxApp
 
     pub(super) fn select_target(&mut self, id: String, cx: &mut Context<Self>)
     {
+        if self.selected_target.as_deref() != Some(id.as_str()) {
+            self.statuses.clear();
+        }
         self.selected_target = Some(id);
         self.panel = Panel::Overview;
         self.editor = None;
@@ -445,23 +525,28 @@ impl AkmuxApp
         self.import = None;
         self.pending_restore = None;
         self.backups.clear();
+        self.cancel_tab_loads();
         self.refresh_statuses(cx);
         cx.notify();
     }
 
     fn switch_environment(&mut self, target_id: String, tool: ToolId, tab: WorkbenchTab, window: &mut Window, cx: &mut Context<Self>)
     {
+        if self.selected_target.as_deref() != Some(target_id.as_str()) {
+            self.statuses.clear();
+        }
         self.selected_target = Some(target_id);
         self.editor = None;
         self.pending_nav = None;
         self.import = None;
         self.pending_restore = None;
         self.backups.clear();
+        self.cancel_tab_loads();
         self.refresh_statuses(cx);
         self.open_workbench(tool, tab, None, true, window, cx);
     }
 
-    pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>)
+    pub(super) fn start_target_refresh(&mut self, probe_stopped_wsl: bool, notify_on_complete: bool, window: &mut Window, cx: &mut Context<Self>)
     {
         if self.guard_fatal(cx) {
             cx.notify();
@@ -470,30 +555,69 @@ impl AkmuxApp
         let Some(service) = self.service.as_ref().cloned() else {
             return;
         };
-        let prev_target = self.selected_target.clone();
-        match service.refresh_targets(&mut self.config) {
-            Ok(warnings) => {
-                self.warnings = warnings;
-                self.ensure_selection();
-                let target_changed = self.selected_target != prev_target;
-                if target_changed {
-                    self.editor = None;
-                    self.pending_nav = None;
-                    self.import = None;
-                    self.pending_restore = None;
-                    self.backups.clear();
+
+        self.targets_refresh_gen = self.targets_refresh_gen.wrapping_add(1);
+        let gen = self.targets_refresh_gen;
+        self.targets_refreshing = true;
+        let config_snapshot = self.config.clone();
+
+        self.targets_refresh_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let discovered = cx
+                .background_executor()
+                .spawn(async move { service.collect_target_refresh(&config_snapshot, RefreshOptions { probe_stopped_wsl }) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.targets_refresh_gen != gen {
+                    return;
                 }
-                self.refresh_statuses(cx);
-                if let Panel::Workbench { tool, tab } = self.panel {
-                    self.open_workbench(tool, tab, None, target_changed, window, cx);
+                this.targets_refreshing = false;
+                let Some(service) = this.service.as_ref().cloned() else {
+                    cx.notify();
+                    return;
+                };
+                let prev_target = this.selected_target.clone();
+                match service.apply_target_refresh(&mut this.config, discovered) {
+                    Ok(warnings) => {
+                        this.warnings = warnings;
+                        this.ensure_selection();
+                        let target_changed = this.selected_target != prev_target;
+                        if target_changed {
+                            this.statuses.clear();
+                            this.editor = None;
+                            this.pending_nav = None;
+                            this.import = None;
+                            this.pending_restore = None;
+                            this.backups.clear();
+                            this.cancel_tab_loads();
+                        }
+                        this.refresh_statuses(cx);
+                        if target_changed {
+                            if let Panel::Workbench { tool, tab } = this.panel {
+                                this.open_workbench(tool, tab, None, true, window, cx);
+                            }
+                        }
+                        if notify_on_complete {
+                            this.info(this.tr("message.refreshed").to_owned(), cx);
+                        }
+                    }
+                    Err(error) => {
+                        let message = i18n::localized_error(this.language(), &error);
+                        if notify_on_complete {
+                            this.fail(message, cx);
+                        } else {
+                            this.warnings.push(message);
+                        }
+                    }
                 }
-                self.info(self.tr("message.refreshed").to_owned(), cx);
-            }
-            Err(error) => {
-                let message = i18n::localized_error(self.language(), &error);
-                self.fail(message, cx);
-            }
-        }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>)
+    {
+        self.start_target_refresh(true, true, window, cx);
         cx.notify();
     }
 
@@ -506,6 +630,17 @@ impl AkmuxApp
         if need_new_editor {
             let target_profile_id = profile_id.or_else(|| self.current_target().and_then(|t| t.tool(tool).active_profile_id.clone()));
             self.load_editor_state(tool, target_profile_id, window, cx);
+        }
+
+        if tab != WorkbenchTab::Preview {
+            self.preview_gen = self.preview_gen.wrapping_add(1);
+            self.preview_loading = false;
+            self.preview_task = None;
+        }
+        if tab != WorkbenchTab::Import {
+            self.import_gen = self.import_gen.wrapping_add(1);
+            self.import_loading = false;
+            self.import_task = None;
         }
 
         match tab {
@@ -629,11 +764,13 @@ impl AkmuxApp
         self.pending_nav = None;
         match nav {
             PendingNavigation::ToOverview => {
+                self.cancel_tab_loads();
                 self.editor = None;
                 self.panel = Panel::Overview;
                 cx.notify();
             }
             PendingNavigation::ToSettings => {
+                self.cancel_tab_loads();
                 self.editor = None;
                 self.panel = Panel::Settings;
                 cx.notify();
@@ -667,13 +804,24 @@ impl AkmuxApp
 
     pub(super) fn load_preview_for_workbench(&mut self, tool: ToolId, cx: &mut Context<Self>)
     {
+        self.preview_gen = self.preview_gen.wrapping_add(1);
+        let gen = self.preview_gen;
+        if let Some(editor) = self.editor.as_mut().filter(|e| e.tool == tool) {
+            editor.preview = None;
+        }
         if self.fatal.is_some() {
+            self.preview_loading = false;
+            self.preview_task = None;
             return;
         }
         let Some(service) = self.service.as_ref().cloned() else {
+            self.preview_loading = false;
+            self.preview_task = None;
             return;
         };
         let Some(target_id) = self.selected_target.clone() else {
+            self.preview_loading = false;
+            self.preview_task = None;
             return;
         };
         let profile_id = self
@@ -683,26 +831,44 @@ impl AkmuxApp
             .and_then(|e| e.profile_id.clone())
             .or_else(|| self.current_target().and_then(|t| t.tool(tool).active_profile_id.clone()));
         let Some(profile_id) = profile_id else {
-            if let Some(editor) = &mut self.editor {
-                editor.preview = None;
-            }
+            self.preview_loading = false;
+            self.preview_task = None;
             return;
         };
-        match service.preview_profile(&self.config, &target_id, tool, &profile_id) {
-            Ok(preview) => {
-                if let Some(editor) = &mut self.editor {
-                    editor.preview = Some(preview);
-                    editor.error = None;
+
+        self.preview_loading = true;
+        let config_snapshot = self.config.clone();
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn({
+                    let target_id = target_id.clone();
+                    async move { service.preview_profile(&config_snapshot, &target_id, tool, &profile_id) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.preview_gen != gen || this.selected_target.as_deref() != Some(target_id.as_str()) {
+                    return;
                 }
-            }
-            Err(error) => {
-                if let Some(editor) = &mut self.editor {
-                    editor.preview = None;
+                this.preview_loading = false;
+                match result {
+                    Ok(preview) => {
+                        if let Some(editor) = this.editor.as_mut().filter(|e| e.tool == tool) {
+                            editor.preview = Some(preview);
+                            editor.error = None;
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(editor) = this.editor.as_mut().filter(|e| e.tool == tool) {
+                            editor.preview = None;
+                        }
+                        let message = i18n::localized_error(this.language(), &error);
+                        this.editor_error(message, cx);
+                    }
                 }
-                let message = i18n::localized_error(self.language(), &error);
-                self.editor_error(message, cx);
-            }
-        }
+                cx.notify();
+            });
+        }));
     }
 
     fn load_backups_for(&mut self, tool: ToolId, cx: &mut Context<Self>)
@@ -732,33 +898,60 @@ impl AkmuxApp
     fn load_import_for(&mut self, tool: ToolId, window: &mut Window, cx: &mut Context<Self>)
     {
         self.import = None;
+        self.import_gen = self.import_gen.wrapping_add(1);
+        let gen = self.import_gen;
         if self.fatal.is_some() {
+            self.import_loading = false;
+            self.import_task = None;
             return;
         }
         let Some(service) = self.service.as_ref().cloned() else {
+            self.import_loading = false;
+            self.import_task = None;
             return;
         };
         let Some(target_id) = self.selected_target.clone() else {
+            self.import_loading = false;
+            self.import_task = None;
             return;
         };
-        match service.import_preview(&self.config, &target_id, tool) {
-            Ok(preview) => {
-                let suggested = preview.suggested_name.clone();
-                let name = make_input(window, cx, &suggested, i18n::text(self.language(), "import.name"), false);
-                self.import = Some(ImportState {
-                    target_id,
-                    tool,
-                    preview,
-                    name,
-                    import_secret: true,
-                    error: None,
-                });
-            }
-            Err(error) => {
-                let message = i18n::localized_error(self.language(), &error);
-                self.fail(message, cx);
-            }
-        }
+
+        self.import_loading = true;
+        let config_snapshot = self.config.clone();
+        self.import_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn({
+                    let target_id = target_id.clone();
+                    async move { service.import_preview(&config_snapshot, &target_id, tool) }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.import_gen != gen || this.selected_target.as_deref() != Some(target_id.as_str()) {
+                    return;
+                }
+                this.import_loading = false;
+                match result {
+                    Ok(preview) => {
+                        let suggested = preview.suggested_name.clone();
+                        let name = make_input(window, cx, &suggested, i18n::text(this.language(), "import.name"), false);
+                        this.import = Some(ImportState {
+                            target_id,
+                            tool,
+                            preview,
+                            name,
+                            import_secret: true,
+                            error: None,
+                        });
+                    }
+                    Err(error) => {
+                        let message = i18n::localized_error(this.language(), &error);
+                        this.fail(message, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     pub(super) fn apply_tool(&mut self, tool: ToolId, force: bool, cx: &mut Context<Self>)
@@ -890,6 +1083,7 @@ impl AkmuxApp
 
     fn open_new_profile(&mut self, tool: ToolId, window: &mut Window, cx: &mut Context<Self>)
     {
+        self.cancel_tab_loads();
         self.load_editor_state(tool, None, window, cx);
         self.panel = Panel::Workbench {
             tool,
@@ -1071,7 +1265,6 @@ impl AkmuxApp
             editor.catalog.error = None;
             editor.baseline = editor.snapshot(cx);
         }
-        self.refresh_statuses(cx);
 
         if apply {
             match service.apply_profile(&mut self.config, &target_id, tool, &saved.id, ApplyOptions { force_override: force }) {
@@ -1083,10 +1276,10 @@ impl AkmuxApp
                     self.fail(message, cx);
                 }
             }
-            self.refresh_statuses(cx);
         } else {
             self.info(format!("{} {}", tool.display_name(), self.tr("message.saved")), cx);
         }
+        self.refresh_statuses(cx);
         cx.notify();
         true
     }

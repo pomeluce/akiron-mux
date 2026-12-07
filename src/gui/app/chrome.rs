@@ -468,9 +468,12 @@ impl AkmuxApp
                     .rounded(px(10.))
                     .border_1()
                     .border_color(hsla(0., 0., 0., 0.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(p.panel_hover))
-                    .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))
+                    .when(!self.targets_refreshing, |btn| {
+                        btn.cursor_pointer()
+                            .hover(|style| style.bg(p.panel_hover))
+                            .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))
+                    })
+                    .when(self.targets_refreshing, |btn| btn.cursor_default().opacity(0.65))
                     .child(
                         div()
                             .w(px(28.))
@@ -480,7 +483,12 @@ impl AkmuxApp
                             .flex_shrink_0()
                             .child(icons::icon(IconName::RefreshCw, 14., p.muted)),
                     )
-                    .child(div().text_xs().text_color(p.text).child(self.tr("nav.refresh"))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if self.targets_refreshing { p.muted } else { p.text })
+                            .child(if self.targets_refreshing { self.tr("nav.refreshing") } else { self.tr("nav.refresh") }),
+                    ),
             )
             .child(
                 div()

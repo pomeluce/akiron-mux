@@ -151,11 +151,22 @@ impl AkmuxService
         self.store.save(config)
     }
 
-    pub fn refresh_targets(&self, config: &mut AppConfig) -> Result<Vec<String>>
+    pub fn collect_target_refresh(&self, config: &AppConfig, options: discovery::RefreshOptions) -> discovery::DiscoveryResult
     {
-        let warnings = discovery::refresh_targets(config, self.runner.clone(), self.io.as_ref());
+        discovery::collect_target_refresh(config, options, self.runner.clone(), self.io.as_ref())
+    }
+
+    pub fn apply_target_refresh(&self, config: &mut AppConfig, discovered: discovery::DiscoveryResult) -> Result<Vec<String>>
+    {
+        let warnings = discovery::apply_target_refresh(config, discovered);
         self.store.save(config)?;
         Ok(warnings)
+    }
+
+    pub fn refresh_targets(&self, config: &mut AppConfig) -> Result<Vec<String>>
+    {
+        let discovered = self.collect_target_refresh(config, discovery::RefreshOptions::default());
+        self.apply_target_refresh(config, discovered)
     }
 
     pub fn status(&self, config: &AppConfig, target_id: &str, tool: ToolId) -> Result<ToolStatus>

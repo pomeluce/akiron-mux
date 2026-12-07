@@ -329,6 +329,14 @@ impl Target
     {
         self.detections.insert(detection.tool.key().to_owned(), detection);
     }
+
+    pub fn has_user_state(&self) -> bool
+    {
+        ToolId::ALL.into_iter().any(|tool| {
+            let state = self.tool(tool);
+            !state.profiles.is_empty() || state.active_profile_id.is_some() || state.applied.is_some()
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

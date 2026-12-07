@@ -8,6 +8,22 @@ use crate::targets::exec::{version_at_least, TargetExecutor};
 use crate::targets::io::TargetIo;
 use crate::targets::paths::TargetPaths;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefreshOptions
+{
+    /// When false (startup background refresh), already-cached Ready WSL distros
+    /// that are currently stopped will not be cold-booted just to re-probe them.
+    pub probe_stopped_wsl: bool,
+}
+
+impl Default for RefreshOptions
+{
+    fn default() -> Self
+    {
+        Self { probe_stopped_wsl: true }
+    }
+}
+
 pub struct DiscoveryResult
 {
     pub targets: Vec<Target>,
@@ -17,24 +33,40 @@ pub struct DiscoveryResult
 
 pub fn refresh_targets(config: &mut AppConfig, local_runner: Arc<dyn CommandRunner>, io: &dyn TargetIo) -> Vec<String>
 {
-    let discovered = discover_host_targets(local_runner.clone(), io);
+    let discovered = collect_target_refresh(config, RefreshOptions::default(), local_runner, io);
+    apply_target_refresh(config, discovered)
+}
+
+pub fn collect_target_refresh(existing: &AppConfig, options: RefreshOptions, local_runner: Arc<dyn CommandRunner>, io: &dyn TargetIo) -> DiscoveryResult
+{
+    let mut discovered = discover_host_targets_with_options(existing, options, local_runner.clone(), io);
+
+    // Detect tools on discovered targets so background discovery captures detections
+    // before merging back into live UI state (including renamed reinstalls).
+    for target in &mut discovered.targets {
+        if target.status != TargetStatus::Ready {
+            continue;
+        }
+        let executor = TargetExecutor::for_target(target, local_runner.clone());
+        for tool in ToolId::ALL {
+            let detection = detect_tool(target, tool, &executor, io);
+            discovered.warnings.extend(detection.warnings.iter().cloned());
+            target.set_detection(detection);
+        }
+    }
+
+    discovered
+}
+
+pub fn apply_target_refresh(config: &mut AppConfig, discovered: DiscoveryResult) -> Vec<String>
+{
     let mut warnings = merge_discovered_targets(config, discovered);
 
-    // Detect tools after target metadata has been refreshed.
-    let indexes: Vec<usize> = config
-        .targets
-        .iter()
-        .enumerate()
-        .filter(|(_, target)| target.status == TargetStatus::Ready)
-        .map(|(index, _)| index)
-        .collect();
-    for index in indexes {
-        let target = config.targets[index].clone();
-        let executor = TargetExecutor::for_target(&target, local_runner.clone());
+    for target in config.targets.iter().filter(|target| target.status == TargetStatus::Ready) {
         for tool in ToolId::ALL {
-            let detection = detect_tool(&target, tool, &executor, io);
-            warnings.extend(detection.warnings.iter().cloned());
-            config.targets[index].set_detection(detection);
+            if let Some(detection) = target.detection(tool) {
+                warnings.extend(detection.warnings.iter().cloned());
+            }
         }
     }
 
@@ -66,6 +98,10 @@ fn merge_discovered_targets(config: &mut AppConfig, mut discovered: DiscoveryRes
                     && target.install_id.is_some()
                     && item.install_id != target.install_id
             }) {
+                if !config.targets[index].has_user_state() {
+                    merge_metadata(&mut config.targets[index], target);
+                    continue;
+                }
                 config.targets[index].status = TargetStatus::Missing;
                 config.targets[index].status_reason = Some("This WSL distribution was reinstalled.".to_owned());
                 let suffix = target.install_id.as_deref().map(short_hash).unwrap_or_else(|| "new".to_owned());
@@ -91,17 +127,39 @@ fn merge_discovered_targets(config: &mut AppConfig, mut discovered: DiscoveryRes
 
     if let Some(discovered_ids) = &discovered.wsl_distros {
         for target in &mut config.targets {
-            if target.kind == TargetKind::Wsl && !discovered_ids.contains(target.distribution.as_deref().unwrap_or("")) && target.status != TargetStatus::Missing {
+            if target.kind == TargetKind::Wsl
+                && !discovered_ids.contains(target.distribution.as_deref().unwrap_or(""))
+                && target.has_user_state()
+                && target.status != TargetStatus::Missing
+            {
                 target.status = TargetStatus::Missing;
                 target.status_reason = Some("The WSL distribution is not registered.".to_owned());
             }
         }
+        config.targets.retain(|target| {
+            if target.kind != TargetKind::Wsl {
+                return true;
+            }
+            let registered = discovered_ids.contains(target.distribution.as_deref().unwrap_or(""));
+            if !registered && !target.has_user_state() {
+                return false;
+            }
+            if target.status == TargetStatus::Missing && !target.has_user_state() {
+                return false;
+            }
+            true
+        });
     }
 
     warnings
 }
 
-pub fn discover_host_targets(local_runner: Arc<dyn CommandRunner>, _io: &dyn TargetIo) -> DiscoveryResult
+pub fn discover_host_targets(local_runner: Arc<dyn CommandRunner>, io: &dyn TargetIo) -> DiscoveryResult
+{
+    discover_host_targets_with_options(&AppConfig::default(), RefreshOptions::default(), local_runner, io)
+}
+
+pub fn discover_host_targets_with_options(existing: &AppConfig, options: RefreshOptions, local_runner: Arc<dyn CommandRunner>, _io: &dyn TargetIo) -> DiscoveryResult
 {
     let mut targets = Vec::new();
     #[allow(unused_mut)]
@@ -112,14 +170,15 @@ pub fn discover_host_targets(local_runner: Arc<dyn CommandRunner>, _io: &dyn Tar
 
     #[cfg(windows)]
     let wsl_distros = {
-        let (wsl_targets, wsl_warnings, distros) = discover_wsl_targets(local_runner.clone());
+        let cached = cached_ready_wsl_distros(existing);
+        let (wsl_targets, wsl_warnings, distros) = discover_wsl_targets(local_runner.clone(), options, &cached);
         targets.extend(wsl_targets);
         warnings.extend(wsl_warnings);
         distros
     };
     #[cfg(not(windows))]
     let wsl_distros = {
-        let _ = &local_runner;
+        let _ = (existing, options, &local_runner);
         None
     };
 
@@ -180,6 +239,9 @@ fn merge_metadata(existing: &mut Target, discovered: Target)
     existing.status = discovered.status;
     existing.status_reason = discovered.status_reason;
     existing.install_id = discovered.install_id.or(existing.install_id.take());
+    if !discovered.detections.is_empty() {
+        existing.detections = discovered.detections;
+    }
     // Keep tools and applied state; they are owned by the user.
 }
 
@@ -188,8 +250,106 @@ fn short_hash(value: &str) -> String
     crate::core::fingerprint::sha256_hex(value.as_bytes())[..8].to_owned()
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WslMetadata
+{
+    user: Option<String>,
+    home: Option<String>,
+    os: Option<String>,
+    arch: Option<String>,
+    install_id: Option<String>,
+}
+
+#[allow(dead_code)]
+fn indicates_no_wsl_distros(text: &str) -> bool
+{
+    let lower = text.to_ascii_lowercase();
+    lower.contains("no installed distributions")
+        || lower.contains("wsl.exe --install")
+        || lower.contains("wsl --install")
+        || lower.contains("aka.ms/wslstore")
+        || text.contains("没有已安装的分发")
+        || text.contains("没有已安装的发行版")
+}
+
+#[allow(dead_code)]
+fn indicates_no_running_wsl_distros(text: &str) -> bool
+{
+    let lower = text.to_ascii_lowercase();
+    lower.contains("no running distributions") || text.contains("没有正在运行的分发") || text.contains("没有正在运行的发行版")
+}
+
+#[allow(dead_code)]
+fn parse_wsl_running_list(bytes: &[u8], known_distros: &BTreeSet<String>) -> BTreeSet<String>
+{
+    let text = decode_wsl_output(bytes);
+    text.lines()
+        .map(|line| line.trim().trim_start_matches('*').trim().to_owned())
+        .filter(|name| !name.is_empty() && known_distros.contains(name))
+        .collect()
+}
+
+#[allow(dead_code)]
+fn parse_wsl_metadata(stdout: &str) -> WslMetadata
+{
+    let mut meta = WslMetadata::default();
+    for line in stdout.lines() {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(value) = trimmed.strip_prefix("USER=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                meta.user = Some(value.to_owned());
+            }
+        } else if let Some(value) = trimmed.strip_prefix("HOME=") {
+            let value = value.trim();
+            if value.starts_with('/') {
+                meta.home = Some(value.to_owned());
+            }
+        } else if let Some(value) = trimmed.strip_prefix("UNAME=") {
+            let mut parts = value.split_whitespace();
+            meta.os = parts.next().map(str::to_lowercase);
+            meta.arch = parts.next().map(ToOwned::to_owned);
+        } else if let Some(value) = trimmed.strip_prefix("MACHINE_ID=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                meta.install_id = Some(value.to_owned());
+            }
+        }
+    }
+    meta
+}
+
+#[allow(dead_code)]
+fn cached_ready_wsl_distros(config: &AppConfig) -> BTreeSet<String>
+{
+    config
+        .targets
+        .iter()
+        .filter(|target| {
+            target.kind == TargetKind::Wsl
+                && target.status == TargetStatus::Ready
+                && !target.home.is_empty()
+                && target.user.is_some()
+                && ToolId::ALL.into_iter().all(|tool| target.detection(tool).is_some())
+        })
+        .filter_map(|target| target.distribution.clone())
+        .collect()
+}
+
+#[allow(dead_code)]
+fn should_probe_wsl_distro(distro_name: &str, options: RefreshOptions, running_distros: Option<&BTreeSet<String>>, cached_distros: &BTreeSet<String>) -> bool
+{
+    if options.probe_stopped_wsl || !cached_distros.contains(distro_name) {
+        return true;
+    }
+    match running_distros {
+        None => true,
+        Some(running) => running.contains(distro_name),
+    }
+}
+
 #[cfg(windows)]
-fn discover_wsl_targets(local_runner: Arc<dyn CommandRunner>) -> (Vec<Target>, Vec<String>, Option<BTreeSet<String>>)
+fn discover_wsl_targets(local_runner: Arc<dyn CommandRunner>, options: RefreshOptions, cached_distros: &BTreeSet<String>) -> (Vec<Target>, Vec<String>, Option<BTreeSet<String>>)
 {
     let mut targets = Vec::new();
     let mut warnings = Vec::new();
@@ -201,9 +361,13 @@ fn discover_wsl_targets(local_runner: Arc<dyn CommandRunner>) -> (Vec<Target>, V
         }
     };
     if !output.success() {
+        let combined = format!("{}\n{}", decode_wsl_output(&output.stdout_bytes), decode_wsl_output(&output.stderr_bytes));
+        if indicates_no_wsl_distros(&combined) {
+            return (targets, warnings, Some(BTreeSet::new()));
+        }
         let decoded_stderr = decode_wsl_output(&output.stderr_bytes);
         let stderr = crate::core::redaction::redact_text(&decoded_stderr);
-        if !stderr.contains("no installed distributions") && !stderr.contains("没有已安装的分发") && !stderr.contains("WSL") {
+        if !stderr.trim().is_empty() && !stderr.contains("WSL") {
             warnings.push(format!("WSL discovery returned an error: {stderr}"));
         }
         return (targets, warnings, None);
@@ -214,68 +378,47 @@ fn discover_wsl_targets(local_runner: Arc<dyn CommandRunner>) -> (Vec<Target>, V
         .filter(|distro| !matches!(distro.name.as_str(), "docker-desktop" | "docker-desktop-data"))
         .collect();
     let distro_names: BTreeSet<String> = distros.iter().map(|distro| distro.name.clone()).collect();
+
+    let running_distros = if !options.probe_stopped_wsl && !cached_distros.is_empty() && !distros.is_empty() {
+        match run_wsl(&local_runner, &["-l", "-q", "--running"]) {
+            Ok(out) if out.success() => Some(parse_wsl_running_list(&out.stdout_bytes, &distro_names)),
+            Ok(out) => {
+                let combined = format!("{}\n{}", decode_wsl_output(&out.stdout_bytes), decode_wsl_output(&out.stderr_bytes));
+                if indicates_no_running_wsl_distros(&combined) {
+                    Some(BTreeSet::new())
+                } else {
+                    None
+                }
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    const METADATA_SCRIPT: &str = concat!(
+        "PATH=\"$PATH:/run/current-system/sw/bin:/usr/bin:/bin\"\n",
+        "printf 'USER=%s\\n' \"$(id -un 2>/dev/null || true)\"\n",
+        "printf 'HOME=%s\\n' \"${HOME:-}\"\n",
+        "printf 'UNAME=%s\\n' \"$(uname -sm 2>/dev/null || true)\"\n",
+        "mid=\"$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || true)\"\n",
+        "printf 'MACHINE_ID=%s\\n' \"$mid\"\n",
+    );
+
     for distro in distros {
-        let user = run_wsl(
-            &local_runner,
-            &[
-                "-d",
-                &distro.name,
-                "--exec",
-                "/bin/sh",
-                "-c",
-                "PATH=\"$PATH:/run/current-system/sw/bin:/usr/bin:/bin\"; id -un",
-            ],
-        )
-        .ok()
-        .filter(|output| output.success())
-        .map(|output| output.stdout.trim().to_owned())
-        .filter(|user| !user.is_empty());
-        let home = run_wsl(&local_runner, &["-d", &distro.name, "--exec", "/bin/sh", "-c", "printf %s \"$HOME\""])
+        if !should_probe_wsl_distro(&distro.name, options, running_distros.as_ref(), cached_distros) {
+            continue;
+        }
+        let meta = run_wsl_timeout(&local_runner, &["-d", &distro.name, "--exec", "/bin/sh", "-c", METADATA_SCRIPT], Duration::from_secs(15))
             .ok()
-            .filter(|output| output.success())
-            .map(|output| output.stdout.trim().to_owned())
-            .filter(|home| home.starts_with('/'));
+            .filter(|out| out.success())
+            .map(|out| parse_wsl_metadata(&out.stdout))
+            .unwrap_or_default();
 
-        let (os_name, arch) = run_wsl(
-            &local_runner,
-            &[
-                "-d",
-                &distro.name,
-                "--exec",
-                "/bin/sh",
-                "-c",
-                "PATH=\"$PATH:/run/current-system/sw/bin:/usr/bin:/bin\"; uname -sm",
-            ],
-        )
-        .ok()
-        .filter(|output| output.success())
-        .map(|output| {
-            let mut parts = output.stdout.split_whitespace();
-            (parts.next().map(str::to_lowercase), parts.next().map(ToOwned::to_owned))
-        })
-        .unwrap_or((None, None));
-
-        let install_id = run_wsl(
-            &local_runner,
-            &[
-                "-d",
-                &distro.name,
-                "--exec",
-                "/bin/sh",
-                "-c",
-                "PATH=\"$PATH:/run/current-system/sw/bin:/usr/bin:/bin\"; cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null",
-            ],
-        )
-        .ok()
-        .filter(|output| output.success())
-        .map(|output| output.stdout.trim().to_owned())
-        .filter(|value| !value.is_empty());
-
-        let (status, status_reason) = if let Some(home) = &home {
-            if user.is_none() {
+        let (status, status_reason) = if meta.home.is_some() {
+            if meta.user.is_none() {
                 (TargetStatus::NeedsAttention, Some("The default WSL user could not be resolved.".to_owned()))
             } else {
-                let _ = home;
                 (TargetStatus::Ready, None)
             }
         } else {
@@ -287,15 +430,15 @@ fn discover_wsl_targets(local_runner: Arc<dyn CommandRunner>) -> (Vec<Target>, V
             kind: TargetKind::Wsl,
             display_name: format!("WSL {}", distro.name),
             distribution: Some(distro.name),
-            user,
-            home: home.unwrap_or_default(),
-            os: os_name,
-            arch,
+            user: meta.user,
+            home: meta.home.unwrap_or_default(),
+            os: meta.os,
+            arch: meta.arch,
             status,
             status_reason,
             tools: Default::default(),
             detections: Default::default(),
-            install_id,
+            install_id: meta.install_id,
             extra: Default::default(),
         });
     }
@@ -306,7 +449,17 @@ fn discover_wsl_targets(local_runner: Arc<dyn CommandRunner>) -> (Vec<Target>, V
 #[cfg(windows)]
 fn run_wsl(local_runner: &Arc<dyn CommandRunner>, args: &[&str]) -> std::result::Result<crate::core::command::CommandOutput, crate::core::command::CommandError>
 {
-    local_runner.run(&CommandSpec::new("wsl.exe").args(args.iter().copied()).timeout(Duration::from_secs(12)))
+    run_wsl_timeout(local_runner, args, Duration::from_secs(12))
+}
+
+#[cfg(windows)]
+fn run_wsl_timeout(
+    local_runner: &Arc<dyn CommandRunner>,
+    args: &[&str],
+    timeout: Duration,
+) -> std::result::Result<crate::core::command::CommandOutput, crate::core::command::CommandError>
+{
+    local_runner.run(&CommandSpec::new("wsl.exe").args(args.iter().copied()).timeout(timeout))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -534,19 +687,57 @@ mod tests
     }
 
     #[test]
-    fn merges_wsl_reinstall_and_marks_vanished_distros_missing()
+    fn merges_wsl_reinstall_and_reconciles_vanished_distros()
     {
         let mut config = AppConfig::default();
         let mut ubuntu = make_wsl_target("wsl:Ubuntu", "Ubuntu", Some("old-install-id"));
         ubuntu.tools.codex.active_profile_id = Some("saved-prof".to_owned());
-        let debian = make_wsl_target("wsl:Debian", "Debian", Some("deb-id"));
+        let mut debian_with_state = make_wsl_target("wsl:Debian", "Debian", Some("deb-id"));
+        debian_with_state.tools.claude_code.active_profile_id = Some("deb-prof".to_owned());
+        let empty_arch = make_wsl_target("wsl:Arch", "Arch", Some("arch-id"));
+        let mut empty_alpine = make_wsl_target("wsl:Alpine", "Alpine", Some("old-alpine-id"));
+        empty_alpine.set_detection(ToolDetection {
+            tool: ToolId::Codex,
+            installed: true,
+            version: Some("0.1.0".to_owned()),
+            executable: Some("/usr/bin/codex".to_owned()),
+            below_minimum: false,
+            minimum_version: None,
+            capability: CapabilityState::Supported,
+            reason: None,
+            config_paths: Vec::new(),
+            warnings: Vec::new(),
+            probe_notes: Vec::new(),
+            checked_at: None,
+            extra: Default::default(),
+        });
         config.targets.push(ubuntu);
-        config.targets.push(debian);
+        config.targets.push(debian_with_state);
+        config.targets.push(empty_arch);
+        config.targets.push(empty_alpine);
+
+        let mut new_ubuntu_target = make_wsl_target("wsl:Ubuntu", "Ubuntu", Some("new-install-id"));
+        new_ubuntu_target.set_detection(ToolDetection {
+            tool: ToolId::Codex,
+            installed: true,
+            version: Some("0.2.0".to_owned()),
+            executable: Some("/usr/local/bin/codex".to_owned()),
+            below_minimum: false,
+            minimum_version: None,
+            capability: CapabilityState::Supported,
+            reason: None,
+            config_paths: Vec::new(),
+            warnings: Vec::new(),
+            probe_notes: Vec::new(),
+            checked_at: None,
+            extra: Default::default(),
+        });
+        let new_alpine_target = make_wsl_target("wsl:Alpine", "Alpine", Some("new-alpine-id"));
 
         let discovered = DiscoveryResult {
-            targets: vec![make_wsl_target("wsl:Ubuntu", "Ubuntu", Some("new-install-id"))],
+            targets: vec![new_ubuntu_target, new_alpine_target],
             warnings: Vec::new(),
-            wsl_distros: Some(BTreeSet::from(["Ubuntu".to_owned()])),
+            wsl_distros: Some(BTreeSet::from(["Ubuntu".to_owned(), "Alpine".to_owned()])),
         };
         merge_discovered_targets(&mut config, discovered);
 
@@ -562,10 +753,82 @@ mod tests
             .unwrap();
         assert_eq!(new_ubuntu.status, TargetStatus::Ready);
         assert!(new_ubuntu.display_name.ends_with("(new)"));
+        assert_eq!(new_ubuntu.detection(ToolId::Codex).and_then(|d| d.version.as_deref()), Some("0.2.0"));
 
         let missing_debian = config.targets.iter().find(|t| t.id == "wsl:Debian").unwrap();
         assert_eq!(missing_debian.status, TargetStatus::Missing);
         assert!(missing_debian.status_reason.as_deref().unwrap_or("").contains("not registered"));
+
+        // Unregistered WSL distro without user state is pruned completely.
+        assert!(config.targets.iter().all(|t| t.id != "wsl:Arch"));
+
+        // Reinstalled WSL distro without user state is updated in place without creating a Missing duplicate.
+        let alpine_targets: Vec<_> = config.targets.iter().filter(|t| t.distribution.as_deref() == Some("Alpine")).collect();
+        assert_eq!(alpine_targets.len(), 1);
+        assert_eq!(alpine_targets[0].id, "wsl:Alpine");
+        assert_eq!(alpine_targets[0].install_id.as_deref(), Some("new-alpine-id"));
+    }
+
+    #[test]
+    fn recognizes_empty_wsl_distro_and_running_messages()
+    {
+        assert!(indicates_no_wsl_distros(
+            "Windows Subsystem for Linux has no installed distributions.\nUse 'wsl.exe --install'"
+        ));
+        assert!(indicates_no_wsl_distros("适用于 Linux 的 Windows 子系统没有已安装的分发。"));
+        assert!(!indicates_no_wsl_distros("unknown fatal error"));
+
+        assert!(indicates_no_running_wsl_distros("There are no running distributions."));
+        assert!(indicates_no_running_wsl_distros("没有正在运行的分发。"));
+        assert!(!indicates_no_running_wsl_distros("Ubuntu\nDebian\n"));
+    }
+
+    #[test]
+    fn parses_utf16_running_wsl_list()
+    {
+        let text = "* NixOS\r\n  Ubuntu-24.04\r\n  stale\r\n";
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let known = BTreeSet::from(["NixOS".to_owned(), "Debian".to_owned(), "Ubuntu-24.04".to_owned()]);
+        let running = parse_wsl_running_list(&bytes, &known);
+        assert_eq!(running, BTreeSet::from(["NixOS".to_owned(), "Ubuntu-24.04".to_owned()]));
+    }
+
+    #[test]
+    fn parses_batched_wsl_metadata_safely()
+    {
+        let normal = "USER=marcus\nHOME=/home/marcus\nUNAME=Linux x86_64\nMACHINE_ID=abc123\n";
+        let meta = parse_wsl_metadata(normal);
+        assert_eq!(meta.user.as_deref(), Some("marcus"));
+        assert_eq!(meta.home.as_deref(), Some("/home/marcus"));
+        assert_eq!(meta.os.as_deref(), Some("linux"));
+        assert_eq!(meta.arch.as_deref(), Some("x86_64"));
+        assert_eq!(meta.install_id.as_deref(), Some("abc123"));
+
+        let spaces_and_missing = "banner line\nUSER=jane\nHOME=/home/jane doe\nUNAME=Linux aarch64\nMACHINE_ID=\n";
+        let meta2 = parse_wsl_metadata(spaces_and_missing);
+        assert_eq!(meta2.user.as_deref(), Some("jane"));
+        assert_eq!(meta2.home.as_deref(), Some("/home/jane doe"));
+        assert_eq!(meta2.os.as_deref(), Some("linux"));
+        assert_eq!(meta2.arch.as_deref(), Some("aarch64"));
+        assert_eq!(meta2.install_id, None);
+    }
+
+    #[test]
+    fn should_probe_wsl_distro_avoids_cold_boot_only_for_cached_stopped_distros_on_startup()
+    {
+        let cached = BTreeSet::from(["NixOS".to_owned()]);
+        let running = BTreeSet::from(["Debian".to_owned()]);
+        let startup = RefreshOptions { probe_stopped_wsl: false };
+        let manual = RefreshOptions { probe_stopped_wsl: true };
+
+        assert!(!should_probe_wsl_distro("NixOS", startup, Some(&running), &cached));
+        assert!(should_probe_wsl_distro("Ubuntu", startup, Some(&running), &cached));
+        assert!(should_probe_wsl_distro("Debian", startup, Some(&running), &cached));
+        assert!(should_probe_wsl_distro("NixOS", startup, None, &cached));
+        assert!(should_probe_wsl_distro("NixOS", manual, Some(&running), &cached));
     }
 
     #[derive(Debug)]

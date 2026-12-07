@@ -18,8 +18,10 @@ impl AkmuxApp
         let p = self.palette();
         let language = self.language();
         let status = self.statuses.get(&tool).cloned();
+        let loading_status = self.status_loading && status.is_none();
         let sync = status.as_ref().map(|s| s.sync.clone()).unwrap_or(SyncState::NeverApplied);
-        let sync_color = sync_color(p, &sync);
+        let sync_color = if loading_status { p.muted } else { sync_color(p, &sync) };
+        let sync_label = if loading_status { self.tr("status.loading") } else { i18n::sync_text(language, &sync) };
         let version = status.as_ref().and_then(|s| s.detection.as_ref()).and_then(|d| d.version.clone());
 
         let tabs = [
@@ -81,7 +83,7 @@ impl AkmuxApp
                                     .items_center()
                                     .gap_1p5()
                                     .child(div().size(px(7.)).rounded_full().bg(sync_color))
-                                    .child(div().text_xs().text_color(sync_color).child(i18n::sync_text(language, &sync))),
+                                    .child(div().text_xs().text_color(sync_color).child(sync_label)),
                             ),
                     ),
             )
@@ -215,7 +217,7 @@ impl AkmuxApp
             );
         }
 
-        let targets_list = self.config.targets.clone();
+        let targets_list = self.visible_targets();
         let mut form = glass_card(div().flex().flex_col().gap_4().flex_1().min_w(px(0.)).p_5(), p);
 
         if targets_list.len() > 1 {
@@ -551,6 +553,11 @@ impl AkmuxApp
     {
         let p = self.palette();
         let language = self.language();
+        if self.preview_loading {
+            return glass_card(div().flex().flex_col().gap_2().p_6().w_full(), p)
+                .child(div().text_sm().text_color(p.muted).child(self.tr("status.loading_preview")))
+                .into_any_element();
+        }
         let preview = self.editor.as_ref().filter(|e| e.tool == tool).and_then(|e| e.preview.clone());
         let preview_error = self.editor.as_ref().filter(|e| e.tool == tool).and_then(|e| e.error.clone());
         let Some(preview) = preview else {
@@ -789,6 +796,11 @@ impl AkmuxApp
     {
         let p = self.palette();
         let language = self.language();
+        if self.import_loading {
+            return glass_card(div().flex().flex_col().gap_2().p_6().w_full(), p)
+                .child(div().text_sm().text_color(p.muted).child(self.tr("status.loading_import")))
+                .into_any_element();
+        }
         let Some(import) = &self.import else {
             return glass_card(div().p_6().w_full(), p)
                 .child(div().text_sm().text_color(p.muted).child(self.tr("import.failed")))

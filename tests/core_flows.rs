@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use akmux_core::core::apply::ApplyOptions;
 use akmux_core::core::backup::BACKUP_KEY_REFERENCE;
-use akmux_core::core::catalog::{CodexCatalog, CodexModel};
+use akmux_core::core::catalog::{CodexCatalog, CodexModel, ReasoningEffortLevel, TruncationPolicy};
 use akmux_core::core::command::{CommandOutput, CommandRunner, CommandSpec};
 use akmux_core::core::config::ConfigStore;
 use akmux_core::core::credentials::{CredentialError, CredentialStore, MemoryCredentialStore, SecretString};
@@ -200,12 +200,16 @@ fn catalog() -> CodexCatalog
                 max_context_window: Some(200000),
                 effective_context_window_percent: 90,
                 default_reasoning_effort: "medium".to_owned(),
-                supported_reasoning_efforts: vec!["low".to_owned(), "medium".to_owned()],
+                supported_reasoning_efforts: vec![
+                    ReasoningEffortLevel::with_default_description("low"),
+                    ReasoningEffortLevel::with_default_description("medium"),
+                ],
                 input_modalities: vec!["text".to_owned(), "image".to_owned()],
                 supports_parallel_tool_calls: true,
                 support_verbosity: true,
                 default_verbosity: Some("medium".to_owned()),
                 supports_search_tool: true,
+                truncation_policy: TruncationPolicy::default(),
                 is_default: true,
                 extra: Default::default(),
             },
@@ -217,12 +221,13 @@ fn catalog() -> CodexCatalog
                 max_context_window: None,
                 effective_context_window_percent: 100,
                 default_reasoning_effort: "low".to_owned(),
-                supported_reasoning_efforts: vec!["low".to_owned()],
+                supported_reasoning_efforts: vec![ReasoningEffortLevel::with_default_description("low")],
                 input_modalities: vec!["text".to_owned()],
                 supports_parallel_tool_calls: false,
                 support_verbosity: false,
                 default_verbosity: None,
                 supports_search_tool: false,
+                truncation_policy: TruncationPolicy::default(),
                 is_default: false,
                 extra: Default::default(),
             },

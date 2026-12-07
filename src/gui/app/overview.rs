@@ -1,5 +1,5 @@
 use akmux_core::adapters::AuthKind;
-use akmux_core::core::model::{Language, SyncState, Target, ToolId};
+use akmux_core::core::model::{Language, SyncState, Target, TargetKind, ToolId};
 use gpui_kit::component::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::{div, hsla, px, AnyElement, Context, FontWeight};
@@ -19,8 +19,8 @@ impl AkmuxApp
             return self.empty_state(self.tr("overview.title"), self.tr("tool.no_profile"));
         };
 
-        let multi_env = self.config.targets.len() > 1;
-        let targets_list = self.config.targets.clone();
+        let targets_list = self.visible_targets();
+        let multi_env = targets_list.len() > 1;
         let selected_id = self.selected_target.clone();
 
         let mut toolbar = glass_toolbar_capsule(div().flex().items_center().gap_1p5().px_1p5().py_1().flex_wrap().flex_shrink_0(), p);
@@ -40,8 +40,8 @@ impl AkmuxApp
         }
         toolbar = toolbar.child(
             glass_pill_button("overview-check", p, PillVariant::Ghost, false)
-                .child(icons::icon(IconName::RefreshCw, 12., p.text))
-                .child(self.tr("tool.check"))
+                .child(icons::icon(IconName::RefreshCw, 12., if self.status_loading { p.muted } else { p.text }))
+                .child(if self.status_loading { self.tr("tool.checking") } else { self.tr("tool.check") })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.refresh_statuses(cx);
                     cx.notify();
@@ -71,6 +71,9 @@ impl AkmuxApp
                     .gap_1()
                     .min_w(px(0.))
                     .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(self.tr("overview.title")))
+                    .when(self.status_loading && target.kind == TargetKind::Wsl, |col| {
+                        col.child(div().text_xs().text_color(p.muted).child(self.tr("status.loading_wsl")))
+                    })
                     .when_some(target.status_reason.clone(), |col, reason| {
                         col.child(div().text_xs().text_color(p.warning).child(i18n::localize_runtime_text(language, &reason)))
                     }),
@@ -96,31 +99,42 @@ impl AkmuxApp
         let state = target.tool(tool);
         let active = state.active_profile().cloned();
         let status = self.statuses.get(&tool).cloned();
+        let loading_card = self.status_loading && status.is_none();
         let detection = target.detection(tool);
         let installed = detection.map(|d| d.installed).unwrap_or(false);
         let version = detection.and_then(|d| d.version.clone()).unwrap_or_else(|| "-".to_owned());
         let sync = status.as_ref().map(|s| s.sync.clone()).unwrap_or(SyncState::NeedsAttention {
             details: "not checked".to_owned(),
         });
-        let is_corrupt = matches!(sync, SyncState::Corrupt { .. });
-        let sync_color = sync_color(p, &sync);
-        let sync_detail = match &sync {
-            SyncState::OutOfSync { details }
-            | SyncState::ExternalManagedConflict { details }
-            | SyncState::ExternalUnmanagedChange { details }
-            | SyncState::NativeMissing { details }
-            | SyncState::Corrupt { details }
-            | SyncState::Unsupported { details }
-            | SyncState::NeedsAttention { details } => Some(i18n::localize_runtime_text(language, details)),
-            _ => None,
+        let is_corrupt = !loading_card && matches!(sync, SyncState::Corrupt { .. });
+        let sync_color = if loading_card { p.muted } else { sync_color(p, &sync) };
+        let sync_label = if loading_card { self.tr("status.loading") } else { i18n::sync_text(language, &sync) };
+        let sync_detail = if loading_card {
+            None
+        } else {
+            match &sync {
+                SyncState::OutOfSync { details }
+                | SyncState::ExternalManagedConflict { details }
+                | SyncState::ExternalUnmanagedChange { details }
+                | SyncState::NativeMissing { details }
+                | SyncState::Corrupt { details }
+                | SyncState::Unsupported { details }
+                | SyncState::NeedsAttention { details } => Some(i18n::localize_runtime_text(language, details)),
+                _ => None,
+            }
         };
         let active_id = active.as_ref().map(|profile| profile.id.clone());
         let profile_count = state.profiles.len();
-        let auth_label = i18n::auth_text(language, status.as_ref().and_then(|s| s.auth.as_ref()));
-        let auth_ok = status
-            .as_ref()
-            .and_then(|s| s.auth.as_ref())
-            .is_some_and(|a| matches!(a.kind, AuthKind::Official | AuthKind::AkmuxThirdParty));
+        let auth_label = if loading_card {
+            self.tr("status.loading")
+        } else {
+            i18n::auth_text(language, status.as_ref().and_then(|s| s.auth.as_ref()))
+        };
+        let auth_ok = !loading_card
+            && status
+                .as_ref()
+                .and_then(|s| s.auth.as_ref())
+                .is_some_and(|a| matches!(a.kind, AuthKind::Official | AuthKind::AkmuxThirdParty));
         let applied_at = status
             .as_ref()
             .and_then(|s| s.applied.as_ref())
@@ -256,13 +270,12 @@ impl AkmuxApp
                             .flex_col()
                             .gap_1p5()
                             .child(
-                                div().flex().items_center().gap_2().child(div().size(px(8.)).rounded_full().bg(sync_color)).child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(sync_color)
-                                        .child(i18n::sync_text(language, &sync)),
-                                ),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().size(px(8.)).rounded_full().bg(sync_color))
+                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(sync_color).child(sync_label)),
                             )
                             .when_some(sync_detail, |col, detail| col.child(div().text_xs().text_color(p.muted).child(detail)))
                             .child(

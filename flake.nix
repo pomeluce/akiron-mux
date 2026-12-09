@@ -62,6 +62,34 @@
 
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
 
+          linuxHybridEglHook = ''
+            # On hybrid NVIDIA systems the proprietary EGL vendor can be
+            # selected for Wayland even when it cannot create the surface.
+            # Prefer the Mesa vendor when both NixOS GLVND vendors and a
+            # non-NVIDIA DRM GPU are present, unless the user explicitly
+            # configured EGL vendors or requested NVIDIA PRIME offload.
+            if [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] &&
+              [ -z "''${__NV_PRIME_RENDER_OFFLOAD:-}" ] &&
+              [ -f /run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json ] &&
+              [ -f /run/opengl-driver/share/glvnd/egl_vendor.d/10_nvidia.json ]; then
+              _akmux_has_nvidia=0
+              _akmux_has_other_gpu=0
+              for _akmux_vendor_file in /sys/class/drm/card*/device/vendor; do
+                [ -r "$_akmux_vendor_file" ] || continue
+                _akmux_vendor=""
+                read -r _akmux_vendor < "$_akmux_vendor_file" || [ -n "$_akmux_vendor" ] || continue
+                case "$_akmux_vendor" in
+                  0x10de|0x10DE) _akmux_has_nvidia=1 ;;
+                  0x*) _akmux_has_other_gpu=1 ;;
+                esac
+              done
+              if [ "$_akmux_has_nvidia" = 1 ] && [ "$_akmux_has_other_gpu" = 1 ]; then
+                export __EGL_VENDOR_LIBRARY_FILENAMES=/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json
+              fi
+              unset _akmux_has_nvidia _akmux_has_other_gpu _akmux_vendor_file _akmux_vendor
+            fi
+          '';
+
           akmux = rustPlatform.buildRustPackage {
             pname = "akiron-mux";
             inherit version;
@@ -92,7 +120,8 @@
             postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               wrapProgram $out/bin/akmux \
                 --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath linuxBuildInputs}" \
-                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.fontconfig ]}"
+                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.fontconfig ]}" \
+                --run ${pkgs.lib.escapeShellArg linuxHybridEglHook}
             '';
             meta = {
               description = "Desktop model-provider configuration manager for Antigravity, Codex and Claude Code";
@@ -125,13 +154,7 @@
               # GPUI loads Wayland/GL libraries with dlopen at runtime, so the
               # dev shell must expose the Nix store libraries to the loader.
               export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath buildInputs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-              # On hybrid NVIDIA systems the proprietary EGL vendor can be
-              # selected for Wayland even when it cannot create the surface.
-              # Prefer the Mesa vendor when the NixOS driver link is present.
-              if [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] &&
-                [ -f /run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json ]; then
-                export __EGL_VENDOR_LIBRARY_FILENAMES=/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json
-              fi
+              ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux linuxHybridEglHook}
               echo "AkironMux 2.0 dev shell"
               echo "  cargo test --no-default-features   — headless core tests"
               echo "  cargo run                          — launch the GPUI app"

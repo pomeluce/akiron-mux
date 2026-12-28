@@ -21,6 +21,7 @@ fn turn_undo_preserves_pre_turn_uncommitted_edits_and_reverts_only_turn_changes(
     git(&repo, &["init", "-b", "main"]);
     git(&repo, &["config", "user.email", "test@akmux.dev"]);
     git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("app.rs"), "fn main() {\n    println!(\"v1\");\n}\n").unwrap();
     std::fs::write(repo.join("keep.rs"), "pub const X: i32 = 1;\n").unwrap();
     git(&repo, &["add", "."]);
@@ -69,6 +70,7 @@ fn turn_undo_never_deletes_preexisting_large_tracked_file_and_rejects_unsafe_ids
     git(&repo, &["init", "-b", "main"]);
     git(&repo, &["config", "user.email", "test@akmux.dev"]);
     git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
     // Commit a pre-existing > 1 MiB tracked file AND a small file
     let big = vec![b'A'; (MAX_SNAPSHOT_FILE_BYTES as usize) + 64];
     std::fs::write(repo.join("large.bin"), &big).unwrap();
@@ -105,6 +107,7 @@ fn turn_undo_excludes_hundreds_of_preexisting_dirty_files_and_emits_only_turn_ch
     git(&repo, &["init", "-b", "main"]);
     git(&repo, &["config", "user.email", "test@akmux.dev"]);
     git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("base.rs"), "pub fn base() -> i32 { 1 }\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "init"]);
@@ -182,6 +185,7 @@ fn per_turn_patch_generation_and_legacy_normalization_cover_added_modified_and_d
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("fresh.rs"), "pub fn hi() {}\n").unwrap();
     let (synth, sa, sd, st) = synthesize_working_tree_file_patch(&repo, "fresh.rs").unwrap();
     assert_eq!((sa, sd, st), (1, 0, "A"));

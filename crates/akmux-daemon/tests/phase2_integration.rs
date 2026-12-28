@@ -129,7 +129,12 @@ impl DriverSession for EchoSession
 fn init_git_repo(path: &std::path::Path)
 {
     std::fs::create_dir_all(path).unwrap();
-    for args in [vec!["init", "-b", "main"], vec!["config", "user.email", "ci@akmux.dev"], vec!["config", "user.name", "CI"]] {
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.email", "ci@akmux.dev"],
+        vec!["config", "user.name", "CI"],
+        vec!["config", "core.autocrlf", "false"],
+    ] {
         assert!(Command::new("git").args(args).current_dir(path).status().unwrap().success());
     }
     std::fs::write(path.join("README.md"), "# Repo\n").unwrap();

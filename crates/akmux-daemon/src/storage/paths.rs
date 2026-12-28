@@ -10,6 +10,28 @@ pub fn now_rfc3339() -> String
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Strips Windows verbatim device prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\srv\sh` -> `\\srv\sh`)
+/// produced by `std::fs::canonicalize`, so paths remain compatible with Git for Windows, `cmd.exe`,
+/// Agent CLIs, and prefix matching against non-canonical paths.
+pub fn strip_windows_verbatim_prefix(raw: &str) -> String
+{
+    let rest = if let Some(r) = raw.strip_prefix(r"\\?\") {
+        r
+    } else if let Some(r) = raw.strip_prefix(r"\??\") {
+        r
+    } else {
+        return raw.to_owned();
+    };
+    if let Some(unc) = rest.strip_prefix("UNC\\").or_else(|| rest.strip_prefix("unc\\")) {
+        return format!(r"\\{unc}");
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+        return rest.to_owned();
+    }
+    raw.to_owned()
+}
+
 /// Canonicalizes a path for deterministic prefix matching. Falls back to lexical
 /// normalization when the path does not yet exist on disk (e.g., unit tests or
 /// recently deleted directories).
@@ -21,7 +43,7 @@ pub fn normalize_path(raw: &str) -> String
     }
     let path = Path::new(trimmed);
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path));
-    let mut s = resolved.to_string_lossy().into_owned();
+    let mut s = strip_windows_verbatim_prefix(&resolved.to_string_lossy());
     while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
         s.pop();
     }

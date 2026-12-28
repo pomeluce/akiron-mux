@@ -15,6 +15,7 @@ fn init_temp_git_repo() -> (tempfile::TempDir, Project)
     run_git(&repo, &["init", "-b", "main"]).unwrap();
     run_git(&repo, &["config", "user.email", "test@akmux.dev"]).unwrap();
     run_git(&repo, &["config", "user.name", "AkironMux Test"]).unwrap();
+    run_git(&repo, &["config", "core.autocrlf", "false"]).unwrap();
     std::fs::write(repo.join("README.md"), "# Demo\nLine 2\n").unwrap();
     run_git(&repo, &["add", "."]).unwrap();
     run_git(&repo, &["commit", "-m", "initial commit"]).unwrap();

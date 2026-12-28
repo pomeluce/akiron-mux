@@ -20,9 +20,11 @@ impl GitWorktreeManager
             c.args(["-c", hook]);
             c
         };
-        cmd.current_dir(wt_path)
-            .env("AKMUX_PROJECT_ROOT", project_root)
-            .env("AKMUX_WORKTREE_PATH", wt_path)
+        let clean_wt = crate::storage::strip_windows_verbatim_prefix(&wt_path.to_string_lossy());
+        let clean_root = crate::storage::strip_windows_verbatim_prefix(&project_root.to_string_lossy());
+        cmd.current_dir(&clean_wt)
+            .env("AKMUX_PROJECT_ROOT", &clean_root)
+            .env("AKMUX_WORKTREE_PATH", &clean_wt)
             .env("AKMUX_BRANCH", branch)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

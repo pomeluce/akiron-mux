@@ -396,7 +396,11 @@ fn typescript_definitions_cover_core_protocol_symbols_and_have_zero_drift()
         std::fs::write(&generated_path, &ts).unwrap();
     }
     let on_disk = std::fs::read_to_string(&generated_path).expect("mobile/src/sdk/generated/protocol.ts must exist; regenerate with AKMUX_UPDATE_TS=1");
-    assert_eq!(on_disk, ts, "mobile/src/sdk/generated/protocol.ts drifted from akmux-protocol::ts_export!");
+    assert_eq!(
+        on_disk.replace("\r\n", "\n"),
+        ts,
+        "mobile/src/sdk/generated/protocol.ts drifted from akmux-protocol::ts_export!"
+    );
 }
 
 #[test]

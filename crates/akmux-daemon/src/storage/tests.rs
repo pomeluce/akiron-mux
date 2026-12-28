@@ -25,6 +25,12 @@ fn project_registration_rejects_overlap_with_general_root()
     // Sibling prefix must be allowed (no false prefix collision)
     let ok = storage.register_project("/home/alice/akmux-sessions-repo", None, general).unwrap();
     assert_eq!(ok.root_path, normalize_path("/home/alice/akmux-sessions-repo"));
+
+    // Windows verbatim prefixes from canonicalize must be stripped so Git & CLIs accept stored paths
+    assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\Users\alice\repo"), r"C:\Users\alice\repo");
+    assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"), r"\\server\share\repo");
+    assert_eq!(strip_windows_verbatim_prefix(r"\\?\Volume{1234}\repo"), r"\\?\Volume{1234}\repo");
+    assert_eq!(strip_windows_verbatim_prefix("/home/alice/repo"), "/home/alice/repo");
 }
 
 #[test]

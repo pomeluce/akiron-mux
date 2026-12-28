@@ -43,8 +43,9 @@ fn browse_host_fs(
     if !canon.is_dir() {
         return Err(RpcError::new(RpcErrorCode::InvalidRequest, format!("`{}` is not a directory", canon.display())));
     }
-    let parent_path = canon.parent().map(|p| p.to_string_lossy().replace('\\', "/"));
-    let current_path = canon.to_string_lossy().replace('\\', "/");
+    let clean_canon = PathBuf::from(crate::storage::strip_windows_verbatim_prefix(&canon.to_string_lossy()));
+    let parent_path = clean_canon.parent().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let current_path = clean_canon.to_string_lossy().replace('\\', "/");
 
     let ext_filters: Vec<String> = extensions
         .iter()
@@ -79,7 +80,7 @@ fn browse_host_fs(
         let is_git_repo = is_dir && child_path.join(".git").exists();
         entries.push(HostDirEntry {
             name,
-            path: child_path.to_string_lossy().replace('\\', "/"),
+            path: crate::storage::strip_windows_verbatim_prefix(&child_path.to_string_lossy()).replace('\\', "/"),
             is_git_repo,
             is_dir,
             size_bytes: if is_dir { 0 } else { meta.len() },

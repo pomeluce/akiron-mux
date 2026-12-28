@@ -86,9 +86,10 @@ pub(super) fn sanitize_slug(raw: &str) -> String
 
 pub(super) fn run_git_bytes(cwd: &Path, args: &[&str]) -> WorktreeResult<Vec<u8>>
 {
+    let clean_cwd = crate::storage::strip_windows_verbatim_prefix(&cwd.to_string_lossy());
     let output = Command::new("git")
         .args(args)
-        .current_dir(cwd)
+        .current_dir(&clean_cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|e| WorktreeError::Git(format!("failed to invoke git: {e}")))?;
@@ -109,9 +110,10 @@ pub(super) fn run_git(cwd: &Path, args: &[&str]) -> WorktreeResult<String>
 
 pub(super) fn apply_patch_stdin(cwd: &Path, patch: &str) -> WorktreeResult<()>
 {
+    let clean_cwd = crate::storage::strip_windows_verbatim_prefix(&cwd.to_string_lossy());
     let mut child = Command::new("git")
         .args(["apply", "--3way", "--whitespace=nowarn"])
-        .current_dir(cwd)
+        .current_dir(&clean_cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -75,7 +75,7 @@ impl SkillManager
                 ));
             }
             let _ = fs::remove_dir_all(dst.join(".git"));
-            let canon_dst = fs::canonicalize(&dst).unwrap_or_else(|_| dst.clone());
+            let canon_dst = crate::storage::canonicalize_clean(&dst).unwrap_or_else(|_| dst.clone());
             strip_escaping_symlinks(&canon_dst, &canon_dst, 0);
             if read_confined_skill_md(&canon_dst).is_err() {
                 let _ = fs::remove_dir_all(&dst);
@@ -88,7 +88,7 @@ impl SkillManager
         }
 
         // 2. Local `.zip` file (`#17`)
-        let src_path = fs::canonicalize(Path::new(src)).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("source `{src}` not found: {e}")))?;
+        let src_path = crate::storage::canonicalize_clean(Path::new(src)).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("source `{src}` not found: {e}")))?;
         if src_path.is_file() {
             let ext = src_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             if ext != "zip" {
@@ -129,7 +129,7 @@ impl SkillManager
             let _ = fs::remove_dir_all(&dst);
             return Err(RpcError::new(RpcErrorCode::Internal, e.to_string()));
         }
-        Ok(fs::canonicalize(&dst).unwrap_or(dst))
+        Ok(crate::storage::canonicalize_clean(&dst).unwrap_or(dst))
     }
 
     fn install_skill_from_zip_bytes(&self, bytes: &[u8], hint_name: &str, parent: &Path) -> Result<PathBuf, RpcError>
@@ -186,6 +186,6 @@ impl SkillManager
             let _ = fs::remove_dir_all(&dst);
             return Err(RpcError::new(RpcErrorCode::Internal, err.to_string()));
         }
-        Ok(fs::canonicalize(&dst).unwrap_or(dst))
+        Ok(crate::storage::canonicalize_clean(&dst).unwrap_or(dst))
     }
 }

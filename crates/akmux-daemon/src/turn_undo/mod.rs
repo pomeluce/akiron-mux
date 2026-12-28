@@ -313,7 +313,8 @@ impl TurnUndoStore
         let raw = std::fs::read_to_string(&path).map_err(|_| RpcError::new(RpcErrorCode::NotFound, "no undo snapshot is available for this turn"))?;
         let record: TurnUndoRecord = serde_json::from_str(&raw).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("corrupt undo record: {e}")))?;
 
-        let repo_root = std::fs::canonicalize(&record.repo_root).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("repository root unavailable: {e}")))?;
+        let repo_root =
+            crate::storage::canonicalize_clean(Path::new(&record.repo_root)).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("repository root unavailable: {e}")))?;
         if let Some(cwd) = expected_cwd {
             let expected_root = resolve_git_toplevel(cwd).ok_or_else(|| RpcError::new(RpcErrorCode::Unauthorized, "thread workspace is not a valid git repository"))?;
             if expected_root != repo_root {

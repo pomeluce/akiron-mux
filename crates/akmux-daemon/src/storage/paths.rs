@@ -32,6 +32,14 @@ pub fn strip_windows_verbatim_prefix(raw: &str) -> String
     raw.to_owned()
 }
 
+/// Canonicalizes `path` and strips Windows verbatim device prefixes (`\\?\C:\...` -> `C:\...`),
+/// guaranteeing every caller comparing or persisting canonical paths gets the exact same format.
+pub fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf>
+{
+    let canon = std::fs::canonicalize(path)?;
+    Ok(PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy())))
+}
+
 /// Canonicalizes a path for deterministic prefix matching. Falls back to lexical
 /// normalization when the path does not yet exist on disk (e.g., unit tests or
 /// recently deleted directories).
@@ -42,7 +50,7 @@ pub fn normalize_path(raw: &str) -> String
         return String::new();
     }
     let path = Path::new(trimmed);
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path));
+    let resolved = canonicalize_clean(path).unwrap_or_else(|_| lexical_normalize(path));
     let mut s = strip_windows_verbatim_prefix(&resolved.to_string_lossy());
     while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
         s.pop();

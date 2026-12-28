@@ -9,8 +9,8 @@ use super::{WorktreeError, WorktreeResult};
 pub(super) fn verify_git_rel_path(cwd: &Path, rel_path: &str) -> WorktreeResult<(PathBuf, PathBuf)>
 {
     let toplevel_raw = run_git(cwd, &["rev-parse", "--show-toplevel"])?;
-    let repo_root = std::fs::canonicalize(toplevel_raw.trim()).map_err(|e| WorktreeError::Invalid(format!("cannot canonicalize git root: {e}")))?;
-    let cwd_canon = std::fs::canonicalize(cwd).map_err(|e| WorktreeError::Invalid(format!("invalid cwd: {e}")))?;
+    let repo_root = crate::storage::canonicalize_clean(Path::new(toplevel_raw.trim())).map_err(|e| WorktreeError::Invalid(format!("cannot canonicalize git root: {e}")))?;
+    let cwd_canon = crate::storage::canonicalize_clean(cwd).map_err(|e| WorktreeError::Invalid(format!("invalid cwd: {e}")))?;
     if !cwd_canon.starts_with(&repo_root) {
         return Err(WorktreeError::Invalid("cwd is outside verified git repository".into()));
     }
@@ -29,7 +29,7 @@ pub(super) fn verify_git_rel_path(cwd: &Path, rel_path: &str) -> WorktreeResult<
     let full = cwd_canon.join(p);
     if let Some(parent) = full.parent() {
         if parent.exists() {
-            let canon_parent = std::fs::canonicalize(parent)?;
+            let canon_parent = crate::storage::canonicalize_clean(parent)?;
             if !canon_parent.starts_with(&repo_root) {
                 return Err(WorktreeError::Invalid("symlink escape outside git repository blocked".into()));
             }

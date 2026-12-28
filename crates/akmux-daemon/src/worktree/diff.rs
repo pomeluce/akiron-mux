@@ -265,7 +265,7 @@ fn append_untracked_diffs(cwd: &Path, untracked_files: Vec<String>, patch_unifie
     }
     let repo_root = run_git(cwd, &["rev-parse", "--show-toplevel"])
         .ok()
-        .and_then(|s| std::fs::canonicalize(s.trim()).ok())
+        .and_then(|s| crate::storage::canonicalize_clean(Path::new(s.trim())).ok())
         .unwrap_or_else(|| cwd.to_path_buf());
     let mut synthetic_budget = 0u64;
     for rel in untracked_files {

@@ -39,13 +39,12 @@ fn browse_host_fs(
         }
         None => home_dir.to_path_buf(),
     };
-    let canon = fs::canonicalize(&target).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("directory `{}` unavailable: {e}", target.display())))?;
+    let canon = crate::storage::canonicalize_clean(&target).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("directory `{}` unavailable: {e}", target.display())))?;
     if !canon.is_dir() {
         return Err(RpcError::new(RpcErrorCode::InvalidRequest, format!("`{}` is not a directory", canon.display())));
     }
-    let clean_canon = PathBuf::from(crate::storage::strip_windows_verbatim_prefix(&canon.to_string_lossy()));
-    let parent_path = clean_canon.parent().map(|p| p.to_string_lossy().replace('\\', "/"));
-    let current_path = clean_canon.to_string_lossy().replace('\\', "/");
+    let parent_path = canon.parent().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let current_path = canon.to_string_lossy().replace('\\', "/");
 
     let ext_filters: Vec<String> = extensions
         .iter()

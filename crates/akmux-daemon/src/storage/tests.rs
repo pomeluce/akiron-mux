@@ -31,6 +31,9 @@ fn project_registration_rejects_overlap_with_general_root()
     assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"), r"\\server\share\repo");
     assert_eq!(strip_windows_verbatim_prefix(r"\\?\Volume{1234}\repo"), r"\\?\Volume{1234}\repo");
     assert_eq!(strip_windows_verbatim_prefix("/home/alice/repo"), "/home/alice/repo");
+    let tmp = tempfile::tempdir().unwrap();
+    let clean = canonicalize_clean(tmp.path()).unwrap();
+    assert!(!clean.to_string_lossy().starts_with(r"\\?\"));
 }
 
 #[test]

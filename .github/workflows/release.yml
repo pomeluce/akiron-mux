@@ -13,6 +13,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
   PRODUCT_NAME: AkironMux
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
@@ -22,6 +23,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,6 +34,9 @@ jobs:
         with:
           toolchain: nightly-2026-08-14
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux
       - uses: pnpm/action-setup@v4
         with:
           version: 11
@@ -60,16 +67,15 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+          sudo apt-get install -y lld pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev libfreetype-dev \
             libasound2-dev libvulkan-dev libgl1-mesa-dev
       - name: Rust format, clippy & tests
         run: |
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --all-features -- -D warnings
-          cargo clippy --workspace --all-targets --no-default-features -- -D warnings
-          cargo test --workspace --no-default-features
-          cargo test -p akmux-desktop --features gui
+          cargo clippy -p akmux-desktop --all-targets --no-default-features -- -D warnings
+          cargo test --workspace --all-features
       - name: Expo mobile checks
         working-directory: mobile
         run: |
@@ -96,6 +102,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-08-14
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-linux-${{ matrix.arch }}
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -104,8 +113,7 @@ jobs:
             libasound2-dev libvulkan-dev libgl1-mesa-dev
       - name: Build Desktop, Daemon, CEF Host & Relay
         run: |
-          cargo build --release -p akmux-desktop --features gui
-          cargo build --release -p akmux-daemon -p akmux-cef-host -p akmux-relay
+          cargo build --release -p akmux-desktop -p akmux-daemon -p akmux-cef-host -p akmux-relay --features akmux-desktop/gui
       - name: Package
         run: |
           VERSION="${RELEASE_TAG#v}"
@@ -178,11 +186,13 @@ jobs:
         with:
           toolchain: nightly-2026-08-14
           targets: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-macos-${{ matrix.arch }}
       - name: Build Desktop, Daemon & CEF Host
         run: |
           TARGET="${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}"
-          cargo build --release -p akmux-desktop --features gui --target "${TARGET}"
-          cargo build --release -p akmux-daemon -p akmux-cef-host --target "${TARGET}"
+          cargo build --release -p akmux-desktop -p akmux-daemon -p akmux-cef-host --features akmux-desktop/gui --target "${TARGET}"
       - name: Package
         run: |
           VERSION="${RELEASE_TAG#v}"
@@ -234,14 +244,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-08-14
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-windows
       - uses: actions/download-artifact@v4
         with:
           name: akmuxd-linux-x86_64
           path: dist/wsl-bin
       - name: Build Windows Desktop, Daemon & CEF Host
         run: |
-          cargo build --release -p akmux-desktop --features gui
-          cargo build --release -p akmux-daemon -p akmux-cef-host
+          cargo build --release -p akmux-desktop -p akmux-daemon -p akmux-cef-host --features akmux-desktop/gui
       - name: Package (includes Linux akmuxd for WSL2 auto-deploy)
         shell: pwsh
         run: |

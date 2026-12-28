@@ -37,7 +37,7 @@ impl SkillManager
         let (dir, read_only) = self.resolve_confined_skill_dir(skill_path, extra_cwds, false)?;
         let rel = validate_skill_rel_file(rel_path)?;
         let target = dir.join(&rel);
-        let canon = fs::canonicalize(&target).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("file `{rel_path}` not found: {e}")))?;
+        let canon = crate::storage::canonicalize_clean(&target).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("file `{rel_path}` not found: {e}")))?;
         if !canon.starts_with(&dir) || !canon.is_file() {
             return Err(RpcError::new(RpcErrorCode::Unauthorized, "skill file escapes skill directory"));
         }
@@ -63,7 +63,7 @@ impl SkillManager
         let target = dir.join(&rel);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
-            let canon_parent = fs::canonicalize(parent).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+            let canon_parent = crate::storage::canonicalize_clean(parent).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
             if !canon_parent.starts_with(&dir) {
                 return Err(RpcError::new(RpcErrorCode::Unauthorized, "skill file path escapes skill directory"));
             }
@@ -89,7 +89,7 @@ impl SkillManager
         if meta.file_type().is_symlink() {
             return Err(RpcError::new(RpcErrorCode::Unauthorized, "refusing to delete through symlink"));
         }
-        let canon = fs::canonicalize(&target).map_err(|e| RpcError::new(RpcErrorCode::NotFound, e.to_string()))?;
+        let canon = crate::storage::canonicalize_clean(&target).map_err(|e| RpcError::new(RpcErrorCode::NotFound, e.to_string()))?;
         if !canon.starts_with(&dir) || !canon.is_file() || canon == dir.join("SKILL.md") {
             return Err(RpcError::new(RpcErrorCode::Unauthorized, "file escapes skill directory"));
         }
@@ -169,7 +169,7 @@ impl SkillManager
             validate_skill_name(trimmed_name)?;
             let parent = self.resolve_scope_parent(scope, owner_agent, cwd)?;
             fs::create_dir_all(&parent).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("create skill root failed: {e}")))?;
-            let canon_parent = fs::canonicalize(&parent).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("resolve skill root failed: {e}")))?;
+            let canon_parent = crate::storage::canonicalize_clean(&parent).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("resolve skill root failed: {e}")))?;
             let candidate = canon_parent.join(trimmed_name);
             if let Ok(meta) = fs::symlink_metadata(&candidate) {
                 if meta.file_type().is_symlink() {
@@ -195,7 +195,7 @@ impl SkillManager
         };
 
         write_atomic_bytes(&target_md, content.as_bytes())?;
-        Ok(fs::canonicalize(&target_dir).unwrap_or(target_dir))
+        Ok(crate::storage::canonicalize_clean(&target_dir).unwrap_or(target_dir))
     }
 
     pub fn delete_skill(&self, skill_path: &str, extra_cwds: &[PathBuf]) -> Result<(), RpcError>

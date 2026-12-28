@@ -186,7 +186,7 @@ impl AkironMuxApp
             return;
         }
 
-        let canon_target = std::fs::canonicalize(&norm_path).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+        let canon_target = canonicalize_slash_path(&norm_path);
         let active_cwd = self.state.active_cwd().unwrap_or_default().replace('\\', "/");
 
         if let Some(rel) = relative_under_root(&norm_path, canon_target.as_deref(), &active_cwd) {
@@ -277,11 +277,27 @@ fn relative_under_root(norm_path: &str, canon_target: Option<&str>, root: &str) 
     if let Some(rel) = strip_root_prefix(norm_path, root_trim) {
         return Some(rel);
     }
-    let canon_root = std::fs::canonicalize(root_trim).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let canon_root = canonicalize_slash_path(root_trim);
     if let (Some(ct), Some(cr)) = (canon_target, canon_root.as_deref()) {
         return strip_root_prefix(ct, cr.trim_end_matches('/'));
     }
     None
+}
+
+fn canonicalize_slash_path(raw: &str) -> Option<String>
+{
+    let canon = std::fs::canonicalize(raw).ok()?;
+    let slash = canon.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = slash.strip_prefix("//?/") {
+        if let Some(unc) = rest.strip_prefix("UNC/").or_else(|| rest.strip_prefix("unc/")) {
+            return Some(format!("//{unc}"));
+        }
+        let b = rest.as_bytes();
+        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' {
+            return Some(rest.to_owned());
+        }
+    }
+    Some(slash)
 }
 
 fn strip_root_prefix(path: &str, root_trim: &str) -> Option<String>

@@ -86,9 +86,7 @@ pub(super) fn resolve_git_toplevel(cwd: &Path) -> Option<PathBuf>
     if raw.is_empty() {
         return None;
     }
-    std::fs::canonicalize(raw)
-        .ok()
-        .map(|p| PathBuf::from(crate::storage::strip_windows_verbatim_prefix(&p.to_string_lossy())))
+    crate::storage::canonicalize_clean(Path::new(&raw)).ok()
 }
 
 pub(super) fn list_porcelain_entries(repo_root: &Path) -> Option<Vec<(String, bool)>>

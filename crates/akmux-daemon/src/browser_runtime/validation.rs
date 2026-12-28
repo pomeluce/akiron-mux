@@ -15,7 +15,8 @@ pub fn validate_chromium_executable_path(raw: &str) -> Result<PathBuf, RpcError>
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err(RpcError::new(RpcErrorCode::InvalidRequest, "invalid Chromium executable path"));
     }
-    let canon = std::fs::canonicalize(trimmed).map_err(|e| RpcError::new(RpcErrorCode::InvalidRequest, format!("Chromium binary `{trimmed}` not accessible: {e}")))?;
+    let canon = crate::storage::canonicalize_clean(Path::new(trimmed))
+        .map_err(|e| RpcError::new(RpcErrorCode::InvalidRequest, format!("Chromium binary `{trimmed}` not accessible: {e}")))?;
     if !canon.is_file() {
         return Err(RpcError::new(RpcErrorCode::InvalidRequest, format!("Chromium path `{trimmed}` is not a file")));
     }
@@ -65,7 +66,8 @@ pub fn validate_extension_dir(raw: &str) -> Result<PathBuf, RpcError>
             return Err(RpcError::new(RpcErrorCode::InvalidRequest, "extension directory must not contain `..`"));
         }
     }
-    let canon = std::fs::canonicalize(trimmed).map_err(|e| RpcError::new(RpcErrorCode::InvalidRequest, format!("extension directory `{trimmed}` not accessible: {e}")))?;
+    let canon = crate::storage::canonicalize_clean(Path::new(trimmed))
+        .map_err(|e| RpcError::new(RpcErrorCode::InvalidRequest, format!("extension directory `{trimmed}` not accessible: {e}")))?;
     if !canon.is_dir() || !canon.join("manifest.json").is_file() {
         return Err(RpcError::new(
             RpcErrorCode::InvalidRequest,

@@ -18,7 +18,7 @@ use akmux_protocol::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use thiserror::Error;
 
-pub use paths::{classify_cwd, normalize_path, now_rfc3339, path_is_same_or_descendant, paths_overlap, strip_windows_verbatim_prefix};
+pub use paths::{canonicalize_clean, classify_cwd, normalize_path, now_rfc3339, path_is_same_or_descendant, paths_overlap, strip_windows_verbatim_prefix};
 
 #[derive(Debug, Error)]
 pub enum StorageError

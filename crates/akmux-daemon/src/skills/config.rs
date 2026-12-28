@@ -27,7 +27,9 @@ pub(crate) fn read_codex_disabled_paths(config_toml: &Path) -> BTreeSet<String>
             let enabled = tbl.get("enabled").and_then(Item::as_bool).unwrap_or(true);
             if !enabled {
                 if let Some(p) = tbl.get("path").and_then(Item::as_str) {
-                    let canon = fs::canonicalize(p).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_owned());
+                    let canon = crate::storage::canonicalize_clean(Path::new(p))
+                        .map(|c| c.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| p.to_owned());
                     out.insert(canon);
                 }
             }
@@ -64,7 +66,9 @@ pub(crate) fn write_codex_skill_enabled(config_toml: &Path, canon_path: &str, en
     let mut found_idx = None;
     for (idx, tbl) in arr.iter().enumerate() {
         if let Some(p) = tbl.get("path").and_then(Item::as_str) {
-            let existing_canon = fs::canonicalize(p).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_owned());
+            let existing_canon = crate::storage::canonicalize_clean(Path::new(p))
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| p.to_owned());
             if existing_canon == canon_path {
                 found_idx = Some(idx);
                 break;
@@ -103,7 +107,9 @@ pub(crate) fn read_json_disabled_skills(settings_path: &Path) -> BTreeSet<String
     if let Some(arr) = val.get("disabledSkills").and_then(Value::as_array) {
         for item in arr {
             if let Some(s) = item.as_str() {
-                let canon = fs::canonicalize(s).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| s.to_owned());
+                let canon = crate::storage::canonicalize_clean(Path::new(s))
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| s.to_owned());
                 out.insert(canon);
             }
         }
@@ -133,7 +139,9 @@ pub(crate) fn write_json_skill_disabled(settings_path: &Path, canon_path: &str, 
         set.insert(canon_path.to_owned());
     } else {
         set.retain(|item| {
-            let ic = fs::canonicalize(item).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| item.clone());
+            let ic = crate::storage::canonicalize_clean(Path::new(item))
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| item.clone());
             ic != canon_path
         });
     }

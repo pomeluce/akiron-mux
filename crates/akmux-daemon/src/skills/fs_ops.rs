@@ -133,11 +133,11 @@ pub(super) fn sanitize_dir_name(raw: &str) -> String
 
 pub(super) fn read_confined_skill_md(skill_dir: &Path) -> Result<(PathBuf, String), RpcError>
 {
-    let canon_dir = fs::canonicalize(skill_dir).map_err(|e| RpcError::new(RpcErrorCode::NotFound, e.to_string()))?;
+    let canon_dir = crate::storage::canonicalize_clean(skill_dir).map_err(|e| RpcError::new(RpcErrorCode::NotFound, e.to_string()))?;
     let md = canon_dir.join("SKILL.md");
     let meta = fs::symlink_metadata(&md).map_err(|_| RpcError::new(RpcErrorCode::NotFound, format!("SKILL.md not found in `{}`", skill_dir.display())))?;
     let resolved = if meta.file_type().is_symlink() {
-        let target = fs::canonicalize(&md).map_err(|_| RpcError::new(RpcErrorCode::Unauthorized, "broken SKILL.md symlink"))?;
+        let target = crate::storage::canonicalize_clean(&md).map_err(|_| RpcError::new(RpcErrorCode::Unauthorized, "broken SKILL.md symlink"))?;
         if !target.starts_with(&canon_dir) || !target.is_file() {
             return Err(RpcError::new(RpcErrorCode::Unauthorized, "SKILL.md symlink escapes skill directory"));
         }
@@ -173,7 +173,7 @@ pub(super) fn strip_escaping_symlinks(root: &Path, dir: &Path, depth: usize)
             continue;
         };
         if meta.file_type().is_symlink() {
-            let escaped = fs::canonicalize(&path).map(|c| !c.starts_with(root)).unwrap_or(true);
+            let escaped = crate::storage::canonicalize_clean(&path).map(|c| !c.starts_with(root)).unwrap_or(true);
             if escaped {
                 let _ = fs::remove_file(&path);
             }
@@ -199,7 +199,7 @@ pub(super) fn collect_skill_dirs(dir: &Path, depth: usize, out: &mut Vec<PathBuf
         if meta.file_type().is_symlink() {
             // Allow symlinked top-level skill directories (e.g., `~/.agents/skills/<name>`),
             // but only when pointing to a directory containing a confined SKILL.md — never recurse deeply into arbitrary symlinks.
-            if let Ok(canon) = fs::canonicalize(&path) {
+            if let Ok(canon) = crate::storage::canonicalize_clean(&path) {
                 if canon.is_dir() && read_confined_skill_md(&canon).is_ok() {
                     out.push(path);
                 }
@@ -255,7 +255,7 @@ pub(super) fn copy_dir_recursive_confined(src_root: &Path, src: &Path, dst: &Pat
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
-            let Ok(canon) = fs::canonicalize(&path) else {
+            let Ok(canon) = crate::storage::canonicalize_clean(&path) else {
                 continue;
             };
             if !canon.starts_with(src_root) {

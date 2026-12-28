@@ -19,7 +19,6 @@ mod package;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use akmux_protocol::*;
@@ -187,7 +186,7 @@ impl SkillManager
             let mut skill_dirs = Vec::new();
             collect_skill_dirs(&dir, 0, &mut skill_dirs);
             for skill_dir in skill_dirs {
-                let canon = fs::canonicalize(&skill_dir).unwrap_or_else(|_| skill_dir.clone());
+                let canon = crate::storage::canonicalize_clean(&skill_dir).unwrap_or_else(|_| skill_dir.clone());
                 let canon_str = canon.to_string_lossy().into_owned();
                 if by_canon.contains_key(&canon_str) {
                     continue;
@@ -240,7 +239,8 @@ impl SkillManager
     /// Single confinement seam for all Skill reads, edits, toggles, and deletions (`H1`).
     pub(super) fn resolve_confined_skill_dir(&self, skill_path: &str, extra_cwds: &[PathBuf], require_writable: bool) -> Result<(PathBuf, bool), RpcError>
     {
-        let target = fs::canonicalize(Path::new(skill_path)).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("skill `{skill_path}` not found: {e}")))?;
+        let target =
+            crate::storage::canonicalize_clean(Path::new(skill_path)).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("skill `{skill_path}` not found: {e}")))?;
         let read_only = is_readonly_skill_path(&target);
         if require_writable && read_only {
             return Err(RpcError::new(RpcErrorCode::Unauthorized, "built-in system skills are read-only"));
@@ -252,7 +252,7 @@ impl SkillManager
         };
         let allowed = roots
             .into_iter()
-            .any(|root| fs::canonicalize(&root).is_ok_and(|cr| target.starts_with(&cr) && target != cr));
+            .any(|root| crate::storage::canonicalize_clean(&root).is_ok_and(|cr| target.starts_with(&cr) && target != cr));
         if !allowed {
             return Err(RpcError::new(RpcErrorCode::Unauthorized, "path is outside managed skill roots"));
         }

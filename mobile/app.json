@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "AkironMux",
+    "slug": "akmux-mobile",
+    "version": "3.0.0",
+    "scheme": "akmux",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.akironmux.mobile",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan AkironMux Pairing Offer QR codes to pair securely via Noise_IK E2EE."
+      },
+      "entitlements": {
+        "aps-environment": "production"
+      }
+    },
+    "android": {
+      "package": "dev.akironmux.mobile",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow AkironMux to scan Host Pairing Offer QR codes."
+        }
+      ],
+      "expo-secure-store",
+      "expo-notifications"
+    ],
+    "extra": {
+      "akmux": {
+        "protocolVersion": 1,
+        "e2eePrologue": "akmux-e2ee/1",
+        "zeroPlaintextPush": true
+      }
+    }
+  }
+}

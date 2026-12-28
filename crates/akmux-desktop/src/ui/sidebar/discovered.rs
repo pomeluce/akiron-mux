@@ -1,0 +1,118 @@
+//! Sidebar Discovered Native CLI History collapsible section (`8d`).
+
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::i18n;
+use crate::state::SidebarProjection;
+use crate::theme::NeutralPalette;
+use crate::ui::icons::lucide;
+use crate::ui::AkironMuxApp;
+
+impl AkironMuxApp
+{
+    pub(in crate::ui) fn render_sidebar_discovered(&self, proj: &SidebarProjection, active_tid: Option<&str>, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
+    {
+        let lang = self.state.language;
+        let disc_count = proj.discovered_threads.len();
+        let mut discovered_section = div().flex().flex_col().gap_0p5();
+        if disc_count > 0 {
+            discovered_section = discovered_section.child(
+                div()
+                    .id("discovered-toggle")
+                    .h(px(30.))
+                    .px_2()
+                    .mt_1()
+                    .rounded_lg()
+                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text_secondary))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.toggle_discovered_expanded();
+                        cx.notify();
+                    }))
+                    .child(lucide(
+                        if self.state.discovered_expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        },
+                        13.,
+                        p.text_secondary,
+                    ))
+                    .child(format!("{} ({disc_count})", i18n::text(lang, "nav.discovered_inbox"))),
+            );
+            if self.state.discovered_expanded {
+                for (gidx, grp) in proj.discovered_groups.iter().enumerate() {
+                    let gkey = grp.cwd.clone();
+                    let gkey_toggle = gkey.clone();
+                    let expanded = self.state.expanded_discovered_groups.contains(&gkey);
+                    let promote_cwd = grp.cwd.clone();
+                    let can_promote = !promote_cwd.is_empty();
+
+                    discovered_section = discovered_section.child(
+                        div()
+                            .h(px(30.))
+                            .px_2()
+                            .rounded_lg()
+                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("disc-grp-{gidx}")))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.toggle_discovered_group_expanded(&gkey_toggle);
+                                        cx.notify();
+                                    }))
+                                    .child(lucide(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 13., p.text_secondary))
+                                    .child(lucide(if expanded { IconName::FolderOpen } else { IconName::Folder }, 13., p.text_secondary))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(p.text_secondary))
+                                            .truncate()
+                                            .child(format!("{} ({})", grp.folder_name, grp.threads.len())),
+                                    ),
+                            )
+                            .when(can_promote, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("disc-promote-{gidx}")))
+                                        .p_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(p.active_bg)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let _ = this.state.register_project(&promote_cwd, None);
+                                            cx.notify();
+                                        }))
+                                        .child(lucide(IconName::Plus, 13., p.text_secondary)),
+                                )
+                            }),
+                    );
+                    if expanded {
+                        for t in &grp.threads {
+                            discovered_section = discovered_section.child(self.render_thread_row(t, active_tid, 1, p, cx));
+                        }
+                    }
+                }
+            }
+        }
+        discovered_section
+    }
+}

@@ -1,0 +1,323 @@
+//! Desktop-owned System Tray (`#1`, `#15b`).
+//!
+//! Renders a ChatGPT-style localized tray menu:
+//! - 最近聊天 / Recent Chats (header)
+//! - Up to 4 most recent threads (click to open directly)
+//! - 更多 > / More > submenu for remaining threads
+//! - 新聊天 / New Chat
+//! - 显示界面 / Show Window
+//! - 退出程序 / Quit
+//!
+//! Keeps `akmux` alive in the system tray when closing the main window (`MinimizeToTray`),
+//! renders the real bundled 32×32 and 128×128 AkironMux app icons, dynamically pushes
+//! DBusMenu `LayoutUpdated` signals when language or recent threads change, and cleanly
+//! shuts down both Desktop and Desktop-managed `akmuxd` on `QuitApp`.
+
+#[cfg(target_os = "linux")]
+mod linux_sni;
+#[cfg(test)]
+mod tests;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+use crate::i18n::Language;
+
+const MAX_TOP_RECENT_THREADS: usize = 4;
+const MAX_MORE_RECENT_THREADS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayRecentThread
+{
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenuSnapshot
+{
+    pub language: Language,
+    pub recent_threads: Vec<TrayRecentThread>,
+}
+
+impl Default for TrayMenuSnapshot
+{
+    fn default() -> Self
+    {
+        Self {
+            language: Language::ZhCn,
+            recent_threads: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopTrayEvent
+{
+    ShowWindow,
+    NewChat,
+    OpenThread(String),
+    QuitApp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenuEntry
+{
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub is_separator: bool,
+    pub thread_id: Option<String>,
+    pub children: Vec<TrayMenuEntry>,
+}
+
+fn truncate_menu_title(raw: &str, max_chars: usize) -> String
+{
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = clean.chars().count();
+    if count <= max_chars {
+        clean
+    } else {
+        let mut s: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// Builds the localized ChatGPT-style tray menu tree (`#1`). Pure function for unit tests & DBusMenu.
+pub fn build_tray_menu_model(snapshot: &TrayMenuSnapshot) -> Vec<TrayMenuEntry>
+{
+    let (hdr_recent, empty_recent, lbl_more, lbl_new, lbl_show, lbl_quit) = match snapshot.language {
+        Language::ZhCn => ("最近聊天", "暂无最近聊天", "更多", "新聊天", "显示界面", "退出程序"),
+        Language::English => ("Recent Chats", "No recent chats", "More", "New Chat", "Show Window", "Quit"),
+    };
+
+    let mut entries = vec![TrayMenuEntry {
+        id: 1,
+        label: hdr_recent.into(),
+        enabled: false,
+        is_separator: false,
+        thread_id: None,
+        children: Vec::new(),
+    }];
+
+    if snapshot.recent_threads.is_empty() {
+        entries.push(TrayMenuEntry {
+            id: 2,
+            label: empty_recent.into(),
+            enabled: false,
+            is_separator: false,
+            thread_id: None,
+            children: Vec::new(),
+        });
+    } else {
+        for (idx, t) in snapshot.recent_threads.iter().take(MAX_TOP_RECENT_THREADS).enumerate() {
+            entries.push(TrayMenuEntry {
+                id: 100 + idx as i32,
+                label: truncate_menu_title(&t.title, 36),
+                enabled: true,
+                is_separator: false,
+                thread_id: Some(t.id.clone()),
+                children: Vec::new(),
+            });
+        }
+        if snapshot.recent_threads.len() > MAX_TOP_RECENT_THREADS {
+            let more_children: Vec<TrayMenuEntry> = snapshot
+                .recent_threads
+                .iter()
+                .skip(MAX_TOP_RECENT_THREADS)
+                .take(MAX_MORE_RECENT_THREADS)
+                .enumerate()
+                .map(|(idx, t)| TrayMenuEntry {
+                    id: 201 + idx as i32,
+                    label: truncate_menu_title(&t.title, 36),
+                    enabled: true,
+                    is_separator: false,
+                    thread_id: Some(t.id.clone()),
+                    children: Vec::new(),
+                })
+                .collect();
+            entries.push(TrayMenuEntry {
+                id: 200,
+                label: lbl_more.into(),
+                enabled: true,
+                is_separator: false,
+                thread_id: None,
+                children: more_children,
+            });
+        }
+    }
+
+    entries.push(TrayMenuEntry {
+        id: 10,
+        label: String::new(),
+        enabled: true,
+        is_separator: true,
+        thread_id: None,
+        children: Vec::new(),
+    });
+    entries.push(TrayMenuEntry {
+        id: 11,
+        label: lbl_new.into(),
+        enabled: true,
+        is_separator: false,
+        thread_id: None,
+        children: Vec::new(),
+    });
+    entries.push(TrayMenuEntry {
+        id: 12,
+        label: lbl_show.into(),
+        enabled: true,
+        is_separator: false,
+        thread_id: None,
+        children: Vec::new(),
+    });
+    entries.push(TrayMenuEntry {
+        id: 13,
+        label: String::new(),
+        enabled: true,
+        is_separator: true,
+        thread_id: None,
+        children: Vec::new(),
+    });
+    entries.push(TrayMenuEntry {
+        id: 14,
+        label: lbl_quit.into(),
+        enabled: true,
+        is_separator: false,
+        thread_id: None,
+        children: Vec::new(),
+    });
+
+    entries
+}
+
+pub(super) struct SharedTrayMenuState
+{
+    pub(super) revision: u32,
+    pub(super) snapshot: TrayMenuSnapshot,
+}
+
+#[derive(Clone)]
+pub struct DesktopTrayHandle
+{
+    active: Arc<AtomicBool>,
+    menu_state: Arc<Mutex<SharedTrayMenuState>>,
+    #[cfg(target_os = "linux")]
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+    #[cfg(target_os = "linux")]
+    update_tx: Option<tokio::sync::watch::Sender<u32>>,
+}
+
+impl Default for DesktopTrayHandle
+{
+    fn default() -> Self
+    {
+        Self {
+            active: Arc::new(AtomicBool::new(false)),
+            menu_state: Arc::new(Mutex::new(SharedTrayMenuState {
+                revision: 1,
+                snapshot: TrayMenuSnapshot::default(),
+            })),
+            #[cfg(target_os = "linux")]
+            shutdown_tx: None,
+            #[cfg(target_os = "linux")]
+            update_tx: None,
+        }
+    }
+}
+
+impl DesktopTrayHandle
+{
+    pub fn is_active(&self) -> bool
+    {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    pub fn update_menu(&self, snapshot: TrayMenuSnapshot)
+    {
+        let next_rev = {
+            let Ok(mut st) = self.menu_state.lock() else {
+                return;
+            };
+            if st.snapshot == snapshot {
+                return;
+            }
+            st.snapshot = snapshot;
+            st.revision = st.revision.wrapping_add(1).max(1);
+            st.revision
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(tx) = &self.update_tx {
+            let _ = tx.send(next_rev);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = next_rev;
+    }
+
+    pub fn shutdown(&self)
+    {
+        self.active.store(false, Ordering::SeqCst);
+        #[cfg(target_os = "linux")]
+        if let Some(tx) = &self.shutdown_tx {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+pub fn spawn_desktop_tray(initial_snapshot: TrayMenuSnapshot) -> (mpsc::Receiver<DesktopTrayEvent>, DesktopTrayHandle)
+{
+    let (ev_tx, ev_rx) = mpsc::channel::<DesktopTrayEvent>();
+    let active = Arc::new(AtomicBool::new(false));
+    let menu_state = Arc::new(Mutex::new(SharedTrayMenuState {
+        revision: 1,
+        snapshot: initial_snapshot,
+    }));
+
+    #[cfg(target_os = "linux")]
+    {
+        let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+        let has_dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some();
+        if !has_display || !has_dbus {
+            return (
+                ev_rx,
+                DesktopTrayHandle {
+                    active,
+                    menu_state,
+                    shutdown_tx: None,
+                    update_tx: None,
+                },
+            );
+        }
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (update_tx, update_rx) = tokio::sync::watch::channel(1u32);
+        let active_bg = active.clone();
+        let menu_bg = menu_state.clone();
+        let _ = std::thread::Builder::new().name("akmux-desktop-tray".into()).spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                return;
+            };
+            rt.block_on(async move {
+                if let Err(err) = linux_sni::run_desktop_sni_tray(ev_tx, menu_bg, shutdown_rx, update_rx, active_bg.clone()).await {
+                    eprintln!("akmux: system tray unavailable ({err})");
+                }
+                active_bg.store(false, Ordering::SeqCst);
+            });
+        });
+        (
+            ev_rx,
+            DesktopTrayHandle {
+                active,
+                menu_state,
+                shutdown_tx: Some(shutdown_tx),
+                update_tx: Some(update_tx),
+            },
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ev_tx;
+        (ev_rx, DesktopTrayHandle { active, menu_state })
+    }
+}

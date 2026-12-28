@@ -1,0 +1,21 @@
+{
+  "protocol_name": "Noise_IK_25519_ChaChaPoly_SHA256",
+  "prologue": "akmux-e2ee/1",
+  "initiator_static_secret_b64url": "ERERERERERERERERERERERERERERERERERERERERERE",
+  "initiator_static_pub_b64url": "e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM",
+  "responder_static_secret_b64url": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+  "responder_static_pub_b64url": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+  "initiator_ephemeral_secret_b64url": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+  "responder_ephemeral_secret_b64url": "REREREREREREREREREREREREREREREREREREREREREQ",
+  "msg1_payload_utf8": "{\"device_id\":\"dev-ios-1\",\"device_name\":\"iPhone\",\"device_platform\":\"ios\",\"pairing_token\":\"tok-golden\"}",
+  "msg2_payload_utf8": "{\"host_id\":\"host-dev\",\"protocol_version\":1,\"accepted\":true,\"reason\":null}",
+  "msg1_b64url": "ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQYAgnSLmyVvzsZjv0OOvLBIaajRk3tGL1gqZamPlW4aXtRYcoMk6Xa4ipmjhNHwVJv25iNCYd2QnW9tEy71Bx2m6EhT4FWpuJ6jHVQ6SyoSIOdPIq-pVvZP4bJe1moa4rQUt0SoXlxOKsVYZHxpjhtVqaGvu83G6F9E4JaG8LK6cBWPqZDk7nhcSySnWeOfLot9dj9xcqjHfUJyrJX3uYZPMsPewA",
+  "msg2_b64url": "_y7kVgHsG2cxDHeQQEWFrmlzMe7hwfjPJBlzHB__PmslhaUTz0Sw38qU_rgb55Ax2gOrGnB5j2oG0yFNhfOq-Sncv18BSfxg8b0I46OgCcuToGE2mMvRiokRzE35Jjkgzqwb0HzfzkyGjz2DJSQABopxe0GctvE2tQ",
+  "handshake_hash_b64url": "Ei-kwzM7h1qEHzZJwPPgxImJrdBcxuWnw_dAKA01jVc",
+  "c2s_msg0_plain_utf8": "{\"method\":\"host_ping\"}",
+  "c2s_msg0_cipher_b64url": "AAAAAAAAAADN0zaqE87QX76tNAlmCuQPu_F3lQeO2ueUSzoGu60MoVgVwaIUcA",
+  "c2s_msg1_plain_utf8": "{\"method\":\"list_threads\"}",
+  "c2s_msg1_cipher_b64url": "AQAAAAAAAAB1_EjEzHwNfafp5yiQSUGe5M8yWFYHRyidWoF_TrwguQCtpSkRxQk1yw",
+  "s2c_msg0_plain_utf8": "{\"ok\":true,\"host\":\"host-dev\"}",
+  "s2c_msg0_cipher_b64url": "AAAAAAAAAACkfQ-nev1-2kEQaq8gsSuC1PYS8eMY41RCe0dO4xR4yC2D5yW5MNowg2LjgiU"
+}

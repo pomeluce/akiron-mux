@@ -1,5 +1,5 @@
 {
-  description = "AkironMux — desktop model-provider configuration manager for Antigravity, Codex and Claude Code";
+  description = "AkironMux v3 — cross-host multi-agent workspace for Codex, Antigravity, and Pi Agent";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -26,13 +26,166 @@
         "aarch64-darwin"
       ];
 
+      flake = {
+        nixosModules.akmuxd =
+          {
+            config,
+            lib,
+            pkgs,
+            ...
+          }:
+          let
+            cfg = config.services.akmuxd;
+            args =
+              [ "serve" ]
+              ++ lib.optionals (cfg.listenE2ee != null) [
+                "--listen-e2ee"
+                cfg.listenE2ee
+              ]
+              ++ lib.optionals (cfg.relayUrl != null) [
+                "--relay-url"
+                cfg.relayUrl
+              ]
+              ++ lib.optionals (cfg.pushBridgeUrl != null) [
+                "--push-bridge-url"
+                cfg.pushBridgeUrl
+              ]
+              ++ lib.concatMap (ep: [
+                "--advertise-endpoint"
+                ep
+              ]) cfg.advertiseEndpoints;
+          in
+          {
+            options.services.akmuxd = {
+              enable = lib.mkEnableOption "AkironMux v3 persistent Host Daemon (akmuxd) user service";
+              package = lib.mkOption {
+                type = lib.types.package;
+                default = self.packages.${pkgs.stdenv.hostPlatform.system}.akmuxd;
+                description = "The akmuxd package to run.";
+              };
+              listenE2ee = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "0.0.0.0:48291";
+                description = "Optional TCP bind address for Direct E2EE WebSocket listener.";
+              };
+              advertiseEndpoints = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                example = [ "ws://100.64.0.10:48291" ];
+                description = "Advertised Direct E2EE endpoints embedded in Pairing Offers.";
+              };
+              relayUrl = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "wss://relay.example.com";
+                description = "Optional zero-knowledge akmux-relay WebSocket URL.";
+              };
+              pushBridgeUrl = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "http://127.0.0.1:48292/push";
+                description = "Optional stateless zero-plaintext HTTP Push Bridge endpoint.";
+              };
+            };
+
+            config = lib.mkIf cfg.enable {
+              systemd.user.services.akmuxd = {
+                description = "AkironMux v3 Host Daemon (akmuxd)";
+                wantedBy = [ "default.target" ];
+                after = [ "network-online.target" ];
+                serviceConfig = {
+                  ExecStart = "${cfg.package}/bin/akmuxd ${lib.escapeShellArgs args}";
+                  Restart = "on-failure";
+                  RestartSec = "3s";
+                };
+              };
+            };
+          };
+
+        homeManagerModules.akmuxd =
+          {
+            config,
+            lib,
+            pkgs,
+            ...
+          }:
+          let
+            cfg = config.services.akmuxd;
+            args =
+              [ "serve" ]
+              ++ lib.optionals (cfg.listenE2ee != null) [
+                "--listen-e2ee"
+                cfg.listenE2ee
+              ]
+              ++ lib.optionals (cfg.relayUrl != null) [
+                "--relay-url"
+                cfg.relayUrl
+              ]
+              ++ lib.optionals (cfg.pushBridgeUrl != null) [
+                "--push-bridge-url"
+                cfg.pushBridgeUrl
+              ]
+              ++ lib.concatMap (ep: [
+                "--advertise-endpoint"
+                ep
+              ]) cfg.advertiseEndpoints;
+          in
+          {
+            options.services.akmuxd = {
+              enable = lib.mkEnableOption "AkironMux v3 persistent Host Daemon (akmuxd) Home Manager user service";
+              package = lib.mkOption {
+                type = lib.types.package;
+                default = self.packages.${pkgs.stdenv.hostPlatform.system}.akmuxd;
+                description = "The akmuxd package to run.";
+              };
+              listenE2ee = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "Optional TCP bind address for Direct E2EE WebSocket listener.";
+              };
+              advertiseEndpoints = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                description = "Advertised Direct E2EE endpoints embedded in Pairing Offers.";
+              };
+              relayUrl = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "Optional zero-knowledge akmux-relay WebSocket URL.";
+              };
+              pushBridgeUrl = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "Optional stateless zero-plaintext HTTP Push Bridge endpoint.";
+              };
+            };
+
+            config = lib.mkIf cfg.enable {
+              systemd.user.services.akmuxd = {
+                Unit = {
+                  Description = "AkironMux v3 Host Daemon (akmuxd)";
+                  After = [ "network-online.target" ];
+                };
+                Service = {
+                  ExecStart = "${cfg.package}/bin/akmuxd ${lib.escapeShellArgs args}";
+                  Restart = "on-failure";
+                  RestartSec = 3;
+                };
+                Install = {
+                  WantedBy = [ "default.target" ];
+                };
+              };
+            };
+          };
+      };
+
       perSystem =
         { system, ... }:
         let
           overlays = [ (import rust-overlay) ];
           pkgs = import nixpkgs { inherit system overlays; };
-          # gpui-kit 0.12 currently requires nightly Rust because its
-          # inspector derive uses an unstable std API (keep synced with rust-toolchain.toml).
+          # gpui-kit 0.12 currently requires nightly Rust (keep synced with rust-toolchain.toml).
           rust = pkgs.rust-bin.nightly."2026-08-14".default.override {
             extensions = [
               "rustfmt"
@@ -45,7 +198,7 @@
             rustc = rust;
           };
           cargoToml = fromTOML (builtins.readFile ./Cargo.toml);
-          version = cargoToml.package.version;
+          version = cargoToml.workspace.package.version;
 
           linuxBuildInputs = with pkgs; [
             alsa-lib
@@ -60,14 +213,48 @@
             wayland-protocols
           ];
 
+          # Portable shared-library closure for standalone downloaded Chromium / CEF runtimes
+          # on NixOS (patched automatically via patchelf; zero dependency on steam-run or system browsers).
+          linuxChromiumRuntimeLibs = with pkgs; [
+            alsa-lib
+            at-spi2-atk
+            atk
+            cairo
+            cups
+            dbus
+            expat
+            fontconfig
+            freetype
+            glib
+            gtk3
+            libGL
+            libdrm
+            libgbm
+            libx11
+            libxcb
+            libxcomposite
+            libxdamage
+            libxext
+            libxfixes
+            libxkbcommon
+            libxrandr
+            libxshmfence
+            mesa
+            nspr
+            nss
+            pango
+            stdenv.cc.cc.lib
+            systemd
+            vulkan-loader
+            wayland
+          ];
+
+          linuxChromiumRpath = pkgs.lib.makeLibraryPath linuxChromiumRuntimeLibs;
+          linuxElfInterpreter = pkgs.stdenv.cc.bintools.dynamicLinker;
+
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
 
           linuxHybridEglHook = ''
-            # On hybrid NVIDIA systems the proprietary EGL vendor can be
-            # selected for Wayland even when it cannot create the surface.
-            # Prefer the Mesa vendor when both NixOS GLVND vendors and a
-            # non-NVIDIA DRM GPU are present, unless the user explicitly
-            # configured EGL vendors or requested NVIDIA PRIME offload.
             if [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] &&
               [ -z "''${__NV_PRIME_RENDER_OFFLOAD:-}" ] &&
               [ -f /run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json ] &&
@@ -99,10 +286,30 @@
               pkgs.pkg-config
               pkgs.makeWrapper
             ];
+            nativeCheckInputs = [ pkgs.git ];
             inherit buildInputs;
-            # The GUI needs a display; the configuration engine is covered by
-            # headless tests instead.
-            cargoTestFlags = [ "--no-default-features" ];
+            cargoBuildFlags = [
+              "-p"
+              "akmux-desktop"
+              "-p"
+              "akmux-daemon"
+              "-p"
+              "akmux-cef-host"
+              "-p"
+              "akmux-relay"
+            ];
+            cargoTestFlags = [
+              "-p"
+              "akmux-protocol"
+              "-p"
+              "akmux-config"
+              "-p"
+              "akmux-daemon"
+              "-p"
+              "akmux-cef-host"
+              "-p"
+              "akmux-relay"
+            ];
             postInstall = ''
               install -Dm644 assets/akiron-mux.desktop \
                 $out/share/applications/akiron-mux.desktop
@@ -120,13 +327,79 @@
             postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               wrapProgram $out/bin/akmux \
                 --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath linuxBuildInputs}" \
-                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.fontconfig ]}" \
+                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.fontconfig pkgs.patchelf ]}" \
+                --set-default AKMUX_ELF_INTERPRETER "${linuxElfInterpreter}" \
+                --set-default AKMUX_CHROMIUM_RPATH "${linuxChromiumRpath}" \
                 --run ${pkgs.lib.escapeShellArg linuxHybridEglHook}
+              wrapProgram $out/bin/akmuxd \
+                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patchelf ]}" \
+                --set-default AKMUX_ELF_INTERPRETER "${linuxElfInterpreter}" \
+                --set-default AKMUX_CHROMIUM_RPATH "${linuxChromiumRpath}"
+              wrapProgram $out/bin/akmux-cef-host \
+                --set-default AKMUX_CHROMIUM_RPATH "${linuxChromiumRpath}"
             '';
             meta = {
-              description = "Desktop model-provider configuration manager for Antigravity, Codex and Claude Code";
+              description = "Cross-host multi-agent workspace for Codex, Antigravity, and Pi Agent";
               license = pkgs.lib.licenses.gpl3Only;
               mainProgram = "akmux";
+              platforms = pkgs.lib.platforms.linux ++ pkgs.lib.platforms.darwin;
+            };
+          };
+
+          akmuxd = rustPlatform.buildRustPackage {
+            pname = "akmuxd";
+            inherit version;
+            src = ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.makeWrapper
+            ];
+            nativeCheckInputs = [ pkgs.git ];
+            cargoBuildFlags = [
+              "-p"
+              "akmux-daemon"
+              "-p"
+              "akmux-cef-host"
+            ];
+            cargoTestFlags = [
+              "-p"
+              "akmux-daemon"
+              "-p"
+              "akmux-cef-host"
+            ];
+            postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              wrapProgram $out/bin/akmuxd \
+                --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patchelf ]}" \
+                --set-default AKMUX_ELF_INTERPRETER "${linuxElfInterpreter}" \
+                --set-default AKMUX_CHROMIUM_RPATH "${linuxChromiumRpath}"
+              wrapProgram $out/bin/akmux-cef-host \
+                --set-default AKMUX_CHROMIUM_RPATH "${linuxChromiumRpath}"
+            '';
+            meta = {
+              description = "AkironMux v3 headless Host Daemon (akmuxd)";
+              license = pkgs.lib.licenses.gpl3Only;
+              mainProgram = "akmuxd";
+              platforms = pkgs.lib.platforms.linux ++ pkgs.lib.platforms.darwin;
+            };
+          };
+
+          akmux-relay = rustPlatform.buildRustPackage {
+            pname = "akmux-relay";
+            inherit version;
+            src = ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            cargoBuildFlags = [
+              "-p"
+              "akmux-relay"
+            ];
+            cargoTestFlags = [
+              "-p"
+              "akmux-relay"
+            ];
+            meta = {
+              description = "AkironMux v3 zero-knowledge stateless E2EE blind relay";
+              license = pkgs.lib.licenses.gpl3Only;
+              mainProgram = "akmux-relay";
               platforms = pkgs.lib.platforms.linux ++ pkgs.lib.platforms.darwin;
             };
           };
@@ -134,12 +407,26 @@
         {
           packages = {
             default = akmux;
-            akmux = akmux;
+            inherit akmux akmuxd akmux-relay;
           };
 
-          apps.default = {
-            type = "app";
-            program = "${akmux}/bin/akmux";
+          apps = {
+            default = {
+              type = "app";
+              program = "${akmux}/bin/akmux";
+            };
+            akmux = {
+              type = "app";
+              program = "${akmux}/bin/akmux";
+            };
+            akmuxd = {
+              type = "app";
+              program = "${akmuxd}/bin/akmuxd";
+            };
+            akmux-relay = {
+              type = "app";
+              program = "${akmux-relay}/bin/akmux-relay";
+            };
           };
 
           devShells.default = pkgs.mkShell {
@@ -148,17 +435,34 @@
               rust
               pkgs.rust-analyzer
               pkgs.pkg-config
+              pkgs.nodejs_22
+              pkgs.pnpm
             ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ]
             ++ buildInputs;
             shellHook = ''
-              # GPUI loads Wayland/GL libraries with dlopen at runtime, so the
-              # dev shell must expose the Nix store libraries to the loader.
               export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath buildInputs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                export AKMUX_ELF_INTERPRETER="${linuxElfInterpreter}"
+                export AKMUX_CHROMIUM_RPATH="${linuxChromiumRpath}"
+              ''}
               ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux linuxHybridEglHook}
-              echo "AkironMux 2.0 dev shell"
-              echo "  cargo test --no-default-features   — headless core tests"
-              echo "  cargo run                          — launch the GPUI app"
-              echo "  nix build .#                       — build the desktop app"
+              # 常用开发与 WSL 独立守护进程测试命令：
+              #   # 1. 在 WSL / 无头主机中单独启动 akmuxd 守护进程（关闭桌面托盘）
+              #   cargo run -p akmux-daemon -- serve --no-tray
+              #   # 2. 在 WSL / 远程主机中开启 Direct E2EE 监听，供 Windows 桌面端或移动端联调
+              #   cargo run -p akmux-daemon -- serve --no-tray --listen-e2ee 0.0.0.0:48291
+              #   # 3. 检查守护进程运行状态与 IPC Socket 路径
+              #   cargo run -p akmux-daemon -- status
+              #   # 4. 运行 akmuxd 守护进程单元与集成测试
+              #   cargo test -p akmux-daemon
+              echo "AkironMux v3 dev shell"
+              echo "  cargo test --workspace --no-default-features                  — headless workspace tests"
+              echo "  cargo test -p akmux-desktop --features gui                    — desktop GUI tests"
+              echo "  cargo run -p akmux-daemon -- serve --no-tray                  — run standalone akmuxd (WSL / headless)"
+              echo "  cargo run -p akmux-daemon -- serve --no-tray --listen-e2ee 0.0.0.0:48291  — akmuxd with Direct E2EE"
+              echo "  cargo run -p akmux-desktop --features gui                     — launch GPUI desktop"
+              echo "  nix build .#akmux / .#akmuxd / .#akmux-relay                  — build packages"
             '';
           };
         };

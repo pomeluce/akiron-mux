@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
+      - v3
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
 
 env:
@@ -13,8 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  core:
-    name: Core tests
+  rust-linux:
+    name: Linux Rust workspace (fmt, clippy, headless & GUI)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -28,17 +32,19 @@ jobs:
           sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev libfreetype-dev \
             libasound2-dev libvulkan-dev libgl1-mesa-dev
-      - name: Format
-        run: cargo fmt --check
+      - name: Format check
+        run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: Core tests
-        run: cargo test --no-default-features
-      - name: GUI tests
-        run: cargo test --lib --features gui
+        run: |
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      - name: Headless workspace tests (includes TS drift & E2EE crypto vectors)
+        run: cargo test --workspace --no-default-features
+      - name: Desktop GUI tests
+        run: cargo test -p akmux-desktop --features gui
 
-  windows:
-    name: Windows core tests
+  rust-windows:
+    name: Windows Rust workspace
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,19 +52,42 @@ jobs:
         with:
           toolchain: nightly-2026-08-14
       - name: GUI compile check
-        run: cargo check --features gui
-      - name: Core tests
-        run: cargo test --no-default-features
+        run: cargo check -p akmux-desktop --features gui
+      - name: Headless workspace tests
+        run: cargo test --workspace --no-default-features
 
-  macos:
-    name: macOS core tests
+  rust-macos:
+    name: macOS Rust workspace
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-08-14
-      - name: Core tests
-        run: cargo test --no-default-features
+      - name: Headless workspace tests
+        run: cargo test --workspace --no-default-features
       - name: GUI compile check
-        run: cargo check --features gui
+        run: cargo check -p akmux-desktop --features gui
+
+  mobile-expo:
+    name: Expo Mobile (TypeScript + Jest + Rust↔TS E2EE vectors)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: mobile/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: mobile
+        run: pnpm install --frozen-lockfile
+      - name: TypeScript check
+        working-directory: mobile
+        run: pnpm run typecheck
+      - name: Jest unit & cross-language E2EE tests
+        working-directory: mobile
+        run: pnpm test

@@ -29,6 +29,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-08-14
+          components: rustfmt, clippy
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: mobile/pnpm-lock.yaml
       - name: Validate release tag and version
         shell: bash
         run: |
@@ -38,8 +47,14 @@ jobs:
           fi
           TAG_VERSION="${RELEASE_TAG#v}"
           CARGO_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          MOBILE_PKG_VERSION="$(node -p "require('./mobile/package.json').version")"
+          MOBILE_APP_VERSION="$(node -p "require('./mobile/app.json').expo.version")"
           if [[ "$TAG_VERSION" != "$CARGO_VERSION" ]]; then
             echo "Tag version ($TAG_VERSION) does not match Cargo.toml ($CARGO_VERSION)" >&2
+            exit 1
+          fi
+          if [[ "$TAG_VERSION" != "$MOBILE_PKG_VERSION" || "$TAG_VERSION" != "$MOBILE_APP_VERSION" ]]; then
+            echo "Tag version ($TAG_VERSION) does not match mobile versions ($MOBILE_PKG_VERSION / $MOBILE_APP_VERSION)" >&2
             exit 1
           fi
       - name: Install Linux build dependencies
@@ -48,14 +63,32 @@ jobs:
           sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev libfreetype-dev \
             libasound2-dev libvulkan-dev libgl1-mesa-dev
-      - name: Core tests
-        run: cargo test --no-default-features
-      - name: GUI tests
-        run: cargo test --lib --features gui
+      - name: Rust format, clippy & tests
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+          cargo test --workspace --no-default-features
+          cargo test -p akmux-desktop --features gui
+      - name: Expo mobile checks
+        working-directory: mobile
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
 
   linux:
     needs: test
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            deb_arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            deb_arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,22 +102,29 @@ jobs:
           sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev libfreetype-dev \
             libasound2-dev libvulkan-dev libgl1-mesa-dev
-      - name: Build
-        run: cargo build --release --features gui
+      - name: Build Desktop, Daemon, CEF Host & Relay
+        run: |
+          cargo build --release -p akmux-desktop --features gui
+          cargo build --release -p akmux-daemon -p akmux-cef-host -p akmux-relay
       - name: Package
         run: |
           VERSION="${RELEASE_TAG#v}"
           DEB_VERSION="${VERSION//-/\~}"
-          mkdir -p dist release-assets
-          cp target/release/akmux dist/
+          mkdir -p dist release-assets wsl-daemon
+          cp target/release/akmux target/release/akmuxd target/release/akmux-cef-host target/release/akmux-relay dist/
+          cp target/release/akmuxd wsl-daemon/akmuxd-linux-${{ matrix.arch }}
+          cp target/release/akmux-cef-host wsl-daemon/akmux-cef-host-linux-${{ matrix.arch }}
           cp README.md LICENSE dist/
           mkdir -p dist/assets
           cp assets/akiron-mux.desktop assets/akiron-mux.svg dist/assets/
           cp -r assets/icons dist/assets/
-          tar -C dist -czf "release-assets/${PRODUCT_NAME}-${VERSION}-linux-x86_64.tar.gz" .
+          tar -C dist -czf "release-assets/${PRODUCT_NAME}-${VERSION}-linux-${{ matrix.arch }}.tar.gz" .
 
           mkdir -p deb-pkg/DEBIAN
           install -Dm755 target/release/akmux deb-pkg/usr/bin/akmux
+          install -Dm755 target/release/akmuxd deb-pkg/usr/bin/akmuxd
+          install -Dm755 target/release/akmux-cef-host deb-pkg/usr/bin/akmux-cef-host
+          install -Dm755 target/release/akmux-relay deb-pkg/usr/bin/akmux-relay
           install -Dm644 assets/akiron-mux.desktop deb-pkg/usr/share/applications/akiron-mux.desktop
           install -Dm644 assets/akiron-mux.svg deb-pkg/usr/share/icons/hicolor/scalable/apps/akiron-mux.svg
           install -Dm644 assets/icons/32x32.png deb-pkg/usr/share/icons/hicolor/32x32/apps/akiron-mux.png
@@ -98,23 +138,27 @@ jobs:
             "Version: ${DEB_VERSION}" \
             'Section: devel' \
             'Priority: optional' \
-            'Architecture: amd64' \
+            "Architecture: ${{ matrix.deb_arch }}" \
             'Maintainer: AkironMux Contributors <https://github.com/pomeluce/akiron-mux>' \
             'Homepage: https://github.com/pomeluce/akiron-mux' \
             'Depends: libc6, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcb1, libasound2t64 | libasound2, libvulkan1, libgl1' \
-            'Description: Desktop model-provider configuration manager' \
-            ' AkironMux is a local-only desktop configuration manager for Antigravity,' \
-            ' Codex, and Claude Code with diff preview, encrypted backups, and rollback.' \
+            'Description: Cross-host multi-agent workspace for Codex, Antigravity, and Pi Agent' \
+            ' AkironMux v3 is a cross-host desktop workspace, persistent daemon (akmuxd),' \
+            ' standalone CEF browser host (akmux-cef-host), and E2EE relay for Codex CLI,' \
+            ' Antigravity CLI, and Pi Agent.' \
             > deb-pkg/DEBIAN/control
-          DEB_PATH="release-assets/${PRODUCT_NAME}-${VERSION}-linux-amd64.deb"
+          DEB_PATH="release-assets/${PRODUCT_NAME}-${VERSION}-linux-${{ matrix.deb_arch }}.deb"
           dpkg-deb --build --root-owner-group deb-pkg "${DEB_PATH}"
-          dpkg-deb --info "${DEB_PATH}"
-          dpkg-deb --contents "${DEB_PATH}"
       - uses: actions/upload-artifact@v4
         with:
-          name: AkironMux-linux-x86_64
+          name: AkironMux-linux-${{ matrix.arch }}
           path: release-assets/*
           if-no-files-found: error
+      - if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: akmuxd-linux-x86_64
+          path: wsl-daemon/*
 
   macos:
     needs: test
@@ -134,10 +178,11 @@ jobs:
         with:
           toolchain: nightly-2026-08-14
           targets: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
-      - name: Core tests
-        run: cargo test --no-default-features
-      - name: Build
-        run: cargo build --release --features gui --target ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      - name: Build Desktop, Daemon & CEF Host
+        run: |
+          TARGET="${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}"
+          cargo build --release -p akmux-desktop --features gui --target "${TARGET}"
+          cargo build --release -p akmux-daemon -p akmux-cef-host --target "${TARGET}"
       - name: Package
         run: |
           VERSION="${RELEASE_TAG#v}"
@@ -145,7 +190,9 @@ jobs:
           APP_DIR="dist/AkironMux.app"
           mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources" release-assets
           cp "target/${TARGET}/release/akmux" "${APP_DIR}/Contents/MacOS/akmux"
-          chmod +x "${APP_DIR}/Contents/MacOS/akmux"
+          cp "target/${TARGET}/release/akmuxd" "${APP_DIR}/Contents/MacOS/akmuxd"
+          cp "target/${TARGET}/release/akmux-cef-host" "${APP_DIR}/Contents/MacOS/akmux-cef-host"
+          chmod +x "${APP_DIR}/Contents/MacOS/akmux" "${APP_DIR}/Contents/MacOS/akmuxd" "${APP_DIR}/Contents/MacOS/akmux-cef-host"
           cp assets/icons/akiron-mux.icns "${APP_DIR}/Contents/Resources/akiron-mux.icns"
           printf '%s\n' \
             '<?xml version="1.0" encoding="UTF-8"?>' \
@@ -166,15 +213,10 @@ jobs:
             '</plist>' > "${APP_DIR}/Contents/Info.plist"
           cp README.md LICENSE dist/
           tar -C dist -czf "release-assets/${PRODUCT_NAME}-${VERSION}-macos-${{ matrix.arch }}.tar.gz" .
-
           mkdir -p dmg-stage
           cp -R "${APP_DIR}" dmg-stage/AkironMux.app
           ln -s /Applications dmg-stage/Applications
-          hdiutil create \
-            -volname "${PRODUCT_NAME} ${VERSION}" \
-            -srcfolder dmg-stage \
-            -ov \
-            -format UDZO \
+          hdiutil create -volname "${PRODUCT_NAME} ${VERSION}" -srcfolder dmg-stage -ov -format UDZO \
             "release-assets/${PRODUCT_NAME}-${VERSION}-macos-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@v4
         with:
@@ -183,7 +225,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: test
+    needs: [test, linux]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -192,17 +234,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-08-14
-      - name: Core tests
-        run: cargo test --no-default-features
-      - name: Build
-        run: cargo build --release --features gui
-      - name: Package
+      - uses: actions/download-artifact@v4
+        with:
+          name: akmuxd-linux-x86_64
+          path: dist/wsl-bin
+      - name: Build Windows Desktop, Daemon & CEF Host
+        run: |
+          cargo build --release -p akmux-desktop --features gui
+          cargo build --release -p akmux-daemon -p akmux-cef-host
+      - name: Package (includes Linux akmuxd for WSL2 auto-deploy)
         shell: pwsh
         run: |
           $Version = $env:RELEASE_TAG -replace '^v', ''
           New-Item -ItemType Directory -Path dist -Force
           New-Item -ItemType Directory -Path release-assets -Force
           Copy-Item "target/release/akmux.exe" -Destination dist/
+          Copy-Item "target/release/akmuxd.exe" -Destination dist/
+          Copy-Item "target/release/akmux-cef-host.exe" -Destination dist/
           Copy-Item README.md -Destination dist/
           Copy-Item LICENSE -Destination dist/
           Compress-Archive -Path dist/* -DestinationPath "release-assets/$env:PRODUCT_NAME-$Version-windows-x86_64.zip"
@@ -220,18 +268,24 @@ jobs:
             "/DOutputDir=$((Resolve-Path release-assets).Path)" `
             "packaging/windows/akiron-mux.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setupExe = "release-assets/$env:PRODUCT_NAME-$Version-windows-x86_64-setup.exe"
-          if (-not (Test-Path $setupExe)) {
-            throw "Expected setup installer not found: $setupExe"
-          }
       - uses: actions/upload-artifact@v4
         with:
           name: AkironMux-windows-x86_64
           path: release-assets/*
           if-no-files-found: error
 
+  relay-docker:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - name: Verify akmux-relay Docker image build
+        run: docker build -f deploy/relay/Dockerfile -t akmux-relay:${{ env.RELEASE_TAG }} .
+
   publish:
-    needs: [linux, macos, windows]
+    needs: [linux, macos, windows, relay-docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -241,6 +295,9 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:

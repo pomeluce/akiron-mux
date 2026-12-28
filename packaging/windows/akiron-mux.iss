@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "2.0.7"
+  #define AppVersion "3.0.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\dist"
@@ -41,6 +41,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceDir}\akmux.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\akmuxd.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\akmux-cef-host.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\wsl-bin\*"; DestDir: "{app}\wsl-bin"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 

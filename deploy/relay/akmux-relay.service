@@ -1,0 +1,17 @@
+[Unit]
+Description=AkironMux v3 Zero-Knowledge E2EE Blind Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/akmux-relay --bind 0.0.0.0:48292
+Restart=on-failure
+RestartSec=3
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

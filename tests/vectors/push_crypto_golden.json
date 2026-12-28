@@ -1,0 +1,22 @@
+{
+  "salt": "akmux-push/v1",
+  "aad": "akmux-push-envelope/1",
+  "device_id": "dev-ios-1",
+  "host_static_secret_b64url": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+  "host_static_pub_b64url": "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA",
+  "device_static_secret_b64url": "ERERERERERERERERERERERERERERERERERERERERERE",
+  "device_static_pub_b64url": "e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM",
+  "nonce_b64url": "AQIDBAUGBwgJCgsM",
+  "derived_push_key_b64url": "kGE_J7p0P7DIN3s2Wv2mA57FPhlc7ZJNhtiR-g4uz_w",
+  "payload": {
+    "host_id": "host-dev",
+    "host_name": "DevWorkstation",
+    "event_kind": "interaction_attention",
+    "title": "Approve git push",
+    "subtitle": "Codex waiting",
+    "thread_id": "thr-secret-1",
+    "approval_id": "apr-42",
+    "created_at": "2026-12-26T00:00:00Z"
+  },
+  "ciphertext_blob": "AQIDBAUGBwgJCgsMVVOJA3Ihl9Hb6QNusWexQ6FznNeD0lknDk5xr2r002GJ_xFn6aZ7oqEt-ITsLI4eEOnvX-Dbx6V2s4w0ea8Fr8VDgyTR19qy8Q8GEE45JOtiqSBbC3LfbGFv2aOESrewlK2Q2No1Nnlnu7lcoVYiKFmj2ZTlLaLJUlXFMPoyadLUSfo3Pd0LqdLccfGGnoH7WDg_7g-qlooWbGPY1s5AnoPCNZTvxGEeGJkDx35eNLydu_MmUOsrMghckflemcWyMIVaO3iMzmN7mYUkz0XL-BKOoEcTOj4KVJwO11kBD6752x11zSMEetNUijD-7DXVfqzT9A"
+}

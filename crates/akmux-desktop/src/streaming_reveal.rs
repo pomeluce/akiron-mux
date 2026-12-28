@@ -1,0 +1,257 @@
+//! Smooth 60 FPS character-by-character streaming pacer for live Agent responses.
+//!
+//! Keeps `Thread.turns` 100% authoritative (so copy, save, search, and completion always see
+//! full received text) while pacing bursty incoming chunks (such as `agy acp`'s 100–160 char
+//! updates) smoothly along UTF-8 character boundaries at 60 FPS like ChatGPT / Codex web UI.
+
+use std::collections::HashMap;
+
+use akmux_protocol::{CanonicalTimelineItem, Turn, TurnId, TurnStatus};
+
+use crate::i18n::Language;
+use crate::preferences::ActivityDisplayMode;
+use crate::timeline_model::{build_thread_display_blocks, TimelineDisplayBlock};
+
+#[derive(Default)]
+pub struct StreamingRevealState
+{
+    thread_id: Option<String>,
+    revealed_bytes: HashMap<(TurnId, String), usize>,
+}
+
+impl StreamingRevealState
+{
+    pub fn reset(&mut self)
+    {
+        self.thread_id = None;
+        self.revealed_bytes.clear();
+    }
+
+    pub fn has_pending(&self) -> bool
+    {
+        !self.revealed_bytes.is_empty()
+    }
+
+    /// Returns a compact signature of current revealed lengths so timeline cache invalidates
+    /// on every smooth frame advancement.
+    pub fn signature(&self) -> u64
+    {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.revealed_bytes.len().hash(&mut h);
+        let mut pairs: Vec<(&str, &str, usize)> = self.revealed_bytes.iter().map(|((tid, iid), &len)| (tid.as_str(), iid.as_str(), len)).collect();
+        pairs.sort_unstable();
+        for p in pairs {
+            p.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Advances smooth character reveal by one 16ms frame for the active thread's running turn.
+    /// Returns `true` when any visible slice changed (requiring repaint + optional auto-scroll).
+    pub fn step_for_thread(&mut self, thread_id: &str, turns: &[Turn], reduce_motion: bool) -> bool
+    {
+        let mut changed = false;
+        if self.thread_id.as_deref() != Some(thread_id) {
+            self.thread_id = Some(thread_id.to_owned());
+            if !self.revealed_bytes.is_empty() {
+                self.revealed_bytes.clear();
+                changed = true;
+            }
+        }
+        if reduce_motion {
+            if !self.revealed_bytes.is_empty() {
+                self.revealed_bytes.clear();
+                return true;
+            }
+            return changed;
+        }
+        let Some(last_turn) = turns.last() else {
+            if !self.revealed_bytes.is_empty() {
+                self.revealed_bytes.clear();
+                return true;
+            }
+            return changed;
+        };
+        if last_turn.status != TurnStatus::Running {
+            if !self.revealed_bytes.is_empty() {
+                self.revealed_bytes.clear();
+                return true;
+            }
+            return changed;
+        }
+
+        let mut active_keys = Vec::new();
+
+        for item in &last_turn.items {
+            let (item_id, full_text) = match item {
+                CanonicalTimelineItem::AssistantMarkdown { id, markdown } => (id, markdown.as_str()),
+                CanonicalTimelineItem::Reasoning { id, content_markdown, .. } => (id, content_markdown.as_str()),
+                _ => continue,
+            };
+            let target_len = full_text.len();
+            if target_len == 0 {
+                continue;
+            }
+            let key = (last_turn.id.clone(), item_id.clone());
+            active_keys.push(key.clone());
+
+            let cur = *self.revealed_bytes.get(&key).unwrap_or(&0);
+            if cur >= target_len {
+                if cur > target_len {
+                    self.revealed_bytes.insert(key, target_len);
+                    changed = true;
+                }
+                continue;
+            }
+
+            let cur_safe = floor_char_boundary(full_text, cur);
+            let remaining = &full_text[cur_safe..];
+            let rem_chars = remaining.chars().count();
+            // Adaptive pacing: crisp 3 chars/frame for small tails, faster catch-up on large bursts
+            // so 150-char ACP bursts glide smoothly across ~250ms while huge code dumps stay snappy.
+            let step_chars = if rem_chars <= 24 {
+                3
+            } else if rem_chars <= 180 {
+                rem_chars.div_ceil(10).max(4)
+            } else {
+                rem_chars.div_ceil(6).max(18)
+            };
+            let next_byte = advance_chars_byte(full_text, cur_safe, step_chars);
+            self.revealed_bytes.insert(key, next_byte);
+            if next_byte != cur {
+                changed = true;
+            }
+        }
+
+        let before_len = self.revealed_bytes.len();
+        self.revealed_bytes.retain(|k, _| active_keys.contains(k));
+        if self.revealed_bytes.len() != before_len {
+            changed = true;
+        }
+        changed
+    }
+
+    /// Builds timeline display blocks, slicing only actively lagging streaming items in the
+    /// running tail turn so historical turns incur zero extra cloning.
+    pub fn build_display_blocks(&self, turns: &[Turn], mode: ActivityDisplayMode, lang: Language) -> Vec<TimelineDisplayBlock>
+    {
+        if self.revealed_bytes.is_empty() {
+            return build_thread_display_blocks(turns, mode, lang);
+        }
+        let Some(last) = turns.last() else {
+            return Vec::new();
+        };
+        if last.status != TurnStatus::Running {
+            return build_thread_display_blocks(turns, mode, lang);
+        }
+        let mut adjusted_last = last.clone();
+        let mut any_sliced = false;
+        for item in &mut adjusted_last.items {
+            match item {
+                CanonicalTimelineItem::AssistantMarkdown { id, markdown } => {
+                    if let Some(&lim) = self.revealed_bytes.get(&(adjusted_last.id.clone(), id.clone())) {
+                        if lim < markdown.len() {
+                            let safe = floor_char_boundary(markdown, lim);
+                            markdown.truncate(safe);
+                            any_sliced = true;
+                        }
+                    }
+                }
+                CanonicalTimelineItem::Reasoning { id, content_markdown, .. } => {
+                    if let Some(&lim) = self.revealed_bytes.get(&(adjusted_last.id.clone(), id.clone())) {
+                        if lim < content_markdown.len() {
+                            let safe = floor_char_boundary(content_markdown, lim);
+                            content_markdown.truncate(safe);
+                            any_sliced = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !any_sliced {
+            return build_thread_display_blocks(turns, mode, lang);
+        }
+        let mut out = build_thread_display_blocks(&turns[..turns.len() - 1], mode, lang);
+        out.extend(build_thread_display_blocks(&[adjusted_last], mode, lang));
+        out
+    }
+}
+
+fn floor_char_boundary(s: &str, idx: usize) -> usize
+{
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn advance_chars_byte(s: &str, start_byte: usize, count: usize) -> usize
+{
+    let mut byte = start_byte;
+    for (n, ch) in s[start_byte..].chars().enumerate() {
+        if n >= count {
+            break;
+        }
+        byte += ch.len_utf8();
+    }
+    byte
+}
+
+#[cfg(test)]
+mod tests
+{
+    use super::*;
+
+    #[test]
+    fn paces_bursty_utf8_chunks_smoothly_and_flushes_on_completion()
+    {
+        let mut reveal = StreamingRevealState::default();
+        let mut turn = Turn {
+            id: "t1".into(),
+            status: TurnStatus::Running,
+            started_at: "2026-12-28T11:00:00Z".into(),
+            completed_at: None,
+            items: vec![CanonicalTimelineItem::AssistantMarkdown {
+                id: "m1".into(),
+                markdown: "这是一段模拟逐字流式输出的中文回复，用来验证 60 FPS 平滑展示效果。".repeat(3),
+            }],
+            error: None,
+        };
+        let full_len = match &turn.items[0] {
+            CanonicalTimelineItem::AssistantMarkdown { markdown, .. } => markdown.len(),
+            _ => unreachable!(),
+        };
+
+        // First tick advances smoothly without dumping the entire 3x burst in 1 frame.
+        assert!(reveal.step_for_thread("thr-1", std::slice::from_ref(&turn), false));
+        let blocks = reveal.build_display_blocks(std::slice::from_ref(&turn), ActivityDisplayMode::default(), Language::ZhCn);
+        let first_visible = match &blocks[0] {
+            TimelineDisplayBlock::AssistantMarkdown { markdown, .. } => markdown.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(first_visible > 0 && first_visible < full_len);
+
+        // Keep stepping until fully revealed.
+        let mut steps = 1;
+        while reveal.step_for_thread("thr-1", std::slice::from_ref(&turn), false) {
+            steps += 1;
+            assert!(steps < 60, "reveal must converge quickly");
+        }
+        let done_blocks = reveal.build_display_blocks(std::slice::from_ref(&turn), ActivityDisplayMode::default(), Language::ZhCn);
+        let done_len = match &done_blocks[0] {
+            TimelineDisplayBlock::AssistantMarkdown { markdown, .. } => markdown.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(done_len, full_len);
+
+        // Completing a turn mid-reveal flushes immediately to 100%.
+        let mut reveal2 = StreamingRevealState::default();
+        assert!(reveal2.step_for_thread("thr-1", std::slice::from_ref(&turn), false));
+        turn.status = TurnStatus::Completed;
+        assert!(reveal2.step_for_thread("thr-1", std::slice::from_ref(&turn), false));
+        assert!(!reveal2.has_pending());
+    }
+}

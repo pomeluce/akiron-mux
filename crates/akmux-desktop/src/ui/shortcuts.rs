@@ -1,0 +1,188 @@
+//! Global desktop keyboard shortcuts and Settings key-capture filter mode (`#26`).
+
+use gpui_kit::*;
+
+use super::{ActiveOverlay, AkironMuxApp};
+use crate::state::{BrowserSettingsSubpage, InspectorTab, SettingsSection, ShellMode};
+
+impl AkironMuxApp
+{
+    pub(in crate::ui) fn handle_global_keydown(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>)
+    {
+        let k = ev.keystroke.key.as_str();
+        // Shortcut key-capture filter mode in Settings → Keyboard Shortcuts (`#26`)
+        if self.shortcut_capturing && self.state.shell_mode == ShellMode::Settings {
+            if k == "escape" {
+                self.shortcut_capturing = false;
+                cx.notify();
+                return;
+            }
+            if !matches!(k, "control" | "shift" | "alt" | "platform" | "meta" | "super") {
+                let mut parts: Vec<String> = Vec::new();
+                if ev.keystroke.modifiers.platform {
+                    parts.push(if cfg!(target_os = "macos") { "⌘".into() } else { "Super+".into() });
+                }
+                if ev.keystroke.modifiers.control {
+                    parts.push("Ctrl+".into());
+                }
+                if ev.keystroke.modifiers.shift {
+                    parts.push("Shift+".into());
+                }
+                if ev.keystroke.modifiers.alt {
+                    parts.push("Alt+".into());
+                }
+                parts.push(k.to_ascii_uppercase());
+                let combo = parts.join("");
+                self.shortcut_search_input.update(cx, |i, cx| i.set_value(combo, window, cx));
+                self.shortcut_capturing = false;
+                cx.notify();
+                return;
+            }
+            return;
+        }
+
+        let mod_primary = if cfg!(target_os = "macos") {
+            ev.keystroke.modifiers.platform
+        } else {
+            ev.keystroke.modifiers.control
+        };
+
+        if k == "escape" {
+            if self.inline_rename_target.is_some() {
+                self.cancel_inline_rename(cx);
+                return;
+            }
+            if self.active_overlay == ActiveOverlay::ThreadScheduleModal && self.schedule_ui.draft.open_picker.is_some() {
+                self.schedule_ui.draft.open_picker = None;
+                cx.notify();
+                return;
+            }
+            if self.active_overlay != ActiveOverlay::None {
+                self.active_overlay = ActiveOverlay::None;
+                cx.notify();
+                return;
+            }
+            if self.state.browser_pick_mode {
+                self.state.browser_pick_mode = false;
+                self.clear_browser_hover_async(cx);
+                cx.notify();
+                return;
+            }
+            if self.state.shell_mode != ShellMode::Workspace {
+                if self.state.shell_mode == ShellMode::Settings
+                    && self.state.settings_section == SettingsSection::Browser
+                    && self.state.browser_settings_subpage != BrowserSettingsSubpage::Main
+                {
+                    self.state.set_browser_settings_subpage(BrowserSettingsSubpage::Main);
+                    cx.notify();
+                } else {
+                    self.return_to_workspace_preserving_scroll(cx);
+                }
+                return;
+            }
+            return;
+        }
+
+        if !mod_primary {
+            let no_mods = !ev.keystroke.modifiers.shift && !ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform;
+            let alt_only = ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.shift && !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform;
+            let composer_focused = self.composer_input.focus_handle(cx).is_focused(window);
+            let other_input_focused = self.browser_focus_handle.is_focused(window)
+                || self.terminal_focus_handle.is_focused(window)
+                || self.question_other_input.focus_handle(cx).is_focused(window)
+                || self.side_chat_input.focus_handle(cx).is_focused(window)
+                || self.right_search_input.focus_handle(cx).is_focused(window)
+                || self.browser_url_input.focus_handle(cx).is_focused(window)
+                || self.browser_find_input.focus_handle(cx).is_focused(window)
+                || self.files_search_input.focus_handle(cx).is_focused(window)
+                || self.commit_input.focus_handle(cx).is_focused(window)
+                || self.review_input.focus_handle(cx).is_focused(window);
+            if !composer_focused
+                && !other_input_focused
+                && self.state.shell_mode == ShellMode::Workspace
+                && self.active_overlay == ActiveOverlay::None
+                && self.inline_rename_target.is_none()
+            {
+                if alt_only && k == "up" && self.try_recall_queued_turn_on_up(true, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if no_mods {
+                    match k {
+                        "up" if self.step_floating_interaction_card(-1, cx) || self.try_recall_queued_turn_on_up(false, window, cx) => {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "down" if self.step_floating_interaction_card(1, cx) => {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "enter" | "return" if self.try_confirm_floating_interaction_card(window, cx) => {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+
+        if ev.keystroke.modifiers.shift {
+            match k.to_ascii_lowercase().as_str() {
+                "f" => {
+                    self.toggle_inspector_tab(InspectorTab::Files);
+                    cx.notify();
+                }
+                "d" => {
+                    self.toggle_inspector_tab(InspectorTab::Diff);
+                    cx.notify();
+                }
+                "b" => {
+                    self.toggle_inspector_tab(InspectorTab::Browser);
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        match k.to_ascii_lowercase().as_str() {
+            "n" => {
+                let space = self.state.new_thread_draft.space;
+                let gid = self.state.new_thread_draft.group_id.clone();
+                let pid = self.state.new_thread_draft.project_id.clone();
+                self.switch_to_new_draft(space, gid, pid, window, cx);
+                self.active_overlay = ActiveOverlay::None;
+                self.composer_input.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+            }
+            "k" => {
+                self.active_overlay = if self.active_overlay == ActiveOverlay::SearchPalette {
+                    ActiveOverlay::None
+                } else {
+                    self.search_input.update(cx, |i, cx| {
+                        i.set_value("", window, cx);
+                        i.focus(window, cx);
+                    });
+                    ActiveOverlay::SearchPalette
+                };
+                cx.notify();
+            }
+            "b" => {
+                self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
+                cx.notify();
+            }
+            "," => {
+                self.active_overlay = ActiveOverlay::None;
+                if self.state.shell_mode == ShellMode::Settings {
+                    self.return_to_workspace_preserving_scroll(cx);
+                } else {
+                    self.ws_inputs_synced_host.clear();
+                    self.open_settings_preserving_scroll(None, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+}

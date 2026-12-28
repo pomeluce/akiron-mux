@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=AkironMux
-Comment=Model provider configuration manager for Antigravity, Codex and Claude Code
+Comment=Cross-host multi-agent workspace for Codex, Antigravity, and Pi Agent
 Exec=akmux
 Icon=akiron-mux
 StartupWMClass=akiron-mux

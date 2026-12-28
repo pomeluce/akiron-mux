@@ -1,0 +1,12 @@
+{"id":1,"result":{"userAgent":"akmux-phase0-spike/0.177.4 (NixOS; x86_64)","codexHome":"/home/alice/.codex","platformFamily":"unix","platformOs":"linux"}}
+{"id":2,"error":{"code":-32600,"message":"Invalid request: unknown variant `akmux/nonexistentMethod`"}}
+{"id":3,"result":{"thread":{"id":"01a2adb2-d665-7b71-88f5-c1d029043094","cwd":"/tmp/akmux-spike-codex","sessionId":"01a2adb2-d665-7b71-88f5-c1d029043094","forkedFromId":null,"parentThreadId":null}}}
+{"method":"thread/started","params":{"thread":{"id":"01a2adb2-d665-7b71-88f5-c1d029043094","cwd":"/tmp/akmux-spike-codex"}},"emittedAtMs":1798210509000}
+{"method":"turn/started","params":{"threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","turn":{"id":"01a2adb2-d916-7542-97a3-e676e2d9799e","status":"inProgress"}},"emittedAtMs":1798210509303}
+{"method":"item/started","params":{"threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","turnId":"01a2adb2-d916-7542-97a3-e676e2d9799e","item":{"type":"reasoning","id":"6304de17-7be6-47e6-93c4-d5f712950105","summary":[],"content":[]}},"emittedAtMs":1798210510560}
+{"method":"item/reasoning/textDelta","params":{"threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","turnId":"01a2adb2-d916-7542-97a3-e676e2d9799e","itemId":"6304de17-7be6-47e6-93c4-d5f712950105","delta":"Checking workspace...","contentIndex":0},"emittedAtMs":1798210510565}
+{"id":101,"method":"item/commandExecution/requestApproval","params":{"kind":"commandExecution","threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","turnId":"01a2adb2-d916-7542-97a3-e676e2d9799e","itemId":"call-cmd-1","startedAtMs":1798210510600,"command":"echo SPIKE_ONE","cwd":"/tmp/akmux-spike-codex","availableDecisions":["accept","decline"]}}
+{"method":"serverRequest/resolved","params":{"threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","requestId":101},"emittedAtMs":1798210510700}
+{"method":"item/agentMessage/delta","params":{"threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","turnId":"01a2adb2-d916-7542-97a3-e676e2d9799e","itemId":"msg-1","delta":"- Remembered `BLUE-TIGER-42`.\n"},"emittedAtMs":1798210511000}
+{"method":"turn/completed","params":{"threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","turn":{"id":"01a2adb2-d916-7542-97a3-e676e2d9799e","status":"completed"}},"emittedAtMs":1798210511200}
+{"method":"turn/completed","params":{"threadId":"01a2adb2-d665-7b71-88f5-c1d029043094","turn":{"id":"01a2adb2-d916-7542-97a3-e676e2d9799f","status":"interrupted"}},"emittedAtMs":1798210515200}

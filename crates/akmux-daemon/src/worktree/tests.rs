@@ -45,7 +45,7 @@ fn worktree_lifecycle_parallel_edits_hook_timeout_handoff_commit_merge_and_disca
     // 1. Setup hook receives AKMUX_PORT AND prints >100 KiB to stdout without deadlocking!
     #[cfg(windows)]
     {
-        proj.setup_hook = Some("(for /L %i in (1,1,2000) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) && <nul set /p=%AKMUX_PORT%>.akmux_port".into());
+        proj.setup_hook = Some("(for /L %i in (1,1,2000) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) && >.akmux_port echo %AKMUX_PORT%".into());
     }
     #[cfg(not(windows))]
     {
@@ -53,7 +53,7 @@ fn worktree_lifecycle_parallel_edits_hook_timeout_handoff_commit_merge_and_disca
     }
     let wt1 = mgr.create_worktree(&proj, Some("feat/alpha"), &[]).unwrap();
     let port1 = wt1.allocated_port.unwrap();
-    assert_eq!(std::fs::read_to_string(Path::new(&wt1.path).join(".akmux_port")).unwrap(), port1.to_string());
+    assert_eq!(std::fs::read_to_string(Path::new(&wt1.path).join(".akmux_port")).unwrap().trim(), port1.to_string());
     std::fs::remove_file(Path::new(&wt1.path).join(".akmux_port")).unwrap();
 
     // 2. Parallel second worktree gets a distinct port even without passing existing slice (in-process reservation!)

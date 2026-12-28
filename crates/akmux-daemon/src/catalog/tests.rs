@@ -55,11 +55,11 @@ fn codex_custom_model_catalog_json_overrides_official_models_cache()
         r#"{"models":[{"slug":"relay-pro","display_name":"Relay Pro","context_window":256000,"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#,
     )
     .unwrap();
+    let catalog_path_toml = serde_json::to_string(&codex_dir.join("custom_catalog.json").to_string_lossy()).unwrap();
     fs::write(
         codex_dir.join("config.toml"),
         format!(
-            "model_provider = \"akmux\"\nmodel = \"relay-pro\"\nmodel_reasoning_effort = \"high\"\nmodel_catalog_json = \"{}\"\n\n[model_providers.akmux]\nname = \"My Gateway\"\n",
-            codex_dir.join("custom_catalog.json").display()
+            "model_provider = \"akmux\"\nmodel = \"relay-pro\"\nmodel_reasoning_effort = \"high\"\nmodel_catalog_json = {catalog_path_toml}\n\n[model_providers.akmux]\nname = \"My Gateway\"\n"
         ),
     )
     .unwrap();

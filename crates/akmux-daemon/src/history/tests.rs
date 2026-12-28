@@ -172,15 +172,15 @@ fn scans_codex_and_pi_respecting_enabled_agents_and_child_folding()
     .unwrap();
 
     let big_pad = "x".repeat(5000);
+    let cwd_json = serde_json::to_string(&project_root.to_string_lossy()).unwrap();
     let parent_file = sessions.join("rollout-parent-1.jsonl");
     fs::write(
         &parent_file,
         format!(
-            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"parent-1\",\"source\":\"cli\",\"cwd\":\"{}\",\"base_instructions\":\"{big_pad}\"}}}}\n\
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"parent-1\",\"source\":\"cli\",\"cwd\":{cwd_json},\"base_instructions\":\"{big_pad}\"}}}}\n\
              {{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"# AGENTS.md instructions\\n<INSTRUCTIONS>ignore me</INSTRUCTIONS>\"}}]}}}}\n\
              {{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"Hello\"}}]}}}}\n\
-             {{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"text\":\"Hi there!\"}}]}}}}\n",
-            project_root.to_string_lossy()
+             {{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"text\":\"Hi there!\"}}]}}}}\n"
         ),
     )
     .unwrap();
@@ -188,8 +188,7 @@ fn scans_codex_and_pi_respecting_enabled_agents_and_child_folding()
     fs::write(
         sessions.join("rollout-child-1.jsonl"),
         format!(
-            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"child-1\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"parent-1\"}}}}}},\"cwd\":\"{}\"}}}}\n",
-            project_root.to_string_lossy()
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"child-1\",\"source\":{{\"subagent\":{{\"thread_spawn\":{{\"parent_thread_id\":\"parent-1\"}}}}}},\"cwd\":{cwd_json}}}}}\n"
         ),
     )
     .unwrap();
@@ -198,11 +197,10 @@ fn scans_codex_and_pi_respecting_enabled_agents_and_child_folding()
     fs::write(
         &pi_file,
         format!(
-            "{{\"type\":\"session\",\"version\":3,\"id\":\"pi-1\",\"timestamp\":\"2026-12-25T12:00:00Z\",\"cwd\":\"{}\"}}\n\
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"pi-1\",\"timestamp\":\"2026-12-25T12:00:00Z\",\"cwd\":{cwd_json}}}\n\
              {{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-12-25T12:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":\"Build Pi UI\"}}}}\n\
              {{\"type\":\"message\",\"id\":\"m2\",\"parentId\":\"m1\",\"timestamp\":\"2026-12-25T12:00:02Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"thinking\",\"thinking\":\"Plan\"}},{{\"type\":\"text\",\"text\":\"Sure!\"}}]}}}}\n\
-             {{\"type\":\"session_info\",\"id\":\"s1\",\"parentId\":\"m2\",\"timestamp\":\"2026-12-25T12:00:03Z\",\"name\":\"Pi Feature\"}}\n",
-            project_root.to_string_lossy()
+             {{\"type\":\"session_info\",\"id\":\"s1\",\"parentId\":\"m2\",\"timestamp\":\"2026-12-25T12:00:03Z\",\"name\":\"Pi Feature\"}}\n"
         ),
     )
     .unwrap();

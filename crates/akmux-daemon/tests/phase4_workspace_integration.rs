@@ -26,12 +26,12 @@ async fn enabled_agents_gate_controls_history_threads_schedules_skills_models_an
     let pi_home = dir.path().join(".pi/agent");
     let pi_sess_dir = pi_home.join("sessions/--demo--");
     fs::create_dir_all(&pi_sess_dir).unwrap();
+    let proj_cwd_json = serde_json::to_string(&proj_dir.to_string_lossy()).unwrap();
     fs::write(
         pi_sess_dir.join("2026-12-26_pi-sess-1.jsonl"),
         format!(
-            "{{\"type\":\"session\",\"version\":3,\"id\":\"pi-sess-1\",\"timestamp\":\"2026-12-26T00:00:00Z\",\"cwd\":\"{}\"}}\n\
-             {{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-12-26T00:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":\"Check app.rs\"}}}}\n",
-            proj_dir.to_string_lossy()
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"pi-sess-1\",\"timestamp\":\"2026-12-26T00:00:00Z\",\"cwd\":{proj_cwd_json}}}\n\
+             {{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-12-26T00:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":\"Check app.rs\"}}}}\n"
         ),
     )
     .unwrap();

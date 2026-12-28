@@ -24,7 +24,7 @@ fn project_registration_rejects_overlap_with_general_root()
     assert!(storage.register_project("/home/alice", None, general).is_err());
     // Sibling prefix must be allowed (no false prefix collision)
     let ok = storage.register_project("/home/alice/akmux-sessions-repo", None, general).unwrap();
-    assert_eq!(ok.root_path, "/home/alice/akmux-sessions-repo");
+    assert_eq!(ok.root_path, normalize_path("/home/alice/akmux-sessions-repo"));
 }
 
 #[test]

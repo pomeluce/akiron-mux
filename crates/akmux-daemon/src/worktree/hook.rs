@@ -96,9 +96,13 @@ fn kill_child_tree(child: &mut std::process::Child)
 {
     #[cfg(unix)]
     {
-        let pid = child.id() as i32;
-        // Signal the entire process group created via `process_group(0)`
-        let _ = Command::new("kill").args(["-9", &format!("-{pid}")]).status();
+        let pid = child.id() as libc::pid_t;
+        if pid > 0 {
+            // Signal the entire process group created via `process_group(0)` directly via syscall.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
     }
     #[cfg(windows)]
     {

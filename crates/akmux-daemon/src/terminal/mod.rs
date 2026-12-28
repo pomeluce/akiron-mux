@@ -82,22 +82,21 @@ impl HostTerminalSession
     fn terminate(&self)
     {
         self.closing.store(true, Ordering::SeqCst);
+        let child_opt = self.child.lock().ok().and_then(|mut g| g.take());
         if let Ok(mut w) = self.writer.lock() {
             w.take();
         }
-        if let Ok(mut c_opt) = self.child.lock() {
-            if let Some(mut child) = c_opt.take() {
-                #[cfg(unix)]
-                unsafe {
-                    let pgid = -(child.id() as libc::pid_t);
-                    if pgid < 0 {
-                        libc::kill(pgid, libc::SIGHUP);
-                        libc::kill(pgid, libc::SIGKILL);
-                    }
+        if let Some(mut child) = child_opt {
+            #[cfg(unix)]
+            unsafe {
+                let pgid = -(child.id() as libc::pid_t);
+                if pgid < 0 {
+                    libc::kill(pgid, libc::SIGHUP);
+                    libc::kill(pgid, libc::SIGKILL);
                 }
-                let _ = child.kill();
-                let _ = child.wait();
             }
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }

@@ -184,12 +184,31 @@ pub(super) fn spawn_unix_pty(
                 break;
             }
         }
-        if exit_code.is_none() {
-            exit_code = sess_weak.upgrade().and_then(|s| {
-                let mut g = s.child.lock().ok()?;
-                let mut ch = g.take()?;
-                ch.wait().ok().and_then(|st| st.code())
-            });
+        // Close dup'd master fd before reaping so slave PTY receives EOF/SIGHUP immediately.
+        drop(read_file);
+        let was_closing = closing.load(Ordering::SeqCst);
+        if exit_code.is_none() && !was_closing {
+            // Release `s.child` lock before waiting so `terminate()` can never deadlock against this thread.
+            let ch_opt = sess_weak.upgrade().and_then(|s| s.child.lock().ok()?.take());
+            if let Some(mut ch) = ch_opt {
+                let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    match ch.try_wait() {
+                        Ok(Some(st)) => {
+                            exit_code = st.code();
+                            break;
+                        }
+                        Ok(None) if std::time::Instant::now() < wait_deadline && !closing.load(Ordering::SeqCst) => {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        _ => {
+                            let _ = ch.kill();
+                            let _ = ch.wait();
+                            break;
+                        }
+                    }
+                }
+            }
         }
         let was_closing = closing.load(Ordering::SeqCst);
         let removed = sessions.lock().ok().and_then(|mut map| map.remove(&sid));

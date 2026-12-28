@@ -70,11 +70,14 @@ pub(super) fn spawn_piped_shell(
                     data_base64: base64::engine::general_purpose::STANDARD.encode(&buf[..n]),
                 });
             }
-            let exit_code = sess_weak.upgrade().and_then(|s| {
-                let mut g = s.child.lock().ok()?;
-                let mut ch = g.take()?;
-                ch.wait().ok().and_then(|st| st.code())
-            });
+            drop(out_r);
+            let was_closing = closing.load(Ordering::SeqCst);
+            let exit_code = if !was_closing {
+                let ch_opt = sess_weak.upgrade().and_then(|s| s.child.lock().ok()?.take());
+                ch_opt.and_then(|mut ch| ch.wait().ok().and_then(|st| st.code()))
+            } else {
+                None
+            };
             let was_closing = closing.load(Ordering::SeqCst);
             let removed = sessions.lock().ok().and_then(|mut map| map.remove(&sid));
             drop(removed);

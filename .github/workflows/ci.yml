@@ -19,7 +19,7 @@ jobs:
     name: Linux Rust workspace (fmt, clippy, headless & GUI)
     runs-on: ubuntu-24.04
     env:
-      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

@@ -15,7 +15,7 @@ pub use code_themes::{resolve_code_block_theme, CodeBlockSurface};
 #[cfg(feature = "gui")]
 pub use fonts::register_bundled_fonts;
 #[cfg(test)]
-use fonts::{parse_kde_font_family, parse_pango_font_family};
+use fonts::{parse_kde_font_family, parse_pango_font_family, parse_pango_font_size_pt};
 pub use fonts::{resolve_default_cjk_font, resolve_default_mono_font, system_font_config, SystemFontConfig};
 #[cfg(feature = "gui")]
 pub use gpui_sync::apply_gpui_theme;
@@ -94,6 +94,8 @@ mod tests
         assert_eq!(parse_pango_font_family("'PingFang SC 11'"), Some("PingFang SC".into()));
         assert_eq!(parse_pango_font_family("Noto Sans CJK SC Regular 10.5"), Some("Noto Sans CJK SC".into()));
         assert_eq!(parse_pango_font_family("Inter Semi-Bold 11"), Some("Inter".into()));
+        assert_eq!(parse_pango_font_size_pt("'PingFang SC 11'"), Some(11.0));
+        assert_eq!(parse_pango_font_size_pt("Noto Sans CJK SC Regular 10.5pt"), Some(10.5));
         assert_eq!(parse_kde_font_family("PingFang SC,11,-1,5,50,0,0,0,0,0"), Some("PingFang SC".into()));
     }
 

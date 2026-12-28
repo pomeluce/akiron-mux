@@ -215,6 +215,7 @@ pub fn write_agy_global_model_config(
     }
 
     if let Some(parent) = settings_path.parent() {
+        #[cfg(unix)]
         let newly_created = !parent.exists();
         fs::create_dir_all(parent).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to create AGY_HOME: {e}")))?;
         #[cfg(unix)]

@@ -336,6 +336,7 @@ fn extract_cef_tar_bz2_with_progress(archive_path: &Path, dst_dir: &Path, cancel
             }
         }
 
+        #[cfg(unix)]
         let mode = entry.header().mode().unwrap_or(0o644);
         let out_file = std::fs::File::create(&target).map_err(|e| e.to_string())?;
         let mut writer = BufWriter::with_capacity(256 * 1024, out_file);

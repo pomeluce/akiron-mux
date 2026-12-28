@@ -43,7 +43,14 @@ fn worktree_lifecycle_parallel_edits_hook_timeout_handoff_commit_merge_and_disca
     let mgr = GitWorktreeManager::new(dir.path().join("worktrees"));
 
     // 1. Setup hook receives AKMUX_PORT AND prints >100 KiB to stdout without deadlocking!
-    proj.setup_hook = Some("head -c 100000 /dev/zero | tr '\\0' 'x'; printf '%s' \"$AKMUX_PORT\" > .akmux_port".into());
+    #[cfg(windows)]
+    {
+        proj.setup_hook = Some("(for /L %i in (1,1,2000) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) && <nul set /p=%AKMUX_PORT%>.akmux_port".into());
+    }
+    #[cfg(not(windows))]
+    {
+        proj.setup_hook = Some("head -c 100000 /dev/zero | tr '\\0' 'x'; printf '%s' \"$AKMUX_PORT\" > .akmux_port".into());
+    }
     let wt1 = mgr.create_worktree(&proj, Some("feat/alpha"), &[]).unwrap();
     let port1 = wt1.allocated_port.unwrap();
     assert_eq!(std::fs::read_to_string(Path::new(&wt1.path).join(".akmux_port")).unwrap(), port1.to_string());
@@ -100,7 +107,14 @@ fn worktree_lifecycle_parallel_edits_hook_timeout_handoff_commit_merge_and_disca
 
     // 8. Setup hook timeout kills process group cleanly and rolls back
     let fast_mgr = GitWorktreeManager::new(dir.path().join("worktrees")).with_setup_hook_timeout(Duration::from_millis(80));
-    proj.setup_hook = Some("sleep 5".into());
+    #[cfg(windows)]
+    {
+        proj.setup_hook = Some("ping -n 6 127.0.0.1 >nul".into());
+    }
+    #[cfg(not(windows))]
+    {
+        proj.setup_hook = Some("sleep 5".into());
+    }
     let err = fast_mgr.create_worktree(&proj, Some("feat/timeout"), &[]).unwrap_err();
     assert!(matches!(err, WorktreeError::SetupHookTimeout(_)));
 

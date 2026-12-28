@@ -247,12 +247,11 @@ pub fn format_turn_prompt(input: &DriverTurnInput) -> String
     prompt
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests
 {
     use super::*;
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn child_crash_unblocks_pending_request_and_graceful_close_suppresses_crash()
     {

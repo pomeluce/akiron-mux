@@ -170,7 +170,10 @@ impl HostTerminalManager
         )?;
 
         #[cfg(not(unix))]
-        let session = spawn_piped_shell(&session_id, shell_bin, shell_args, &resolved_cwd, closing, self.sessions.clone(), self.events.clone())?;
+        let session = {
+            let _ = (cols, rows);
+            spawn_piped_shell(&session_id, shell_bin, shell_args, &resolved_cwd, closing, self.sessions.clone(), self.events.clone())?
+        };
 
         let mut map = self.sessions.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "terminal map poisoned"))?;
         if map.len() >= MAX_HOST_TERMINALS {

@@ -82,7 +82,7 @@ pub fn build_main_args() -> (cef_main_args_t, Vec<CString>, Vec<*mut c_char>)
             fn GetModuleHandleW(lpModuleName: *const u16) -> *mut std::os::raw::c_void;
         }
         let main_args = cef_main_args_t {
-            instance: unsafe { GetModuleHandleW(std::ptr::null()) as _ },
+            instance: cef_dll_sys::HINSTANCE(unsafe { GetModuleHandleW(std::ptr::null()).cast() }),
         };
         (main_args, Vec::new(), Vec::new())
     }

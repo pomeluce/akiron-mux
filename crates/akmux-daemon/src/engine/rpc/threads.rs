@@ -60,6 +60,7 @@ impl DaemonEngine
                     }
                     _ => {
                         let base = PathBuf::from(self.host_info().general_root_dir);
+                        #[cfg(unix)]
                         let base_new = !base.exists();
                         std::fs::create_dir_all(&base).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to create session root directory: {e}")))?;
                         #[cfg(unix)]
@@ -79,6 +80,7 @@ impl DaemonEngine
                             .take(8)
                             .collect::<String>();
                         let dir = base.join(format!("{date_prefix}-{short_id}"));
+                        #[cfg(unix)]
                         let newly_created = !dir.exists();
                         std::fs::create_dir_all(&dir).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to create isolated session directory: {e}")))?;
                         #[cfg(unix)]

@@ -98,6 +98,11 @@ fn kill_child_tree(child: &mut std::process::Child)
         // Signal the entire process group created via `process_group(0)`
         let _ = Command::new("kill").args(["-9", &format!("-{pid}")]).status();
     }
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid]).status();
+    }
     let _ = child.kill();
     let _ = child.wait();
 }

@@ -2,15 +2,20 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::Instant;
 
 use akmux_protocol::*;
 
-use super::{read_frame_sync, spawn_local_daemon_detached, take_pending_sender, write_frame_sync, HostClient, PendingMap, MAX_BUFFERED_EVENTS, RPC_TIMEOUT};
+#[cfg(unix)]
+use super::spawn_local_daemon_detached;
+use super::{read_frame_sync, take_pending_sender, write_frame_sync, HostClient, PendingMap, MAX_BUFFERED_EVENTS, RPC_TIMEOUT};
 
 /// Deep persistent full-duplex RPC + Event connection shared across Local IPC
 /// and stdio-bridged (WSL/SSH) transports.

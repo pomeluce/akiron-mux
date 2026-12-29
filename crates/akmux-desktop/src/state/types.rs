@@ -113,6 +113,7 @@ pub enum SettingsSection
     ModelsAndProviders,
     Connections,
     CodeReview,
+    ArchivedChats,
     Worktrees,
 }
 

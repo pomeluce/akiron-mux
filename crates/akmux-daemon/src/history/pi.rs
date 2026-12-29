@@ -65,6 +65,7 @@ impl NativeHistoryScanner
                 updated_at: meta.updated_at,
                 model: meta.model,
                 reasoning_effort: meta.thinking_level,
+                native_archived: None,
             })?;
         }
 

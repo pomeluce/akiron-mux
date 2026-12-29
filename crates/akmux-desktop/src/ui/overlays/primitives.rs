@@ -263,7 +263,41 @@ impl AkironMuxApp
         cx: &mut Context<Self>,
     ) -> impl IntoElement
     {
+        self.overlay_confirm_styled(title, body, true, p, on_confirm, cx)
+    }
+
+    pub(in crate::ui) fn overlay_confirm_styled(
+        &self,
+        title: &str,
+        body: &str,
+        danger: bool,
+        p: NeutralPalette,
+        on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement
+    {
         let lang = self.state.language;
+        let confirm_btn: AnyElement = if danger {
+            div()
+                .id("btn-confirm-ok")
+                .h_8()
+                .px_3p5()
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(rgb(p.status_error))
+                .hover(|s| s.opacity(0.9))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(0xFFFFFF))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(on_confirm)
+                .child(i18n::text(lang, "action.confirm"))
+                .into_any_element()
+        } else {
+            self.primary_btn("btn-confirm-ok", i18n::text(lang, "action.confirm"), p, on_confirm).into_any_element()
+        };
         self.modal_box(420., title, p, cx)
             .child(div().text_xs().text_color(rgb(p.text_secondary)).child(body.to_owned()))
             .child(
@@ -281,24 +315,7 @@ impl AkironMuxApp
                             cx.notify();
                         }),
                     ))
-                    .child(
-                        div()
-                            .id("btn-confirm-ok")
-                            .h_8()
-                            .px_3p5()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .bg(rgb(p.status_error))
-                            .hover(|s| s.opacity(0.9))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(0xFFFFFF))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .on_click(on_confirm)
-                            .child(i18n::text(lang, "action.confirm")),
-                    ),
+                    .child(confirm_btn),
             )
     }
 

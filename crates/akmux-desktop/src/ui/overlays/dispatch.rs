@@ -22,18 +22,34 @@ impl AkironMuxApp
             ActiveOverlay::SessionSectionMenu { anchor_key } => (
                 OverlayPlacement::PopoverContext {
                     anchor: anchor_key.clone(),
-                    width: 210.,
-                    estimated_height: 180.,
+                    width: 240.,
+                    estimated_height: 260.,
                 },
                 self.overlay_session_section_menu(p, cx).into_any_element(),
             ),
             ActiveOverlay::ProjectSectionMenu { anchor_key } => (
                 OverlayPlacement::PopoverContext {
                     anchor: anchor_key.clone(),
-                    width: 210.,
-                    estimated_height: 160.,
+                    width: 240.,
+                    estimated_height: 240.,
                 },
                 self.overlay_project_section_menu(p, cx).into_any_element(),
+            ),
+            ActiveOverlay::DiscoveredSectionMenu { anchor_key } => (
+                OverlayPlacement::PopoverContext {
+                    anchor: anchor_key.clone(),
+                    width: 248.,
+                    estimated_height: 110.,
+                },
+                self.overlay_discovered_section_menu(p, cx).into_any_element(),
+            ),
+            ActiveOverlay::DiscoveredGroupMenu { cwd, folder_name, anchor_key } => (
+                OverlayPlacement::PopoverContext {
+                    anchor: anchor_key.clone(),
+                    width: 248.,
+                    estimated_height: 148.,
+                },
+                self.overlay_discovered_group_menu(cwd.clone(), folder_name.clone(), p, cx).into_any_element(),
             ),
             ActiveOverlay::DiffScopeMenu { anchor_key } => (
                 OverlayPlacement::PopoverDown {
@@ -147,16 +163,16 @@ impl AkironMuxApp
             ActiveOverlay::GroupMenu { group_id, anchor_key } => (
                 OverlayPlacement::PopoverContext {
                     anchor: anchor_key.clone(),
-                    width: 220.,
-                    estimated_height: 110.,
+                    width: 248.,
+                    estimated_height: 186.,
                 },
                 self.overlay_group_menu(group_id.clone(), p, cx).into_any_element(),
             ),
             ActiveOverlay::ProjectMenu { project_id, anchor_key } => (
                 OverlayPlacement::PopoverContext {
                     anchor: anchor_key.clone(),
-                    width: 248.,
-                    estimated_height: 216.,
+                    width: 260.,
+                    estimated_height: 296.,
                 },
                 self.overlay_project_menu(project_id.clone(), p, cx).into_any_element(),
             ),
@@ -234,6 +250,7 @@ impl AkironMuxApp
             ActiveOverlay::ConfirmDeleteGroup { .. }
             | ActiveOverlay::ConfirmRemoveProject { .. }
             | ActiveOverlay::ConfirmDeleteThread { .. }
+            | ActiveOverlay::ConfirmBatchThreadAction { .. }
             | ActiveOverlay::ConfirmDiscardFile { .. }
             | ActiveOverlay::ConfirmUndoTurnEdits { .. }
             | ActiveOverlay::ConfirmClearBrowserData

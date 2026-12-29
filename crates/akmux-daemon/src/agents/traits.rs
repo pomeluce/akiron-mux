@@ -29,6 +29,14 @@ pub trait AgentHistoryCapability: Send + Sync
 
     fn rename_session(&self, native_session_id: &str, new_title: &str, source_path: Option<&str>) -> Result<(), RpcError>;
 
+    /// Archives or unarchives a native CLI session if supported by this Agent CLI.
+    /// Returns `Ok(true)` when the native CLI updated its archive state, or `Ok(false)` when
+    /// archiving is handled purely inside AkironMux metadata.
+    fn archive_session(&self, _native_session_id: &str, _archived: bool) -> Result<bool, RpcError>
+    {
+        Ok(false)
+    }
+
     fn delete_session(&self, native_session_id: &str, source_path: Option<&str>) -> Result<(), RpcError>;
 }
 

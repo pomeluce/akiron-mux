@@ -1,6 +1,6 @@
 //! Sidebar section menus, New Group popover, and File Tree context menu (`#3`, `#13`, `#20`).
 
-use akmux_protocol::HostKind;
+use akmux_protocol::{HostKind, ThreadSpace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::i18n::{self, Language};
 use crate::state::{ProjectSortMode, SessionSortMode};
 use crate::theme::NeutralPalette;
+use crate::ui::overlay_types::BatchThreadActionKind;
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
 impl AkironMuxApp
@@ -65,8 +66,21 @@ impl AkironMuxApp
         let lang = self.state.language;
         let by_recent = self.state.session_sort == SessionSortMode::Recent;
         let all_collapsed = !self.state.session_groups.is_empty() && self.state.session_groups.iter().all(|g| g.collapsed);
+        let session_ids: Vec<String> = self
+            .state
+            .threads
+            .iter()
+            .filter(|t| !t.archived && t.space == ThreadSpace::Session && self.state.enabled_agents.contains(&t.agent))
+            .map(|t| t.id.clone())
+            .collect();
+        let session_count = session_ids.len();
+        let scope = i18n::text(lang, "nav.session_space").to_owned();
+        let arch_ids = session_ids.clone();
+        let arch_scope = scope.clone();
+        let del_ids = session_ids;
+        let del_scope = scope;
 
-        self.popover_card(210., p)
+        self.popover_card(240., p)
             .child(self.menu_item_icon(
                 "ssm-new-grp",
                 IconName::FolderPlus,
@@ -129,6 +143,37 @@ impl AkironMuxApp
                     }),
                 ))
             })
+            .when(session_count > 0, |el| {
+                el.child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
+                    .child(self.menu_item_icon(
+                        "ssm-archive-all",
+                        IconName::Archive,
+                        &format!("{} ({session_count})", i18n::text(lang, "menu.archive_session_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Archive,
+                                scope_label: arch_scope.clone(),
+                                thread_ids: arch_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.menu_item_danger_icon(
+                        "ssm-delete-all",
+                        IconName::Trash,
+                        &format!("{} ({session_count})", i18n::text(lang, "menu.delete_session_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Delete,
+                                scope_label: del_scope.clone(),
+                                thread_ids: del_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
+            })
     }
 
     /// Anchored `⋯` menu on the sidebar "项目" header (`#20`).
@@ -137,8 +182,21 @@ impl AkironMuxApp
         let lang = self.state.language;
         let by_proj = self.state.project_sort == ProjectSortMode::ByProject;
         let all_collapsed = !self.state.projects.is_empty() && self.state.projects.iter().all(|pr| self.state.is_project_collapsed(&pr.id));
+        let project_ids: Vec<String> = self
+            .state
+            .threads
+            .iter()
+            .filter(|t| !t.archived && t.space == ThreadSpace::Project && self.state.enabled_agents.contains(&t.agent))
+            .map(|t| t.id.clone())
+            .collect();
+        let project_count = project_ids.len();
+        let scope = i18n::text(lang, "nav.project_space").to_owned();
+        let arch_ids = project_ids.clone();
+        let arch_scope = scope.clone();
+        let del_ids = project_ids;
+        let del_scope = scope;
 
-        self.popover_card(210., p)
+        self.popover_card(240., p)
             .child(self.menu_item_icon(
                 "psm-by-proj",
                 if by_proj { IconName::Check } else { IconName::Folder },
@@ -177,6 +235,37 @@ impl AkironMuxApp
                         cx.notify();
                     }),
                 ))
+            })
+            .when(project_count > 0, |el| {
+                el.child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
+                    .child(self.menu_item_icon(
+                        "psm-archive-all",
+                        IconName::Archive,
+                        &format!("{} ({project_count})", i18n::text(lang, "menu.archive_all_project_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Archive,
+                                scope_label: arch_scope.clone(),
+                                thread_ids: arch_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.menu_item_danger_icon(
+                        "psm-delete-all",
+                        IconName::Trash,
+                        &format!("{} ({project_count})", i18n::text(lang, "menu.delete_all_project_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Delete,
+                                scope_label: del_scope.clone(),
+                                thread_ids: del_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
             })
     }
 

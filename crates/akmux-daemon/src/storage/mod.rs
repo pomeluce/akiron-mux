@@ -51,6 +51,7 @@ pub struct NativeHistoryIndexRow
     pub updated_at: String,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    pub native_archived: Option<bool>,
 }
 
 #[derive(Clone)]

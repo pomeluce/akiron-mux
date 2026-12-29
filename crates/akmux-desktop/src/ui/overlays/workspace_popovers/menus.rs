@@ -6,7 +6,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::i18n;
+use crate::state::ToastLevel;
 use crate::theme::NeutralPalette;
+use crate::ui::overlay_types::BatchThreadActionKind;
 use crate::ui::{ActiveOverlay, AkironMuxApp, InlineRenameTarget};
 
 impl AkironMuxApp
@@ -16,12 +18,24 @@ impl AkironMuxApp
         let lang = self.state.language;
         let group = self.state.session_groups.iter().find(|g| g.id == group_id);
         let gname = group.map(|g| g.name.clone()).unwrap_or_default();
+        let group_thread_ids: Vec<String> = self
+            .state
+            .threads
+            .iter()
+            .filter(|t| !t.archived && t.space == ThreadSpace::Session && t.group_id.as_deref() == Some(group_id.as_str()) && self.state.enabled_agents.contains(&t.agent))
+            .map(|t| t.id.clone())
+            .collect();
+        let count = group_thread_ids.len();
         let gid1 = group_id.clone();
         let gname1 = gname.clone();
         let gid2 = group_id;
-        let gname2 = gname;
+        let gname2 = gname.clone();
+        let arch_ids = group_thread_ids.clone();
+        let arch_scope = gname.clone();
+        let del_ids = group_thread_ids;
+        let del_scope = gname;
 
-        self.popover_card(220., p)
+        self.popover_card(248., p)
             .child(self.menu_item_icon(
                 "gm-rename",
                 IconName::Pencil,
@@ -31,6 +45,37 @@ impl AkironMuxApp
                     this.start_inline_rename(InlineRenameTarget::SidebarGroup(gid1.clone()), gname1.clone(), window, cx);
                 }),
             ))
+            .when(count > 0, |el| {
+                el.child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
+                    .child(self.menu_item_icon(
+                        "gm-archive-all",
+                        IconName::Archive,
+                        &format!("{} ({count})", i18n::text(lang, "menu.archive_folder_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Archive,
+                                scope_label: arch_scope.clone(),
+                                thread_ids: arch_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.menu_item_danger_icon(
+                        "gm-delete-all",
+                        IconName::Trash,
+                        &format!("{} ({count})", i18n::text(lang, "menu.delete_folder_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Delete,
+                                scope_label: del_scope.clone(),
+                                thread_ids: del_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
+            })
             .child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
             .child(self.menu_item_danger_icon(
                 "gm-delete",
@@ -53,16 +98,28 @@ impl AkironMuxApp
         let proj = self.state.projects.iter().find(|pr| pr.id == project_id).cloned();
         let pname = proj.as_ref().map(|pr| pr.alias.clone().unwrap_or_else(|| pr.name.clone())).unwrap_or_default();
         let is_pinned = proj.as_ref().is_some_and(|pr| pr.pinned);
+        let project_thread_ids: Vec<String> = self
+            .state
+            .threads
+            .iter()
+            .filter(|t| !t.archived && t.space == ThreadSpace::Project && t.project_id.as_deref() == Some(project_id.as_str()) && self.state.enabled_agents.contains(&t.agent))
+            .map(|t| t.id.clone())
+            .collect();
+        let count = project_thread_ids.len();
         let p1 = project_id.clone();
         let p2 = project_id.clone();
         let p3_alias = project_id.clone();
         let p3_hook = project_id.clone();
         let p4 = project_id;
-        let pname4 = pname;
+        let pname4 = pname.clone();
+        let arch_ids = project_thread_ids.clone();
+        let arch_scope = pname.clone();
+        let del_ids = project_thread_ids;
+        let del_scope = pname;
         let proj_for_alias = proj.clone();
         let proj_for_hook = proj;
 
-        self.popover_card(248., p)
+        self.popover_card(260., p)
             .child(self.menu_item_icon(
                 "pm-pin",
                 if is_pinned { IconName::PinOff } else { IconName::Pin },
@@ -123,6 +180,37 @@ impl AkironMuxApp
                     cx.notify();
                 }),
             ))
+            .when(count > 0, |el| {
+                el.child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
+                    .child(self.menu_item_icon(
+                        "pm-archive-all",
+                        IconName::Archive,
+                        &format!("{} ({count})", i18n::text(lang, "menu.archive_project_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Archive,
+                                scope_label: arch_scope.clone(),
+                                thread_ids: arch_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.menu_item_danger_icon(
+                        "pm-delete-all",
+                        IconName::Trash,
+                        &format!("{} ({count})", i18n::text(lang, "menu.delete_project_threads")),
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                                action: BatchThreadActionKind::Delete,
+                                scope_label: del_scope.clone(),
+                                thread_ids: del_ids.clone(),
+                            };
+                            cx.notify();
+                        }),
+                    ))
+            })
             .child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
             .child(self.menu_item_danger_icon(
                 "pm-rm",
@@ -137,6 +225,123 @@ impl AkironMuxApp
                     cx.notify();
                 }),
             ))
+    }
+
+    /// Context menu on the sidebar "已发现历史" header (`DiscoveredSectionMenu`).
+    pub(in crate::ui) fn overlay_discovered_section_menu(&self, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
+    {
+        let lang = self.state.language;
+        let discovered_ids: Vec<String> = self
+            .state
+            .threads
+            .iter()
+            .filter(|t| !t.archived && t.space == ThreadSpace::Discovered && self.state.enabled_agents.contains(&t.agent))
+            .map(|t| t.id.clone())
+            .collect();
+        let count = discovered_ids.len();
+        let scope = i18n::text(lang, "nav.discovered_inbox").to_owned();
+        let arch_ids = discovered_ids.clone();
+        let arch_scope = scope.clone();
+        let del_ids = discovered_ids;
+        let del_scope = scope;
+
+        self.popover_card(248., p).when(count > 0, |el| {
+            el.child(self.menu_item_icon(
+                "dsm-archive-all",
+                IconName::Archive,
+                &format!("{} ({count})", i18n::text(lang, "menu.archive_discovered_threads")),
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                        action: BatchThreadActionKind::Archive,
+                        scope_label: arch_scope.clone(),
+                        thread_ids: arch_ids.clone(),
+                    };
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_danger_icon(
+                "dsm-delete-all",
+                IconName::Trash,
+                &format!("{} ({count})", i18n::text(lang, "menu.delete_discovered_threads")),
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                        action: BatchThreadActionKind::Delete,
+                        scope_label: del_scope.clone(),
+                        thread_ids: del_ids.clone(),
+                    };
+                    cx.notify();
+                }),
+            ))
+        })
+    }
+
+    /// Context menu on an individual Discovered folder row (`DiscoveredGroupMenu`).
+    pub(in crate::ui) fn overlay_discovered_group_menu(&self, cwd: String, folder_name: String, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
+    {
+        let lang = self.state.language;
+        let cwd_trimmed = cwd.trim().to_owned();
+        let can_promote = !cwd_trimmed.is_empty();
+        let group_ids: Vec<String> = self
+            .state
+            .threads
+            .iter()
+            .filter(|t| !t.archived && t.space == ThreadSpace::Discovered && t.cwd.trim() == cwd_trimmed && self.state.enabled_agents.contains(&t.agent))
+            .map(|t| t.id.clone())
+            .collect();
+        let count = group_ids.len();
+        let promote_cwd = cwd;
+        let arch_ids = group_ids.clone();
+        let arch_scope = folder_name.clone();
+        let del_ids = group_ids;
+        let del_scope = folder_name;
+
+        self.popover_card(248., p)
+            .when(can_promote, |el| {
+                el.child(self.menu_item_icon(
+                    "dgm-promote",
+                    IconName::FolderPlus,
+                    i18n::text(lang, "nav.promote_project"),
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        let _ = this.state.register_project(&promote_cwd, None);
+                        this.active_overlay = ActiveOverlay::None;
+                        cx.notify();
+                    }),
+                ))
+            })
+            .when(can_promote && count > 0, |el| el.child(div().my_0p5().h(px(1.)).bg(rgb(p.border))))
+            .when(count > 0, |el| {
+                el.child(self.menu_item_icon(
+                    "dgm-archive-all",
+                    IconName::Archive,
+                    &format!("{} ({count})", i18n::text(lang, "menu.archive_folder_threads")),
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                            action: BatchThreadActionKind::Archive,
+                            scope_label: arch_scope.clone(),
+                            thread_ids: arch_ids.clone(),
+                        };
+                        cx.notify();
+                    }),
+                ))
+                .child(self.menu_item_danger_icon(
+                    "dgm-delete-all",
+                    IconName::Trash,
+                    &format!("{} ({count})", i18n::text(lang, "menu.delete_folder_threads")),
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        this.active_overlay = ActiveOverlay::ConfirmBatchThreadAction {
+                            action: BatchThreadActionKind::Delete,
+                            scope_label: del_scope.clone(),
+                            thread_ids: del_ids.clone(),
+                        };
+                        cx.notify();
+                    }),
+                ))
+            })
     }
 
     pub(in crate::ui) fn overlay_thread_menu(&self, thread_id: String, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
@@ -237,7 +442,10 @@ impl AkironMuxApp
                 i18n::text(lang, "menu.archive"),
                 p,
                 cx.listener(move |this, _, _, cx| {
-                    let _ = this.state.update_thread_meta(&t_arch, None, None, Some(true));
+                    if this.state.update_thread_meta(&t_arch, None, None, Some(true)).is_ok() {
+                        let msg = i18n::text(this.state.language, "toast.thread_archived").to_owned();
+                        this.state.push_toast(ToastLevel::Success, msg);
+                    }
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }),
@@ -407,7 +615,10 @@ impl AkironMuxApp
                 i18n::text(lang, "menu.archive"),
                 p,
                 cx.listener(move |this, _, _, cx| {
-                    let _ = this.state.update_thread_meta(&t_arch, None, None, Some(true));
+                    if this.state.update_thread_meta(&t_arch, None, None, Some(true)).is_ok() {
+                        let msg = i18n::text(this.state.language, "toast.thread_archived").to_owned();
+                        this.state.push_toast(ToastLevel::Success, msg);
+                    }
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }),

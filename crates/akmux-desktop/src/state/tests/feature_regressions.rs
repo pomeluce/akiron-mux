@@ -58,6 +58,7 @@ fn m3_ten_section_settings_preferences_theme_and_mcp_controllers()
 
     for sec in [
         SettingsSection::General,
+        SettingsSection::ArchivedChats,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
         SettingsSection::KeyboardShortcuts,
@@ -474,4 +475,62 @@ fn project_alias_and_worktree_hook_update_and_clear_independently()
     // Clear setup_hook via empty string
     state.update_project(&pid, None, None, Some(String::new())).unwrap();
     assert_eq!(state.projects[0].setup_hook, None);
+}
+
+#[test]
+fn archived_chats_lifecycle_event_sync_and_batch_operations()
+{
+    let client = Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local));
+    let mut state = WorkspaceState::new(client);
+
+    // Create two extra session threads to exercise single & batch archive / restore / delete.
+    let t1 = state.create_thread(AgentKind::Codex, ThreadSpace::Session, None, None, false).unwrap();
+    let t2 = state.create_thread(AgentKind::Antigravity, ThreadSpace::Session, None, None, false).unwrap();
+    let id1 = t1.summary.id.clone();
+    let id2 = t2.summary.id.clone();
+
+    // 1. Single archive moves thread out of sidebar and into archived_threads.
+    state.update_thread_meta(&id1, None, None, Some(true)).unwrap();
+    assert!(!state.threads.iter().any(|t| t.id == id1));
+    assert!(state.archived_threads.iter().any(|t| t.id == id1));
+
+    // 2. Receiving a daemon `ThreadUpdated` event with `archived: true` must NOT re-insert it into sidebar.
+    let mut archived_ev = t1.summary.clone();
+    archived_ev.archived = true;
+    state.apply_event(RpcEventEnvelope {
+        host_id: state.active_host_id.clone(),
+        event_seq: state.last_event_seq + 1,
+        timestamp: String::new(),
+        event: RpcEvent::ThreadUpdated(archived_ev),
+    });
+    assert!(!state.threads.iter().any(|t| t.id == id1));
+    assert!(state.archived_threads.iter().any(|t| t.id == id1));
+    let proj = state.sidebar_projection();
+    assert!(!proj.ungrouped_sessions.iter().any(|t| t.id == id1));
+
+    // 3. Opening Settings → ArchivedChats refreshes archived list from Host.
+    state.archived_threads.clear();
+    state.open_settings(Some(SettingsSection::ArchivedChats));
+    assert!(state.archived_threads.iter().any(|t| t.id == id1));
+
+    // 4. Restoring moves thread back to active sidebar and out of archived_threads.
+    state.unarchive_thread(&id1).unwrap();
+    assert!(state.threads.iter().any(|t| t.id == id1));
+    assert!(!state.archived_threads.iter().any(|t| t.id == id1));
+
+    // 5. Batch archive, batch restore, and batch permanent delete.
+    let (arch_ok, arch_fail) = state.archive_threads_batch(&[id1.clone(), id2.clone()]);
+    assert_eq!((arch_ok, arch_fail), (2, 0));
+    assert!(!state.threads.iter().any(|t| t.id == id1 || t.id == id2));
+    assert_eq!(state.archived_threads.iter().filter(|t| t.id == id1 || t.id == id2).count(), 2);
+
+    let (rest_ok, rest_fail) = state.unarchive_threads_batch(std::slice::from_ref(&id1));
+    assert_eq!((rest_ok, rest_fail), (1, 0));
+    assert!(state.threads.iter().any(|t| t.id == id1));
+    assert!(!state.archived_threads.iter().any(|t| t.id == id1));
+
+    let (del_ok, del_fail) = state.delete_threads_batch(&[id1.clone(), id2.clone()], true);
+    assert_eq!((del_ok, del_fail), (2, 0));
+    assert!(!state.threads.iter().any(|t| t.id == id1 || t.id == id2));
+    assert!(!state.archived_threads.iter().any(|t| t.id == id1 || t.id == id2));
 }

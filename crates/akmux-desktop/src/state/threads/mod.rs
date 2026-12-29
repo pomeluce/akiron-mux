@@ -323,7 +323,14 @@ impl WorkspaceState
             reasoning_effort: None,
         })));
         self.record_error(res)?;
+        self.apply_local_thread_meta_update(thread_id, title, pinned, archived);
+        Ok(())
+    }
+
+    pub(crate) fn apply_local_thread_meta_update(&mut self, thread_id: &str, title: Option<String>, pinned: Option<bool>, archived: Option<bool>)
+    {
         self.thread_cache.remove(thread_id);
+        let mut archived_snapshot: Option<ThreadSummary> = None;
         if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
             if let Some(ti) = &title {
                 t.title = ti.clone();
@@ -334,9 +341,32 @@ impl WorkspaceState
             if let Some(a) = archived {
                 t.archived = a;
             }
+            if archived == Some(true) {
+                t.is_live = false;
+                archived_snapshot = Some(t.clone());
+            }
         }
         if archived == Some(true) {
             self.threads.retain(|t| t.id != thread_id);
+            if let Some(snap) = archived_snapshot {
+                self.archived_threads.retain(|t| t.id != thread_id);
+                self.archived_threads.insert(0, snap);
+                self.archived_threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            }
+        } else if archived == Some(false) {
+            if let Some(pos) = self.archived_threads.iter().position(|t| t.id == thread_id) {
+                let mut restored = self.archived_threads.remove(pos);
+                restored.archived = false;
+                if let Some(ti) = &title {
+                    restored.title = ti.clone();
+                }
+                if let Some(p) = pinned {
+                    restored.pinned = p;
+                }
+                if !self.threads.iter().any(|t| t.id == thread_id) {
+                    self.threads.insert(0, restored);
+                }
+            }
         }
         if let Some(active) = &mut self.active_thread {
             if active.summary.id == thread_id {
@@ -348,10 +378,75 @@ impl WorkspaceState
                 }
                 if archived == Some(true) {
                     self.active_thread = None;
+                    self.reset_thread_inspector_state();
                 }
             }
         }
-        Ok(())
+        if archived == Some(true) && self.side_chat_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
+            self.side_chat_thread = None;
+        }
+    }
+
+    pub fn refresh_archived_threads(&mut self) -> Result<Vec<ThreadSummary>, RpcError>
+    {
+        let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
+        let res = client.call(RpcRequest::ListThreads { include_archived: true });
+        if let RpcResponse::Threads(all) = self.record_error(res)? {
+            let mut archived: Vec<ThreadSummary> = all.into_iter().filter(|t| t.archived && self.enabled_agents.contains(&t.agent)).collect();
+            archived.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            let archived_ids: std::collections::HashSet<&str> = archived.iter().map(|t| t.id.as_str()).collect();
+            self.threads.retain(|t| !archived_ids.contains(t.id.as_str()));
+            self.archived_threads = archived.clone();
+            return Ok(archived);
+        }
+        Ok(self.archived_threads.clone())
+    }
+
+    pub fn unarchive_thread(&mut self, thread_id: &str) -> Result<(), RpcError>
+    {
+        self.update_thread_meta(thread_id, None, None, Some(false))
+    }
+
+    pub fn archive_threads_batch(&mut self, thread_ids: &[String]) -> (usize, usize)
+    {
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for tid in thread_ids {
+            if self.update_thread_meta(tid, None, None, Some(true)).is_ok() {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        (ok, failed)
+    }
+
+    pub fn unarchive_threads_batch(&mut self, thread_ids: &[String]) -> (usize, usize)
+    {
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for tid in thread_ids {
+            if self.unarchive_thread(tid).is_ok() {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        (ok, failed)
+    }
+
+    pub fn delete_threads_batch(&mut self, thread_ids: &[String], delete_native: bool) -> (usize, usize)
+    {
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for tid in thread_ids {
+            if self.delete_thread_with_mode(tid, delete_native).is_ok() {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        (ok, failed)
     }
 
     pub fn delete_thread(&mut self, thread_id: &str) -> Result<(), RpcError>
@@ -372,13 +467,22 @@ impl WorkspaceState
             delete_native,
         }));
         self.record_error(res)?;
+        self.apply_local_thread_deleted(thread_id);
+        Ok(())
+    }
+
+    pub(crate) fn apply_local_thread_deleted(&mut self, thread_id: &str)
+    {
         self.threads.retain(|t| t.id != thread_id);
+        self.archived_threads.retain(|t| t.id != thread_id);
         self.thread_cache.remove(thread_id);
         self.drafts.remove(thread_id);
         if self.active_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
             self.active_thread = None;
             self.reset_thread_inspector_state();
         }
-        Ok(())
+        if self.side_chat_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
+            self.side_chat_thread = None;
+        }
     }
 }

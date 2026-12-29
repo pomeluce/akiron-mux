@@ -1,4 +1,4 @@
-//! SQLite WAL configuration and idempotent schema migrations (versions 1..=7).
+//! SQLite WAL configuration and idempotent schema migrations (versions 1..=8).
 
 use super::{DaemonStorage, StorageResult};
 
@@ -226,6 +226,15 @@ impl DaemonStorage
                 DROP TABLE IF EXISTS workflow_templates;
                 DROP TABLE IF EXISTS workflow_runs;
                 INSERT INTO schema_migrations (version, applied_at) VALUES (7, datetime('now'));
+                COMMIT;",
+            )?;
+        }
+
+        if current_version < 8 {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                ALTER TABLE native_history_index ADD COLUMN native_archived INTEGER;
+                INSERT INTO schema_migrations (version, applied_at) VALUES (8, datetime('now'));
                 COMMIT;",
             )?;
         }

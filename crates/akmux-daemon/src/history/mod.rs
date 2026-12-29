@@ -10,6 +10,7 @@
 //!   `<environment_context>`, etc.) so user timeline bubbles contain strictly user-authored text.
 
 mod antigravity;
+mod archive;
 mod codex;
 mod delete;
 mod pi;
@@ -31,6 +32,7 @@ use crate::storage::{classify_cwd, DaemonStorage, StorageResult};
 
 pub use akmux_protocol::sanitize_user_message;
 pub use antigravity::{parse_agy_transcript_bundle, parse_agy_transcript_turns};
+pub use archive::archive_native_session;
 pub use codex::{extract_codex_context_usage, extract_codex_model_and_effort, parse_codex_rollout_bundle, parse_codex_rollout_turns};
 pub use delete::delete_native_session;
 pub use pi::{extract_pi_model_and_thinking, parse_pi_session_bundle, parse_pi_session_turns};
@@ -240,6 +242,10 @@ impl NativeHistoryScanner
                     existing.worktree_id = worktree_id;
                     dirty = true;
                 }
+                if row.native_archived == Some(true) && !existing.archived {
+                    existing.archived = true;
+                    dirty = true;
+                }
                 let row_updated = normalize_timestamp_rfc3339(&row.updated_at);
                 let existing_updated = normalize_timestamp_rfc3339(&existing.updated_at);
                 let title_locked = storage.is_thread_title_locked(&existing.id).unwrap_or(false);
@@ -277,7 +283,7 @@ impl NativeHistoryScanner
                 project_id,
                 worktree_id,
                 pinned: false,
-                archived: false,
+                archived: row.native_archived.unwrap_or(false),
                 read_only_history: true,
                 is_live: false,
                 active_turn_status: None,

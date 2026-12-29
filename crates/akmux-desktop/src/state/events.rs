@@ -63,6 +63,7 @@ impl WorkspaceState
             }
             RpcEvent::EnabledAgentsUpdated { agents } => {
                 self.enabled_agents = agents.clone();
+                self.archived_threads.retain(|t| agents.contains(&t.agent));
                 self.slash_commands_cache.clear();
                 self.thread_cache.clear();
                 if let Some(h) = self.hosts.iter_mut().find(|h| h.host_id == env.host_id) {
@@ -108,6 +109,25 @@ impl WorkspaceState
                 }
                 // Always invalidate cached thread snapshot so external lock/CLI changes are never masked.
                 self.thread_cache.remove(&summary.id);
+                if summary.archived {
+                    self.threads.retain(|t| t.id != summary.id);
+                    if let Some(existing) = self.archived_threads.iter_mut().find(|t| t.id == summary.id) {
+                        *existing = summary.clone();
+                    } else {
+                        self.archived_threads.insert(0, summary.clone());
+                    }
+                    self.archived_threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                    if self.active_thread.as_ref().is_some_and(|t| t.summary.id == summary.id) {
+                        self.active_thread = None;
+                        self.active_thread_needs_refresh = false;
+                        self.reset_thread_inspector_state();
+                    }
+                    if self.side_chat_thread.as_ref().is_some_and(|t| t.summary.id == summary.id) {
+                        self.side_chat_thread = None;
+                    }
+                    return;
+                }
+                self.archived_threads.retain(|t| t.id != summary.id);
                 if let Some(existing) = self.threads.iter_mut().find(|t| t.id == summary.id) {
                     *existing = summary.clone();
                 } else {
@@ -129,6 +149,7 @@ impl WorkspaceState
             }
             RpcEvent::ThreadDeleted { thread_id } => {
                 self.threads.retain(|t| t.id != thread_id);
+                self.archived_threads.retain(|t| t.id != thread_id);
                 self.thread_cache.remove(&thread_id);
                 self.acknowledged_completion_threads.remove(&thread_id);
                 if self.active_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {

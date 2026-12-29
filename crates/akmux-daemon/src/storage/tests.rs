@@ -8,10 +8,10 @@ fn migrations_are_idempotent_and_wal_enabled()
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("akmuxd.db");
     let s1 = DaemonStorage::open(&db_path).unwrap();
-    assert_eq!(s1.schema_version().unwrap(), 7);
+    assert_eq!(s1.schema_version().unwrap(), 8);
     drop(s1);
     let s2 = DaemonStorage::open(&db_path).unwrap();
-    assert_eq!(s2.schema_version().unwrap(), 7);
+    assert_eq!(s2.schema_version().unwrap(), 8);
 }
 
 #[test]

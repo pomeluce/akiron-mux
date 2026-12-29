@@ -21,7 +21,7 @@ impl WorkspaceState
         let mut attention_count = 0usize;
 
         for t in &self.threads {
-            if !self.enabled_agents.contains(&t.agent) {
+            if t.archived || !self.enabled_agents.contains(&t.agent) {
                 continue;
             }
             if t.attention != AttentionState::None {
@@ -129,14 +129,14 @@ impl WorkspaceState
         let q = query.trim().to_ascii_lowercase();
         let enabled = &self.enabled_agents;
         if q.is_empty() {
-            return self.threads.iter().filter(|t| enabled.contains(&t.agent)).take(10).cloned().collect();
+            return self.threads.iter().filter(|t| !t.archived && enabled.contains(&t.agent)).take(10).cloned().collect();
         }
         let group_names: HashMap<&str, &str> = self.session_groups.iter().map(|g| (g.id.as_str(), g.name.as_str())).collect();
         let proj_names: HashMap<&str, String> = self.projects.iter().map(|p| (p.id.as_str(), p.alias.clone().unwrap_or_else(|| p.name.clone()))).collect();
         self.threads
             .iter()
             .filter(|t| {
-                if !enabled.contains(&t.agent) {
+                if t.archived || !enabled.contains(&t.agent) {
                     return false;
                 }
                 t.title.to_ascii_lowercase().contains(&q)

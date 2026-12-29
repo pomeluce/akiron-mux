@@ -18,6 +18,7 @@ use self::primitives::OverlayPlacement;
 use crate::i18n::{self, Language};
 use crate::state::ToastLevel;
 use crate::theme::NeutralPalette;
+use crate::ui::overlay_types::BatchThreadActionKind;
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
 impl AkironMuxApp
@@ -103,6 +104,61 @@ impl AkironMuxApp
                                 this.state.push_toast(ToastLevel::Success, deleted_toast);
                             }
                             this.active_overlay = ActiveOverlay::None;
+                            cx.notify();
+                        }),
+                        cx,
+                    )
+                    .into_any_element(),
+                )
+            }
+            ActiveOverlay::ConfirmBatchThreadAction { action, scope_label, thread_ids } => {
+                let act = *action;
+                let ids = thread_ids.clone();
+                let count = ids.len();
+                let (title, body, danger) = match (lang, act) {
+                    (Language::ZhCn, BatchThreadActionKind::Archive) => (
+                        i18n::text(lang, "modal.batch_archive_threads"),
+                        format!("确定归档「{scope_label}」下的全部 {count} 个会话？归档后可在「设置 → 已归档的聊天」中查看、恢复或永久删除。"),
+                        false,
+                    ),
+                    (Language::English, BatchThreadActionKind::Archive) => (
+                        i18n::text(lang, "modal.batch_archive_threads"),
+                        format!("Archive all {count} conversation(s) in \"{scope_label}\"? You can view, restore, or delete them anytime in Settings → Archived Chats."),
+                        false,
+                    ),
+                    (Language::ZhCn, BatchThreadActionKind::Restore) => (
+                        i18n::text(lang, "modal.batch_restore_threads"),
+                        format!("确定恢复「{scope_label}」中的全部 {count} 个已归档会话？"),
+                        false,
+                    ),
+                    (Language::English, BatchThreadActionKind::Restore) => (
+                        i18n::text(lang, "modal.batch_restore_threads"),
+                        format!("Restore all {count} archived conversation(s) in \"{scope_label}\"?"),
+                        false,
+                    ),
+                    (Language::ZhCn, BatchThreadActionKind::Delete) => (
+                        i18n::text(lang, "modal.batch_delete_threads"),
+                        format!("确定永久删除「{scope_label}」下的全部 {count} 个会话？此操作将调用原生 Agent CLI 同步删除磁盘上的会话记录，无法恢复。"),
+                        true,
+                    ),
+                    (Language::English, BatchThreadActionKind::Delete) => (
+                        i18n::text(lang, "modal.batch_delete_threads"),
+                        format!(
+                            "Permanently delete all {count} conversation(s) in \"{scope_label}\"? This invokes the native Agent CLI to delete underlying sessions from disk and cannot be undone."
+                        ),
+                        true,
+                    ),
+                };
+                (
+                    OverlayPlacement::CenteredModal,
+                    self.overlay_confirm_styled(
+                        title,
+                        &body,
+                        danger,
+                        p,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::None;
+                            this.spawn_batch_thread_action(act, ids.clone(), cx);
                             cx.notify();
                         }),
                         cx,

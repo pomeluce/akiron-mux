@@ -155,4 +155,104 @@ impl AkironMuxApp
             })
             .detach();
     }
+
+    /// Executes batch thread archive / restore / permanent-delete off the GPUI render thread
+    /// so spawning native Agent CLI subprocesses (`codex archive/delete`, `agy conversations clean`)
+    /// never blocks UI interaction.
+    pub(in crate::ui) fn spawn_batch_thread_action(&mut self, action: crate::ui::overlay_types::BatchThreadActionKind, thread_ids: Vec<String>, cx: &mut Context<Self>)
+    {
+        if thread_ids.is_empty() {
+            return;
+        }
+        let Some(client) = self.state.active_client() else {
+            return;
+        };
+        let expected_host = self.state.active_host_id.clone();
+        cx.spawn(async move |this, cx| {
+            let results: Vec<(String, Result<(), RpcError>)> = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out = Vec::with_capacity(thread_ids.len());
+                    for tid in thread_ids {
+                        let req = match action {
+                            crate::ui::overlay_types::BatchThreadActionKind::Archive => RpcRequest::UpdateThreadMeta(Box::new(UpdateThreadMetaParams {
+                                thread_id: tid.clone(),
+                                title: None,
+                                pinned: None,
+                                archived: Some(true),
+                                permission_mode: None,
+                                model: None,
+                                reasoning_effort: None,
+                            })),
+                            crate::ui::overlay_types::BatchThreadActionKind::Restore => RpcRequest::UpdateThreadMeta(Box::new(UpdateThreadMetaParams {
+                                thread_id: tid.clone(),
+                                title: None,
+                                pinned: None,
+                                archived: Some(false),
+                                permission_mode: None,
+                                model: None,
+                                reasoning_effort: None,
+                            })),
+                            crate::ui::overlay_types::BatchThreadActionKind::Delete => RpcRequest::DeleteThread(DeleteThreadParams {
+                                thread_id: tid.clone(),
+                                delete_native: true,
+                            }),
+                        };
+                        let res = client.call(req).map(|_| ());
+                        out.push((tid, res));
+                    }
+                    out
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.state.active_host_id != expected_host {
+                    return;
+                }
+                let mut ok_count = 0usize;
+                let mut fail_count = 0usize;
+                let mut first_err: Option<RpcError> = None;
+                for (tid, res) in results {
+                    match res {
+                        Ok(()) => {
+                            ok_count += 1;
+                            match action {
+                                crate::ui::overlay_types::BatchThreadActionKind::Archive => app.state.apply_local_thread_meta_update(&tid, None, None, Some(true)),
+                                crate::ui::overlay_types::BatchThreadActionKind::Restore => app.state.apply_local_thread_meta_update(&tid, None, None, Some(false)),
+                                crate::ui::overlay_types::BatchThreadActionKind::Delete => app.state.apply_local_thread_deleted(&tid),
+                            }
+                        }
+                        Err(err) => {
+                            fail_count += 1;
+                            if first_err.is_none() {
+                                first_err = Some(err);
+                            }
+                        }
+                    }
+                }
+                let lang = app.state.language;
+                if ok_count > 0 && fail_count == 0 {
+                    let msg = match (lang, action) {
+                        (crate::i18n::Language::ZhCn, crate::ui::overlay_types::BatchThreadActionKind::Archive) => format!("已归档 {ok_count} 个会话"),
+                        (crate::i18n::Language::English, crate::ui::overlay_types::BatchThreadActionKind::Archive) => format!("Archived {ok_count} conversation(s)"),
+                        (crate::i18n::Language::ZhCn, crate::ui::overlay_types::BatchThreadActionKind::Restore) => format!("已恢复 {ok_count} 个会话"),
+                        (crate::i18n::Language::English, crate::ui::overlay_types::BatchThreadActionKind::Restore) => format!("Restored {ok_count} conversation(s)"),
+                        (crate::i18n::Language::ZhCn, crate::ui::overlay_types::BatchThreadActionKind::Delete) => format!("已永久删除 {ok_count} 个会话"),
+                        (crate::i18n::Language::English, crate::ui::overlay_types::BatchThreadActionKind::Delete) => {
+                            format!("Permanently deleted {ok_count} conversation(s)")
+                        }
+                    };
+                    app.state.push_toast(crate::state::ToastLevel::Success, msg);
+                } else if fail_count > 0 {
+                    let err_detail = first_err.as_ref().map(|e| crate::i18n::format_user_error(e, lang)).unwrap_or_default();
+                    let msg = match lang {
+                        crate::i18n::Language::ZhCn => format!("成功 {ok_count} 个，失败 {fail_count} 个：{err_detail}"),
+                        crate::i18n::Language::English => format!("{ok_count} succeeded, {fail_count} failed: {err_detail}"),
+                    };
+                    app.state.push_toast(crate::state::ToastLevel::Warning, msg);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }

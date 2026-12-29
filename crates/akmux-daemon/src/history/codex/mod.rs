@@ -96,9 +96,7 @@ impl NativeHistoryScanner
                                 }
                                 continue;
                             }
-                            if archived != 0 {
-                                continue;
-                            }
+                            let is_archived = archived != 0;
                             // Real Codex CLI builds leave `has_user_event = 0` on normal `cli`/`vscode` threads,
                             // so verify actual user content via title / first_user_message / preview / rollout file.
                             let path = PathBuf::from(&rollout_path);
@@ -113,11 +111,11 @@ impl NativeHistoryScanner
                             if !has_content {
                                 continue;
                             }
-                            rows.push((id, rollout_path, cwd, clean_title, clean_first, clean_preview, updated_epoch));
+                            rows.push((id, rollout_path, cwd, clean_title, clean_first, clean_preview, updated_epoch, is_archived));
                         }
                     }
 
-                    for (id, rollout_path, cwd, clean_title, clean_first, clean_preview, updated_epoch) in rows {
+                    for (id, rollout_path, cwd, clean_title, clean_first, clean_preview, updated_epoch, is_archived) in rows {
                         report.scanned_files += 1;
                         valid_ids.insert(id.clone());
                         let path = PathBuf::from(&rollout_path);
@@ -128,6 +126,16 @@ impl NativeHistoryScanner
                             native_session_id: id.clone(),
                         };
                         let existing_row = storage.get_native_history_row(&key).ok().flatten();
+                        // If Codex natively flipped a thread from archived -> unarchived externally,
+                        // propagate that unarchive to `thread_metadata` without touching AkironMux-only archives.
+                        if existing_row.as_ref().and_then(|p| p.native_archived) == Some(true) && !is_archived {
+                            if let Ok(Some(mut thr)) = storage.find_thread_by_native_key(&key) {
+                                if thr.archived {
+                                    thr.archived = false;
+                                    let _ = storage.upsert_thread(&thr, None, None);
+                                }
+                            }
+                        }
                         let resolved_title = index_titles
                             .get(&id)
                             .map(|(t, _)| t.clone())
@@ -142,7 +150,13 @@ impl NativeHistoryScanner
                             .filter(|u| !u.is_empty())
                             .unwrap_or_else(|| epoch_secs_to_rfc3339(updated_epoch));
                         if let Some(prev) = existing_row.as_ref() {
-                            if mtime_ns != 0 && prev.mtime_ns == mtime_ns && prev.size_bytes == size_bytes && prev.title == resolved_title && prev.updated_at == updated_at {
+                            if mtime_ns != 0
+                                && prev.mtime_ns == mtime_ns
+                                && prev.size_bytes == size_bytes
+                                && prev.title == resolved_title
+                                && prev.updated_at == updated_at
+                                && prev.native_archived == Some(is_archived)
+                            {
                                 report.skipped_unchanged += 1;
                                 continue;
                             }
@@ -161,6 +175,7 @@ impl NativeHistoryScanner
                             updated_at,
                             model: detected_model,
                             reasoning_effort: detected_effort,
+                            native_archived: Some(is_archived),
                         })?;
                     }
                     if scan_clean {
@@ -233,6 +248,7 @@ impl NativeHistoryScanner
                 updated_at,
                 model: detected_model,
                 reasoning_effort: detected_effort,
+                native_archived: None,
             });
         }
 

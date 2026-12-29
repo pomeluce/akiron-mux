@@ -291,8 +291,32 @@ impl DaemonEngine
                         }
                     }
                 }
-                if archived == Some(true) {
-                    self.pause_orphan_schedules_for_thread(&thread_id, "Bound thread was archived");
+                if let Some(next_archived) = archived {
+                    if next_archived {
+                        if let Some(session) = self.live_threads.lock().ok().and_then(|mut m| m.remove(&thread_id)).and_then(|s| s.session) {
+                            let _ = session.close().await;
+                        }
+                        self.cleanup_thread_mcp_servers(&thread_id);
+                        self.pause_orphan_schedules_for_thread(&thread_id, "Bound thread was archived");
+                    }
+                    if let Some(native_id) = summary.native_session_id.clone() {
+                        let key = NativeSessionKey {
+                            host_id: self.host_info.host_id.clone(),
+                            agent: summary.agent,
+                            native_session_id: native_id.clone(),
+                        };
+                        if let Some(adapter) = self.agents.get(summary.agent) {
+                            let native_synced = tokio::task::spawn_blocking(move || match adapter.history() {
+                                Some(hist) => hist.archive_session(&native_id, next_archived).unwrap_or(false),
+                                None => false,
+                            })
+                            .await
+                            .unwrap_or(false);
+                            if native_synced {
+                                let _ = self.storage.update_native_history_archived(&key, next_archived);
+                            }
+                        }
+                    }
                 }
                 self.decorate_live_summaries(std::slice::from_mut(&mut summary));
                 self.events.publish(RpcEvent::ThreadUpdated(summary));

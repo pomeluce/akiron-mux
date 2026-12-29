@@ -97,6 +97,18 @@ pub(super) const SETTINGS_SEARCH_INDEX: &[SettingSearchItem] = &[
         desc_en: "Re-index native CLI histories or restore hidden sessions",
         keywords: "history scan rescan restore hidden 历史 扫描 恢复 隐藏",
     },
+    // Archived Chats
+    SettingSearchItem {
+        section: SettingsSection::ArchivedChats,
+        browser_subpage: None,
+        plugins_tab: None,
+        icon: IconName::Archive,
+        title_zh: "已归档的聊天",
+        title_en: "Archived Chats",
+        desc_zh: "查看所有已归档会话，支持恢复到侧栏或永久删除",
+        desc_en: "View all archived conversations, restore to sidebar, or permanently delete",
+        keywords: "archive archived chats threads restore unarchive delete 归档 已归档 聊天 会话 恢复 删除",
+    },
     // Appearance
     SettingSearchItem {
         section: SettingsSection::Appearance,
@@ -328,6 +340,7 @@ pub(super) fn section_title(lang: Language, sec: SettingsSection) -> &'static st
 {
     match sec {
         SettingsSection::General => i18n::text(lang, "settings.general"),
+        SettingsSection::ArchivedChats => i18n::text(lang, "settings.archived_chats"),
         SettingsSection::Appearance => i18n::text(lang, "settings.appearance"),
         SettingsSection::Agents => i18n::text(lang, "settings.agents"),
         SettingsSection::Notifications => i18n::text(lang, "settings.notifications"),
@@ -351,6 +364,8 @@ mod tests
     {
         let perm = search_settings_items("审批权限");
         assert!(perm.iter().any(|it| it.section == SettingsSection::General));
+        let arch = search_settings_items("已归档");
+        assert!(arch.iter().any(|it| it.section == SettingsSection::ArchivedChats));
         let trans = search_settings_items("translucent");
         assert!(trans.iter().any(|it| it.section == SettingsSection::Appearance));
         let ext = search_settings_items("扩展程序");

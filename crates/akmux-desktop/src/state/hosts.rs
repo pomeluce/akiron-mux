@@ -236,6 +236,8 @@ impl WorkspaceState
         self.settings_provider_host_id = host_id.to_owned();
         self.skills_host_id = host_id.to_owned();
         self.active_thread = None;
+        self.archived_threads.clear();
+        self.archived_agent_filter = None;
         self.new_thread_draft = NewThreadDraft::default();
         self.drafts.clear();
         self.agent_models.clear();

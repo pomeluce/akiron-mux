@@ -222,9 +222,28 @@ impl AkironMuxApp
                         p,
                     )),
             )
-            // ---- Group 3: Native History & Diagnostics ----
+            // ---- Group 3: Archived Chats, Native History & Diagnostics ----
             .child(
                 self.settings_card(p)
+                    .child(self.setting_row(
+                        i18n::text(lang, "settings.archived_chats"),
+                        i18n::text(lang, "set.gen.archived_chats_desc"),
+                        self.secondary_btn(
+                            "btn-gen-manage-archived",
+                            &if self.state.archived_threads.is_empty() {
+                                i18n::text(lang, "set.gen.manage_archived").to_owned()
+                            } else {
+                                format!("{} ({})", i18n::text(lang, "set.gen.manage_archived"), self.state.archived_threads.len())
+                            },
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.state.open_settings(Some(SettingsSection::ArchivedChats));
+                                cx.notify();
+                            }),
+                        ),
+                        p,
+                    ))
+                    .child(self.setting_divider(p))
                     .child(self.setting_row(
                         i18n::text(lang, "set.gen.rescan_history"),
                         self.state.last_scan_summary.as_deref().unwrap_or(i18n::text(lang, "set.gen.rescan_history_desc")),

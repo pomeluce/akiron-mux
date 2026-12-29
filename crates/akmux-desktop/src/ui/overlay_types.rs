@@ -2,6 +2,15 @@
 
 use akmux_protocol::{AgentKind, MarketplaceCatalogItemDto, MarketplaceKind, SkillScope};
 
+/// Batch operation kind for `ActiveOverlay::ConfirmBatchThreadAction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchThreadActionKind
+{
+    Archive,
+    Restore,
+    Delete,
+}
+
 /// Single-slot window overlay stack (`SH-03`). At most one popover/modal is open at a time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ActiveOverlay
@@ -23,6 +32,16 @@ pub enum ActiveOverlay
     },
     ProjectSectionMenu
     {
+        anchor_key: String,
+    },
+    DiscoveredSectionMenu
+    {
+        anchor_key: String,
+    },
+    DiscoveredGroupMenu
+    {
+        cwd: String,
+        folder_name: String,
         anchor_key: String,
     },
     DiffScopeMenu
@@ -85,6 +104,12 @@ pub enum ActiveOverlay
         thread_id: String,
         title: String,
         delete_native: bool,
+    },
+    ConfirmBatchThreadAction
+    {
+        action: BatchThreadActionKind,
+        scope_label: String,
+        thread_ids: Vec<String>,
     },
     ComposerAttachMenu,
     ComposerProjectPicker,

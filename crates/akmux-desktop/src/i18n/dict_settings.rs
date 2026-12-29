@@ -5,9 +5,11 @@ use super::Language;
 pub(super) fn lookup(lang: Language, key: &str) -> Option<&'static str>
 {
     let val = match (lang, key) {
-        // ---- Settings Sections (11 ChatGPT + Orca/Paseo Aligned Sections) ----
+        // ---- Settings Sections (12 ChatGPT + Orca/Paseo Aligned Sections) ----
         (Language::ZhCn, "settings.general") => "常规",
         (Language::English, "settings.general") => "General",
+        (Language::ZhCn, "settings.archived_chats") => "已归档的聊天",
+        (Language::English, "settings.archived_chats") => "Archived Chats",
         (Language::ZhCn, "settings.appearance") => "外观",
         (Language::English, "settings.appearance") => "Appearance",
         (Language::ZhCn, "settings.agents") => "智能体",
@@ -106,6 +108,24 @@ pub(super) fn lookup(lang: Language, key: &str) -> Option<&'static str>
         (Language::English, "set.gen.keep_daemon_desc") => "Keep background schedules and remote E2EE host active after closing window",
         (Language::ZhCn, "set.gen.rescan_history") => "重新扫描原生 CLI 会话历史",
         (Language::English, "set.gen.rescan_history") => "Rescan native CLI history",
+        (Language::ZhCn, "set.gen.archived_chats_desc") => "查看、恢复或永久删除所有已归档的会话",
+        (Language::English, "set.gen.archived_chats_desc") => "View, restore, or permanently delete all archived conversations",
+        (Language::ZhCn, "set.gen.manage_archived") => "管理",
+        (Language::English, "set.gen.manage_archived") => "Manage",
+        (Language::ZhCn, "set.arch.subtitle") => "查看所有已归档会话并执行恢复或删除。支持原生归档的 Agent CLI（如 Codex）会自动同步，其他 Agent 仅在 AkironMux 内归档。",
+        (Language::English, "set.arch.subtitle") => {
+            "View, restore, or delete archived conversations. Agents with native CLI archive support (such as Codex) sync automatically; others are archived within AkironMux."
+        }
+        (Language::ZhCn, "set.arch.empty") => "当前主机暂无已归档的聊天。",
+        (Language::English, "set.arch.empty") => "No archived conversations on this Host.",
+        (Language::ZhCn, "set.arch.restore") => "恢复",
+        (Language::English, "set.arch.restore") => "Restore",
+        (Language::ZhCn, "set.arch.restore_all") => "全部恢复",
+        (Language::English, "set.arch.restore_all") => "Restore all",
+        (Language::ZhCn, "set.arch.delete_all") => "全部删除",
+        (Language::English, "set.arch.delete_all") => "Delete all",
+        (Language::ZhCn, "set.arch.native_synced") => "同步原生归档",
+        (Language::English, "set.arch.native_synced") => "Native archive",
         (Language::ZhCn, "set.gen.rescan_history_desc") => "扫描已启用 Agent 的原生会话记录（与 resume 对齐）",
         (Language::English, "set.gen.rescan_history_desc") => "Scan enabled Agents' resume-aligned native sessions",
         (Language::ZhCn, "set.gen.scan_now") => "立即扫描",

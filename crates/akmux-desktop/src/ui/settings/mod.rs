@@ -8,6 +8,7 @@
 
 mod agents;
 mod appearance;
+mod archived;
 mod browser;
 mod code_review;
 mod general;
@@ -46,7 +47,7 @@ impl AkironMuxApp
     pub(in crate::ui) fn render_settings_view(&self, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
     {
         let lang = self.state.language;
-        let sections: [(SettingsSection, IconName, &str); 11] = [
+        let sections: [(SettingsSection, IconName, &str); 12] = [
             (SettingsSection::General, IconName::Settings, i18n::text(lang, "settings.general")),
             (SettingsSection::Appearance, IconName::Palette, i18n::text(lang, "settings.appearance")),
             (SettingsSection::Agents, IconName::Bot, i18n::text(lang, "settings.agents")),
@@ -57,6 +58,7 @@ impl AkironMuxApp
             (SettingsSection::ModelsAndProviders, IconName::SlidersHorizontal, i18n::text(lang, "settings.providers")),
             (SettingsSection::Connections, IconName::Terminal, i18n::text(lang, "settings.connections")),
             (SettingsSection::CodeReview, IconName::Code, i18n::text(lang, "settings.code_review")),
+            (SettingsSection::ArchivedChats, IconName::Archive, i18n::text(lang, "settings.archived_chats")),
             (SettingsSection::Worktrees, IconName::GitBranch, i18n::text(lang, "settings.worktrees")),
         ];
 
@@ -202,6 +204,7 @@ impl AkironMuxApp
         } else {
             match self.state.settings_section {
                 SettingsSection::General => self.render_settings_general(p, cx).into_any_element(),
+                SettingsSection::ArchivedChats => self.render_settings_archived(p, cx).into_any_element(),
                 SettingsSection::Appearance => self.render_settings_appearance(p, cx).into_any_element(),
                 SettingsSection::Agents => self.render_settings_agents(p, cx).into_any_element(),
                 SettingsSection::Notifications => self.render_settings_notifications(p, cx).into_any_element(),

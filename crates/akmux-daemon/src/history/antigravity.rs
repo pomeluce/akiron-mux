@@ -152,6 +152,7 @@ impl NativeHistoryScanner
                             updated_at: resolved_updated,
                             model: None,
                             reasoning_effort: None,
+                            native_archived: None,
                         };
                         storage.upsert_native_history_row(&row)?;
                     }
@@ -159,13 +160,24 @@ impl NativeHistoryScanner
             }
         }
 
-        // Fallback: scan `brain/<uuid>/.system_generated/logs/transcript.jsonl` ONLY for dirs
-        // not present in `conversation_summaries.db` AND containing an explicit user turn.
+        // Fallback: scan `brain/<uuid>/.system_generated/logs/transcript.jsonl` ONLY when:
+        // - `conversation_summaries.db` is absent/unreadable, OR
+        // - a matching `conversations/<uuid>.db` / `.pb` live conversation file still exists.
+        // Never resurrect orphaned `brain/<uuid>` directories left behind by `agy conversations clean`
+        // (which removes the DB row & `conversations/<uuid>.db` while leaving `brain/<uuid>` on disk).
+        let conversations_dir = self.roots.agy_home.join("conversations");
+        let db_authoritative = db_path.is_file() && db_scan_ok;
         if let Ok(entries) = fs::read_dir(&brain_dir) {
             for entry in entries.flatten() {
                 let id = entry.file_name().to_string_lossy().into_owned();
                 if seen_ids.contains(&id) || !entry.path().is_dir() {
                     continue;
+                }
+                if db_authoritative {
+                    let has_conv_file = conversations_dir.join(format!("{id}.db")).is_file() || conversations_dir.join(format!("{id}.pb")).is_file();
+                    if !has_conv_file {
+                        continue;
+                    }
                 }
                 let transcript = entry.path().join(".system_generated").join("logs").join("transcript.jsonl");
                 if !transcript.is_file() {
@@ -213,6 +225,7 @@ impl NativeHistoryScanner
                     updated_at: resolved_updated,
                     model: None,
                     reasoning_effort: None,
+                    native_archived: None,
                 })?;
             }
         }

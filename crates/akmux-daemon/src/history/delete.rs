@@ -7,16 +7,24 @@ use akmux_protocol::*;
 
 use super::{collect_jsonl_files, NativeHistoryRoots};
 
-/// Permanently deletes a native CLI session using each Agent's official deletion mechanism:
-/// - **Codex**: `codex delete --force <uuid>` (removes both `state_5.sqlite` row and rollout `.jsonl`)
-/// - **Antigravity**: `agy conversations clean --yes <conversation_id>`
-/// - **Pi**: removes the strictly confined `<timestamp>_<uuid>.jsonl` file inside `~/.pi/agent/sessions/`
-pub fn delete_native_session(agent: AgentKind, native_session_id: &str, source_path: Option<&str>, roots: &NativeHistoryRoots) -> Result<(), RpcError>
+/// Validates a native session identifier before passing it to CLI tools or filesystem paths.
+pub(super) fn validate_native_session_id(native_session_id: &str) -> Result<&str, RpcError>
 {
     let sid = native_session_id.trim();
     if sid.is_empty() || sid.len() > 128 || sid.starts_with('-') || sid.contains("..") || !sid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
         return Err(RpcError::new(RpcErrorCode::InvalidRequest, "invalid native session id"));
     }
+    Ok(sid)
+}
+
+/// Permanently deletes a native CLI session using each Agent's official deletion mechanism:
+/// - **Codex**: `codex delete --force <uuid>` (removes both `state_5.sqlite` row and rollout `.jsonl`)
+/// - **Antigravity**: `agy conversations clean --yes <conversation_id>` + cleanup of any leftover
+///   confined `brain/<conversation_id>` directory that `agy conversations clean` leaves behind
+/// - **Pi**: removes the strictly confined `<timestamp>_<uuid>.jsonl` file inside `~/.pi/agent/sessions/`
+pub fn delete_native_session(agent: AgentKind, native_session_id: &str, source_path: Option<&str>, roots: &NativeHistoryRoots) -> Result<(), RpcError>
+{
+    let sid = validate_native_session_id(native_session_id)?;
 
     match agent {
         AgentKind::Codex => {
@@ -47,11 +55,13 @@ pub fn delete_native_session(agent: AgentKind, native_session_id: &str, source_p
             let output = run_command_with_timeout(cmd, std::time::Duration::from_secs(15))
                 .map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to run `agy conversations clean`: {e}")))?;
             if output.status.success() {
+                let _ = remove_agy_orphan_brain_dir(sid, &roots.agy_home);
                 return Ok(());
             }
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             let lower = stderr.to_ascii_lowercase();
             if lower.contains("not found") || lower.contains("no conversation") || lower.contains("0 conversation") {
+                let _ = remove_agy_orphan_brain_dir(sid, &roots.agy_home);
                 return Ok(());
             }
             Err(RpcError::new(
@@ -67,7 +77,35 @@ pub fn delete_native_session(agent: AgentKind, native_session_id: &str, source_p
     }
 }
 
-fn run_command_with_timeout(mut cmd: std::process::Command, timeout: std::time::Duration) -> Result<std::process::Output, String>
+/// Removes an orphaned `<agy_home>/brain/<conversation_id>` directory left behind by
+/// `agy conversations clean`, strictly confined as a direct non-symlink child of `brain/`.
+pub(super) fn remove_agy_orphan_brain_dir(session_id: &str, agy_home: &Path) -> Result<(), RpcError>
+{
+    let sid = validate_native_session_id(session_id)?;
+    let brain_root = agy_home.join("brain");
+    if !brain_root.is_dir() {
+        return Ok(());
+    }
+    let candidate = brain_root.join(sid);
+    let Ok(meta) = fs::symlink_metadata(&candidate) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(RpcError::new(RpcErrorCode::Unauthorized, "refusing to delete non-directory Antigravity brain path"));
+    }
+    let canon_root = fs::canonicalize(&brain_root).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+    let canon_target = fs::canonicalize(&candidate).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+    if canon_target.parent() != Some(canon_root.as_path()) || canon_target.file_name().and_then(|n| n.to_str()) != Some(sid) {
+        return Err(RpcError::new(
+            RpcErrorCode::Unauthorized,
+            "Antigravity brain directory escapes brain root or does not match session_id",
+        ));
+    }
+    fs::remove_dir_all(&canon_target).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to remove Antigravity brain directory: {e}")))?;
+    Ok(())
+}
+
+pub(super) fn run_command_with_timeout(mut cmd: std::process::Command, timeout: std::time::Duration) -> Result<std::process::Output, String>
 {
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

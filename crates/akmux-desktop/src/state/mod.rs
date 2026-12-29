@@ -59,6 +59,8 @@ pub struct WorkspaceState
     pub session_groups: Vec<SessionGroup>,
     pub projects: Vec<Project>,
     pub threads: Vec<ThreadSummary>,
+    pub archived_threads: Vec<ThreadSummary>,
+    pub archived_agent_filter: Option<AgentKind>,
     pub active_thread: Option<Thread>,
     pub new_thread_draft: NewThreadDraft,
     pub drafts: HashMap<ThreadId, ComposerDraft>,
@@ -323,6 +325,8 @@ impl WorkspaceState
             session_groups: Vec::new(),
             projects: Vec::new(),
             threads: Vec::new(),
+            archived_threads: Vec::new(),
+            archived_agent_filter: None,
             active_thread: None,
             new_thread_draft: NewThreadDraft {
                 agent: None,

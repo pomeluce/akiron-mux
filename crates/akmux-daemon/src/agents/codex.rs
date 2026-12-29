@@ -9,7 +9,7 @@ use akmux_protocol::*;
 use super::traits::{AgentAdapter, AgentCatalogCapability, AgentHistoryCapability, AgentMcpConfigCapability, AgentSessionLockCapability, AgentSkillConfigCapability};
 use crate::drivers::codex::CodexAppServerDriver;
 use crate::drivers::AgentDriver;
-use crate::history::{delete_native_session, rename_native_session, NativeHistoryRoots, NativeHistoryScanner, NativeSessionBundle, ScanReport};
+use crate::history::{archive_native_session, delete_native_session, rename_native_session, NativeHistoryRoots, NativeHistoryScanner, NativeSessionBundle, ScanReport};
 use crate::session_lock::{detect_external_session_lock, ExternalSessionLock};
 use crate::storage::{DaemonStorage, StorageResult};
 
@@ -116,6 +116,11 @@ impl AgentHistoryCapability for CodexAgentAdapter
     fn rename_session(&self, native_session_id: &str, new_title: &str, source_path: Option<&str>) -> Result<(), RpcError>
     {
         rename_native_session(AgentKind::Codex, native_session_id, new_title, source_path, &self.roots)
+    }
+
+    fn archive_session(&self, native_session_id: &str, archived: bool) -> Result<bool, RpcError>
+    {
+        archive_native_session(AgentKind::Codex, native_session_id, archived, &self.roots)
     }
 
     fn delete_session(&self, native_session_id: &str, source_path: Option<&str>) -> Result<(), RpcError>

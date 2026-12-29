@@ -18,6 +18,17 @@ impl DaemonStorage
         Ok(())
     }
 
+    pub fn update_native_history_archived(&self, key: &NativeSessionKey, native_archived: bool) -> StorageResult<()>
+    {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE native_history_index SET native_archived = ?4
+             WHERE host_id = ?1 AND agent = ?2 AND native_session_id = ?3",
+            params![key.host_id, key.agent.key(), key.native_session_id, i64::from(native_archived)],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_native_history_row(&self, key: &NativeSessionKey) -> StorageResult<()>
     {
         let conn = self.lock()?;
@@ -50,8 +61,8 @@ impl DaemonStorage
         conn.execute(
             "INSERT INTO native_history_index (
                 host_id, agent, native_session_id, source_path, mtime_ns, size_bytes,
-                title, cwd, preview, subagent_count, updated_at, model, reasoning_effort
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                title, cwd, preview, subagent_count, updated_at, model, reasoning_effort, native_archived
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(host_id, agent, native_session_id) DO UPDATE SET
                 source_path = excluded.source_path,
                 mtime_ns = excluded.mtime_ns,
@@ -62,7 +73,8 @@ impl DaemonStorage
                 subagent_count = excluded.subagent_count,
                 updated_at = excluded.updated_at,
                 model = COALESCE(excluded.model, native_history_index.model),
-                reasoning_effort = COALESCE(excluded.reasoning_effort, native_history_index.reasoning_effort)",
+                reasoning_effort = COALESCE(excluded.reasoning_effort, native_history_index.reasoning_effort),
+                native_archived = COALESCE(excluded.native_archived, native_history_index.native_archived)",
             params![
                 row.key.host_id,
                 row.key.agent.key(),
@@ -77,6 +89,7 @@ impl DaemonStorage
                 row.updated_at,
                 row.model,
                 row.reasoning_effort,
+                row.native_archived.map(i64::from),
             ],
         )?;
         Ok(())
@@ -88,7 +101,7 @@ impl DaemonStorage
         Ok(conn
             .query_row(
                 "SELECT host_id, agent, native_session_id, source_path, mtime_ns, size_bytes,
-                        title, cwd, preview, subagent_count, updated_at, model, reasoning_effort
+                        title, cwd, preview, subagent_count, updated_at, model, reasoning_effort, native_archived
                  FROM native_history_index
                  WHERE host_id = ?1 AND agent = ?2 AND native_session_id = ?3",
                 params![key.host_id, key.agent.key(), key.native_session_id],
@@ -113,6 +126,7 @@ impl DaemonStorage
                         updated_at: r.get(10)?,
                         model: r.get(11)?,
                         reasoning_effort: r.get(12)?,
+                        native_archived: r.get::<_, Option<i64>>(13)?.map(|v| v != 0),
                     }))
                 },
             )
@@ -125,7 +139,7 @@ impl DaemonStorage
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT host_id, agent, native_session_id, source_path, mtime_ns, size_bytes,
-                    title, cwd, preview, subagent_count, updated_at, model, reasoning_effort
+                    title, cwd, preview, subagent_count, updated_at, model, reasoning_effort, native_archived
              FROM native_history_index WHERE host_id = ?1 ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map(params![host_id], |r| {
@@ -149,6 +163,7 @@ impl DaemonStorage
                 updated_at: r.get(10)?,
                 model: r.get(11)?,
                 reasoning_effort: r.get(12)?,
+                native_archived: r.get::<_, Option<i64>>(13)?.map(|v| v != 0),
             }))
         })?;
         let mut out = Vec::new();

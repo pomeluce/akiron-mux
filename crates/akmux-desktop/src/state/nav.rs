@@ -211,7 +211,14 @@ impl WorkspaceState
         }
         self.shell_mode = ShellMode::Settings;
         match self.settings_section {
-            SettingsSection::General | SettingsSection::CodeReview => {
+            SettingsSection::General => {
+                let _ = self.refresh_host_workspace_settings();
+                let _ = self.refresh_archived_threads();
+            }
+            SettingsSection::ArchivedChats => {
+                let _ = self.refresh_archived_threads();
+            }
+            SettingsSection::CodeReview => {
                 let _ = self.refresh_host_workspace_settings();
             }
             SettingsSection::Appearance | SettingsSection::KeyboardShortcuts => {}

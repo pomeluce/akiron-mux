@@ -4,15 +4,11 @@ use akmux_protocol::{SlashCommandInfo, SlashCommandSource};
 
 use super::Language;
 
-/// Returns localized display name for built-in & workspace slash commands (ChatGPT style:
-/// e.g. typing `/compact` matches and shows `/压缩上下文` in `zh-CN`), while preserving
-/// user-authored Skill / Extension / PromptTemplate names verbatim.
-pub fn slash_command_display_name(lang: Language, cmd: &SlashCommandInfo) -> String
+/// Looks up the localized display name for a known built-in or workspace slash command
+/// (without leading `/`), e.g. `"compact"` -> `Some("压缩上下文")` in `zh-CN`.
+pub fn localized_builtin_command_name(lang: Language, raw_cmd: &str) -> Option<&'static str>
 {
-    if matches!(cmd.source, SlashCommandSource::Skill | SlashCommandSource::Extension | SlashCommandSource::PromptTemplate) {
-        return cmd.name.clone();
-    }
-    let localized = match (lang, cmd.name.to_ascii_lowercase().as_str()) {
+    match (lang, raw_cmd.trim().trim_start_matches('/').to_ascii_lowercase().as_str()) {
         (Language::ZhCn, "new") => Some("新建对话"),
         (Language::English, "new") => Some("New chat"),
         (Language::ZhCn, "compact") => Some("压缩上下文"),
@@ -56,8 +52,18 @@ pub fn slash_command_display_name(lang: Language, cmd: &SlashCommandInfo) -> Str
         (Language::ZhCn, "schedule") => Some("定时任务"),
         (Language::English, "schedule") => Some("Schedule task"),
         _ => None,
-    };
-    localized.map(ToOwned::to_owned).unwrap_or_else(|| cmd.name.clone())
+    }
+}
+
+/// Returns localized display name for built-in & workspace slash commands (ChatGPT style:
+/// e.g. typing `/compact` matches and shows `/压缩上下文` in `zh-CN`), while preserving
+/// user-authored Skill / Extension / PromptTemplate names verbatim.
+pub fn slash_command_display_name(lang: Language, cmd: &SlashCommandInfo) -> String
+{
+    if matches!(cmd.source, SlashCommandSource::Skill | SlashCommandSource::Extension | SlashCommandSource::PromptTemplate) {
+        return cmd.name.clone();
+    }
+    localized_builtin_command_name(lang, &cmd.name).map(ToOwned::to_owned).unwrap_or_else(|| cmd.name.clone())
 }
 
 /// Returns localized description for Agent built-in & Workspace slash commands while

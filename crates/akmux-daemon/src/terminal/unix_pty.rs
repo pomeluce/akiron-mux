@@ -27,13 +27,15 @@ pub(super) fn spawn_unix_pty(
 {
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
-    let ws = libc::winsize {
+    let mut ws = libc::winsize {
         ws_row: rows as libc::c_ushort,
         ws_col: cols as libc::c_ushort,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &ws) };
+    // macOS `libc::openpty` takes `*mut libc::winsize` while glibc takes `*const libc::winsize`.
+    #[allow(clippy::unnecessary_mut_passed)]
+    let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws) };
     if rc != 0 {
         return Err(RpcError::new(RpcErrorCode::Internal, format!("openpty failed: {}", std::io::Error::last_os_error())));
     }

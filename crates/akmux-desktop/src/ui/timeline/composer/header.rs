@@ -70,6 +70,20 @@ impl AkironMuxApp
                                 .min_w_0()
                                 .child(
                                     div()
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .rounded_md()
+                                        .flex_shrink_0()
+                                        .bg(rgb(p.sidebar_bg))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icons::lucide(row.icon, 11., if row.icon_accent { p.accent_bg } else { p.text_secondary })),
+                                )
+                                .child(
+                                    div()
                                         .text_sm()
                                         .font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                         .text_color(rgb(p.text_primary))

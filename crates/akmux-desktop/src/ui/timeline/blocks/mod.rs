@@ -3,6 +3,7 @@
 mod activity;
 mod edited_files;
 mod status_cards;
+mod user_message;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
@@ -29,84 +30,7 @@ impl AkironMuxApp
                 text,
                 attachments,
                 browser_annotations,
-            } => {
-                let text_for_copy = text.clone();
-                let mut chips = div().flex().flex_wrap().gap_1();
-                for a in attachments {
-                    chips = chips.child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(rgb(p.card_bg))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(rgb(p.text_secondary))
-                            .child(lucide(IconName::Paperclip, 11., p.text_secondary))
-                            .child(a.file_name.clone()),
-                    );
-                }
-                for b in browser_annotations {
-                    chips = chips.child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(rgb(p.card_bg))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(rgb(p.text_secondary))
-                            .child(lucide(IconName::Crosshair, 11., p.text_secondary))
-                            .child(b.selector.clone()),
-                    );
-                }
-                let has_chips = !attachments.is_empty() || !browser_annotations.is_empty();
-
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap_1()
-                    .child(
-                        div()
-                            .max_w(px(580.))
-                            .px_4()
-                            .py_2p5()
-                            .rounded_2xl()
-                            .bg(rgb(p.active_bg))
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .when(has_chips, |el| el.child(chips))
-                            .child(
-                                div()
-                                    .text_color(rgb(p.text_primary))
-                                    .child(self.render_markdown_view(SharedString::from(format!("user-md-{id}")), text.clone(), p, cx)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("copy-user-{id}")))
-                            .px_1p5()
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(rgb(p.text_secondary))
-                            .hover(|s| s.text_color(rgb(p.text_primary)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_to_clipboard(text_for_copy.clone(), copied_msg, cx);
-                            }))
-                            .child(i18n::text(lang, "timeline.copy")),
-                    )
-                    .into_any_element()
-            }
+            } => self.render_user_message_block(thread_id, id, text, attachments, browser_annotations, copied_msg, p, cx),
             TimelineDisplayBlock::CompactDivider {
                 id,
                 status,

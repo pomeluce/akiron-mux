@@ -9,12 +9,14 @@ mod approval_draft;
 mod footer;
 mod header;
 mod locked;
+mod prompt_history;
 mod question_card;
 mod question_draft;
 mod queued_bar;
 mod triggers;
 
 pub(crate) use approval_draft::{compact_single_line, localized_approval_resolution_label, ApprovalCardDraft};
+pub(crate) use prompt_history::ComposerHistoryNavigator;
 pub(crate) use question_draft::QuestionCardDraft;
 
 use akmux_protocol::*;
@@ -27,9 +29,31 @@ use crate::i18n;
 use crate::theme::NeutralPalette;
 use crate::ui::{icons, AkironMuxApp};
 
+pub(in crate::ui::timeline) fn command_icon_for_name(cmd_name: &str) -> IconName
+{
+    match cmd_name.trim().trim_start_matches('/').to_ascii_lowercase().as_str() {
+        "compact" => IconName::ChevronsDownUp,
+        "new" | "clear" => IconName::Plus,
+        "fork" | "clone" => IconName::GitBranch,
+        "model" | "thinking" | "effort" => IconName::Cpu,
+        "name" | "rename" => IconName::Pencil,
+        "reload" => IconName::RotateCw,
+        "files" => IconName::Folder,
+        "diff" | "review" => IconName::Diff,
+        "browser" => IconName::Globe,
+        "terminal" => IconName::SquareTerminal,
+        "side" => IconName::MessageSquare,
+        "schedule" => IconName::Clock,
+        "plan" | "goal" | "boost" | "grill-me" | "learn" => IconName::Sparkles,
+        _ => IconName::SquareTerminal,
+    }
+}
+
 pub(in crate::ui::timeline::composer) fn token_icon_for_id(id: &str) -> IconName
 {
-    if id.starts_with("skill:") {
+    if let Some(cmd) = id.strip_prefix("cmd:") {
+        command_icon_for_name(cmd)
+    } else if id.starts_with("skill:") {
         IconName::Sparkles
     } else if id.starts_with("git:") {
         IconName::Diff
@@ -94,33 +118,36 @@ impl AkironMuxApp
         let chips_bar = self.render_composer_chips_bar(p, cx);
         let draft_top_shelf = self.render_draft_top_shelf(p, cx);
 
-        // Clean inline capsule token renderer for `$skill` / `@file` / `#ref` (`#12`: WYSIWYG removed)
+        // Clean inline capsule token renderer for `/command`, `$skill`, `@file`, `#ref` (`#2`, `#12`)
         let composer_textarea = Textarea::new(&self.composer_input).bordered(false).appearance(false).token(move |ctx, _, _| {
             let id_str = ctx.token().id().as_ref();
             let icon = token_icon_for_id(id_str);
             let is_skill = id_str.starts_with("skill:");
+            let is_cmd = id_str.starts_with("cmd:");
             let pill_bg = if ctx.is_selected() {
                 rgb(p.active_bg)
-            } else if is_skill {
+            } else if is_skill || is_cmd {
                 rgb(p.hover_bg)
             } else {
                 rgb(p.sidebar_bg)
             };
+            let icon_color = if is_skill || is_cmd { p.accent_bg } else { p.text_secondary };
+            let border_color = if ctx.is_selected() || is_cmd || is_skill { rgb(p.border_strong) } else { rgb(p.border) };
             div()
                 .flex()
                 .items_center()
                 .gap_1()
-                .px_1p5()
+                .px_2()
                 .h(ctx.line_height())
                 .max_w(ctx.available_width())
                 .rounded_md()
                 .bg(pill_bg)
                 .border_1()
-                .border_color(if ctx.is_selected() { rgb(p.border_strong) } else { rgb(p.border) })
+                .border_color(border_color)
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.text_primary))
-                .child(icons::lucide(icon, 11., p.text_secondary))
+                .child(icons::lucide(icon, 11., icon_color))
                 .child(div().min_w_0().truncate().child(ctx.token().label().clone()))
                 .into_any_element()
         });
@@ -131,17 +158,20 @@ impl AkironMuxApp
             .mx_auto()
             .flex()
             .flex_col()
-            // Capture GPUI Input actions BEFORE Textarea consumes Up/Down/Tab/Enter/Esc (`5`, `#2`)!
+            // Capture GPUI Input actions BEFORE Textarea consumes Up/Down/Tab/Enter/Esc (`5`, `#2`, `#4`)!
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 let handled = this.step_trigger_selection(-1, cx)
                     || (this.composer_input.read(cx).value().trim().is_empty() && this.step_floating_interaction_card(-1, cx))
-                    || this.try_recall_queued_turn_on_up(false, window, cx);
+                    || this.try_recall_queued_turn_on_up(false, window, cx)
+                    || this.try_step_composer_history(-1, window, cx);
                 if handled {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                let handled = this.step_trigger_selection(1, cx) || (this.composer_input.read(cx).value().trim().is_empty() && this.step_floating_interaction_card(1, cx));
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                let handled = this.step_trigger_selection(1, cx)
+                    || (this.composer_input.read(cx).value().trim().is_empty() && this.step_floating_interaction_card(1, cx))
+                    || this.try_step_composer_history(1, window, cx);
                 if handled {
                     cx.stop_propagation();
                 }

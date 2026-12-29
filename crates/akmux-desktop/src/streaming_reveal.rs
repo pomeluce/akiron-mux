@@ -17,6 +17,7 @@ pub struct StreamingRevealState
 {
     thread_id: Option<String>,
     revealed_bytes: HashMap<(TurnId, String), usize>,
+    has_lagging: bool,
 }
 
 impl StreamingRevealState
@@ -25,11 +26,12 @@ impl StreamingRevealState
     {
         self.thread_id = None;
         self.revealed_bytes.clear();
+        self.has_lagging = false;
     }
 
     pub fn has_pending(&self) -> bool
     {
-        !self.revealed_bytes.is_empty()
+        self.has_lagging
     }
 
     /// Returns a compact signature of current revealed lengths so timeline cache invalidates
@@ -60,6 +62,7 @@ impl StreamingRevealState
             }
         }
         if reduce_motion {
+            self.has_lagging = false;
             if !self.revealed_bytes.is_empty() {
                 self.revealed_bytes.clear();
                 return true;
@@ -67,13 +70,17 @@ impl StreamingRevealState
             return changed;
         }
         let Some(last_turn) = turns.last() else {
+            self.has_lagging = false;
             if !self.revealed_bytes.is_empty() {
                 self.revealed_bytes.clear();
                 return true;
             }
             return changed;
         };
-        if last_turn.status != TurnStatus::Running {
+        // Keep revealed offsets across `WaitingApproval` so resuming the turn after an approval
+        // never replays already-shown text from byte 0 (`#1`). Clear only on terminal/non-active states.
+        if !matches!(last_turn.status, TurnStatus::Running | TurnStatus::WaitingApproval) {
+            self.has_lagging = false;
             if !self.revealed_bytes.is_empty() {
                 self.revealed_bytes.clear();
                 return true;
@@ -82,6 +89,7 @@ impl StreamingRevealState
         }
 
         let mut active_keys = Vec::new();
+        let mut any_lagging = false;
 
         for item in &last_turn.items {
             let (item_id, full_text) = match item {
@@ -119,6 +127,9 @@ impl StreamingRevealState
             };
             let next_byte = advance_chars_byte(full_text, cur_safe, step_chars);
             self.revealed_bytes.insert(key, next_byte);
+            if next_byte < target_len {
+                any_lagging = true;
+            }
             if next_byte != cur {
                 changed = true;
             }
@@ -129,11 +140,12 @@ impl StreamingRevealState
         if self.revealed_bytes.len() != before_len {
             changed = true;
         }
+        self.has_lagging = any_lagging;
         changed
     }
 
     /// Builds timeline display blocks, slicing only actively lagging streaming items in the
-    /// running tail turn so historical turns incur zero extra cloning.
+    /// active tail turn so historical turns incur zero extra cloning.
     pub fn build_display_blocks(&self, turns: &[Turn], mode: ActivityDisplayMode, lang: Language) -> Vec<TimelineDisplayBlock>
     {
         if self.revealed_bytes.is_empty() {
@@ -142,7 +154,7 @@ impl StreamingRevealState
         let Some(last) = turns.last() else {
             return Vec::new();
         };
-        if last.status != TurnStatus::Running {
+        if !matches!(last.status, TurnStatus::Running | TurnStatus::WaitingApproval) {
             return build_thread_display_blocks(turns, mode, lang);
         }
         let mut adjusted_last = last.clone();
@@ -253,5 +265,54 @@ mod tests
         turn.status = TurnStatus::Completed;
         assert!(reveal2.step_for_thread("thr-1", std::slice::from_ref(&turn), false));
         assert!(!reveal2.has_pending());
+    }
+
+    #[test]
+    fn approval_pause_and_resume_never_replays_already_revealed_text()
+    {
+        let mut reveal = StreamingRevealState::default();
+        let initial = "前半段已经流式输出完成的分析内容。".repeat(2);
+        let initial_len = initial.len();
+        let mut turn = Turn {
+            id: "t-apr".into(),
+            status: TurnStatus::Running,
+            started_at: "2026-12-29T00:00:00Z".into(),
+            completed_at: None,
+            items: vec![CanonicalTimelineItem::AssistantMarkdown {
+                id: "m1".into(),
+                markdown: initial.clone(),
+            }],
+            error: None,
+        };
+
+        // Stream initial content to 100%.
+        while reveal.step_for_thread("thr-1", std::slice::from_ref(&turn), false) {}
+        assert!(!reveal.has_pending());
+
+        // Turn pauses on tool approval (`WaitingApproval`): revealed state MUST stay intact.
+        turn.status = TurnStatus::WaitingApproval;
+        assert!(!reveal.step_for_thread("thr-1", std::slice::from_ref(&turn), false));
+        assert!(!reveal.has_pending());
+
+        // User approves and turn resumes (`Running`) with new text appended + a second block.
+        turn.status = TurnStatus::Running;
+        if let CanonicalTimelineItem::AssistantMarkdown { markdown, .. } = &mut turn.items[0] {
+            markdown.push_str("审批通过后新追加的后续输出内容。".repeat(2).as_str());
+        }
+        turn.items.push(CanonicalTimelineItem::AssistantMarkdown {
+            id: "m2".into(),
+            markdown: "第二段审批后新生成的回复。".repeat(2),
+        });
+
+        assert!(reveal.step_for_thread("thr-1", std::slice::from_ref(&turn), false));
+        let blocks = reveal.build_display_blocks(std::slice::from_ref(&turn), ActivityDisplayMode::default(), Language::ZhCn);
+        let first_len = match &blocks[0] {
+            TimelineDisplayBlock::AssistantMarkdown { markdown, .. } => markdown.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(
+            first_len > initial_len,
+            "already-revealed prefix ({initial_len} bytes) must NEVER restart from 0 after approval; got {first_len}"
+        );
     }
 }

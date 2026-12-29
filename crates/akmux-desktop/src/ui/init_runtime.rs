@@ -27,6 +27,7 @@ impl AkironMuxApp
                     let c = s.cursor().min(t.len());
                     (t, c)
                 };
+                this.composer_history.on_text_changed(&updated_text);
                 this.sync_trigger_selection_for_text(&updated_text, updated_cursor);
                 if let Some((ActiveTrigger::Mention { query, .. }, _)) = crate::composer_triggers::detect_active_trigger_at(&updated_text, updated_cursor) {
                     let _ = this.state.search_workspace_files(&query);

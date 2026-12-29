@@ -2,7 +2,7 @@
   "expo": {
     "name": "AkironMux",
     "slug": "akmux-mobile",
-    "version": "3.0.6",
+    "version": "3.0.7",
     "scheme": "akmux",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",

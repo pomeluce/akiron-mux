@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 pub use super::overlay_types::ActiveOverlay;
 use super::subdomains::{BrowserSettingsUi, ProviderWorkbenchUi, ScheduleEditorUi, SkillEditorUi};
-use super::timeline::{ApprovalCardDraft, QuestionCardDraft};
+use super::timeline::{ApprovalCardDraft, ComposerHistoryNavigator, QuestionCardDraft};
 use crate::browser_viewport::BrowserViewportBackend;
 use crate::i18n;
 use crate::preferences::{ActivityDisplayMode, CodeBlockTheme};
@@ -113,6 +113,10 @@ pub struct AkironMuxApp
     pub(in crate::ui) hovered_edited_card_turn: Option<String>,
     /// Turn IDs whose Edited Files card is currently expanded past the collapsed preview cap (`#2`).
     pub(in crate::ui) expanded_edited_file_cards: std::collections::HashSet<String>,
+    /// User message keys (`"{thread_id}:{item_id}"`) currently expanded past the collapsed line cap (`#3`).
+    pub(in crate::ui) expanded_user_messages: std::collections::HashSet<String>,
+    /// Empty-composer Up/Down prompt history navigator (`#4`).
+    pub(in crate::ui) composer_history: ComposerHistoryNavigator,
 
     // Right Sidebar interactive Host PTY Terminal tab counter (`2c`, `#10`)
     pub(in crate::ui) next_pty_seq: u64,

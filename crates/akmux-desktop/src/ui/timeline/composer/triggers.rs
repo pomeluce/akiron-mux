@@ -1,9 +1,11 @@
 //! Composer multi-trigger (`/`, `@`, `$`, `#`) candidate building, selection stepping, and inline token insertion (`D4`, `5`, `#14`).
 
 use akmux_protocol::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InlineToken;
 use gpui_kit::*;
 
+use super::{command_icon_for_name, token_icon_for_id};
 use crate::composer_triggers::{
     build_mention_candidates, build_reference_candidates, build_skill_trigger_candidates, detect_active_trigger_at, filter_slash_commands, replace_trigger_token, ActiveTrigger,
     ComposerMentionChip, ComposerMentionKind,
@@ -19,6 +21,7 @@ pub(in crate::ui::timeline::composer) enum TriggerAction
         start_byte: usize,
         end_byte: usize,
         cmd_name: String,
+        display_name: String,
         source: SlashCommandSource,
     },
     InlineReference
@@ -34,6 +37,8 @@ pub(in crate::ui::timeline::composer) enum TriggerAction
 
 pub(in crate::ui::timeline::composer) struct TriggerRow
 {
+    pub(in crate::ui::timeline::composer) icon: IconName,
+    pub(in crate::ui::timeline::composer) icon_accent: bool,
     pub(in crate::ui::timeline::composer) primary: String,
     pub(in crate::ui::timeline::composer) raw_hint: Option<String>,
     pub(in crate::ui::timeline::composer) secondary: String,
@@ -82,7 +87,15 @@ impl AkironMuxApp
                     .map(|cmd| {
                         let disp = i18n::slash_command_display_name(lang, cmd);
                         let raw_hint = if disp != cmd.name { Some(format!("/{}", cmd.name)) } else { None };
+                        let icon = if cmd.source == SlashCommandSource::Skill {
+                            IconName::Sparkles
+                        } else {
+                            command_icon_for_name(&cmd.name)
+                        };
+                        let icon_accent = matches!(cmd.source, SlashCommandSource::Skill | SlashCommandSource::AgentBuiltin | SlashCommandSource::Workspace);
                         TriggerRow {
+                            icon,
+                            icon_accent,
                             primary: format!("/{disp}"),
                             raw_hint,
                             secondary: i18n::slash_command_description(lang, cmd),
@@ -91,6 +104,7 @@ impl AkironMuxApp
                                 start_byte,
                                 end_byte,
                                 cmd_name: cmd.name.clone(),
+                                display_name: disp,
                                 source: cmd.source,
                             },
                         }
@@ -119,6 +133,8 @@ impl AkironMuxApp
                             ComposerMentionKind::PromptTemplate(name) => (format!("prompt:{name}"), name.clone()),
                         };
                         TriggerRow {
+                            icon: token_icon_for_id(&token_id),
+                            icon_accent: token_id.starts_with("skill:"),
                             primary: c.label.clone(),
                             raw_hint: None,
                             secondary: c.subtitle,
@@ -143,6 +159,8 @@ impl AkironMuxApp
                     .map(|sk| {
                         let token_text = format!("${}", sk.name);
                         TriggerRow {
+                            icon: IconName::Sparkles,
+                            icon_accent: true,
                             primary: sk.name.clone(),
                             raw_hint: Some(token_text.clone()),
                             secondary: if sk.description.is_empty() { sk.path.clone() } else { sk.description.clone() },
@@ -172,6 +190,8 @@ impl AkironMuxApp
                             _ => (format!("ref:{}", c.label), c.label.clone()),
                         };
                         TriggerRow {
+                            icon: token_icon_for_id(&token_id),
+                            icon_accent: false,
                             primary: c.label.clone(),
                             raw_hint: None,
                             secondary: c.subtitle,
@@ -225,50 +245,46 @@ impl AkironMuxApp
                 start_byte,
                 end_byte,
                 cmd_name,
+                display_name,
                 source,
             } => {
-                // Skills invoked via `/skill-name` ALWAYS embed inline right at the cursor as a Skill capsule (`5`, `#14` decoupled from plain_text_editor).
-                if source == SlashCommandSource::Skill {
+                // Skills and built-in/workspace commands both embed inline right at the cursor
+                // as styled atomic capsules (`#2`, `5`, `#14`), while keeping canonical `/cmd`
+                // or `$skill` as the underlying submitted text.
+                let (token, fallback_text) = if source == SlashCommandSource::Skill {
                     let clean_name = cmd_name.strip_prefix("skill:").unwrap_or(&cmd_name).to_owned();
-                    let token = InlineToken::new(format!("skill:{clean_name}"), format!("${clean_name}")).with_label(clean_name.clone());
-                    let mut inserted = false;
-                    self.composer_input.update(cx, |inp, cx| {
-                        if inp.replace_range_with_token(start_byte..end_byte, token, window, cx).is_ok() {
-                            inp.insert(" ", window, cx);
-                            inserted = true;
-                        }
-                        inp.focus(window, cx);
-                    });
-                    if !inserted {
-                        let val = self.composer_input.read(cx).value().to_string();
-                        let replaced = replace_trigger_token(&val, start_byte, &format!("${clean_name} "));
-                        self.composer_input.update(cx, |i, cx| {
-                            i.set_value(replaced, window, cx);
-                            i.focus(window, cx);
-                        });
+                    let raw = format!("${clean_name}");
+                    (InlineToken::new(format!("skill:{clean_name}"), raw.clone()).with_label(clean_name), raw)
+                } else {
+                    let raw = format!("/{cmd_name}");
+                    let label = format!("/{display_name}");
+                    (InlineToken::new(format!("cmd:{cmd_name}"), raw.clone()).with_label(label), raw)
+                };
+                let mut inserted = false;
+                self.composer_input.update(cx, |inp, cx| {
+                    if inp.replace_range_with_token(start_byte..end_byte, token, window, cx).is_ok() {
+                        inp.insert(" ", window, cx);
+                        inserted = true;
                     }
-                    self.trigger_selected_index = 0;
-                    self.trigger_last_key.clear();
-                    self.trigger_dismissed_key = None;
-                    cx.notify();
-                    return;
-                }
-
-                let val = self.composer_input.read(cx).value().to_string();
-                let mut safe_end = end_byte.min(val.len());
-                while safe_end > 0 && !val.is_char_boundary(safe_end) {
-                    safe_end -= 1;
-                }
-                let mut safe_start = start_byte.min(safe_end);
-                while safe_start > 0 && !val.is_char_boundary(safe_start) {
-                    safe_start -= 1;
-                }
-                let tail = &val[safe_end..];
-                let replaced = format!("{}{tail}", replace_trigger_token(&val[..safe_end], safe_start, &format!("/{cmd_name} ")));
-                self.composer_input.update(cx, |i, cx| {
-                    i.set_value(replaced, window, cx);
-                    i.focus(window, cx);
+                    inp.focus(window, cx);
                 });
+                if !inserted {
+                    let val = self.composer_input.read(cx).value().to_string();
+                    let mut safe_end = end_byte.min(val.len());
+                    while safe_end > 0 && !val.is_char_boundary(safe_end) {
+                        safe_end -= 1;
+                    }
+                    let mut safe_start = start_byte.min(safe_end);
+                    while safe_start > 0 && !val.is_char_boundary(safe_start) {
+                        safe_start -= 1;
+                    }
+                    let tail = &val[safe_end..];
+                    let replaced = format!("{}{tail}", replace_trigger_token(&val[..safe_end], safe_start, &format!("{fallback_text} ")));
+                    self.composer_input.update(cx, |i, cx| {
+                        i.set_value(replaced, window, cx);
+                        i.focus(window, cx);
+                    });
+                }
                 self.trigger_selected_index = 0;
                 self.trigger_last_key.clear();
                 self.trigger_dismissed_key = None;

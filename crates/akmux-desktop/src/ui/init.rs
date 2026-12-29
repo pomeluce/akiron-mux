@@ -10,7 +10,7 @@ use gpui_kit::component::input::{EditorState, InputState, TextareaState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::*;
 
-use super::timeline::{ApprovalCardDraft, QuestionCardDraft};
+use super::timeline::{ApprovalCardDraft, ComposerHistoryNavigator, QuestionCardDraft};
 use super::{ActiveOverlay, AkironMuxApp};
 use crate::browser_viewport::CdpCanvasViewportBackend;
 use crate::client::HostClient;
@@ -180,6 +180,8 @@ impl AkironMuxApp
             minimap_last_tick: None,
             hovered_edited_card_turn: None,
             expanded_edited_file_cards: std::collections::HashSet::new(),
+            expanded_user_messages: std::collections::HashSet::new(),
+            composer_history: ComposerHistoryNavigator::default(),
             next_pty_seq: 1,
             composer_input,
             question_other_input,

@@ -47,6 +47,7 @@ impl AkironMuxApp
     pub(in crate::ui) fn restore_composer_draft(&mut self, window: &mut Window, cx: &mut Context<Self>)
     {
         let text = self.state.current_composer_text();
+        self.composer_history.reset_browsing();
         self.composer_input.update(cx, |i, cx| i.set_value(text, window, cx));
         self.trigger_selected_index = 0;
         self.trigger_last_key.clear();
@@ -393,17 +394,28 @@ impl AkironMuxApp
         if raw.trim().is_empty() {
             return;
         }
-        match self.state.submit_composer_input(raw) {
+        match self.state.submit_composer_input(raw.clone()) {
             Ok(ComposerSubmitOutcome::Empty) => {}
             Ok(ComposerSubmitOutcome::OpenScheduleModal) => {
+                self.composer_history.reset_browsing();
                 self.composer_input.update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.open_thread_schedule_modal(window, cx);
             }
             Ok(ComposerSubmitOutcome::OpenAgentModelPicker) => {
+                self.composer_history.reset_browsing();
                 self.composer_input.update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.open_agent_model_picker(window, cx);
             }
-            Ok(ComposerSubmitOutcome::SentTurn | ComposerSubmitOutcome::HandledWorkspaceCommand) => {
+            Ok(ComposerSubmitOutcome::SentTurn) => {
+                self.composer_history.record_submitted(&raw);
+                self.pending_scroll_restore = None;
+                self.composer_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.trigger_selected_index = 0;
+                self.trigger_last_key.clear();
+                self.trigger_dismissed_key = None;
+            }
+            Ok(ComposerSubmitOutcome::HandledWorkspaceCommand) => {
+                self.composer_history.reset_browsing();
                 self.pending_scroll_restore = None;
                 self.composer_input.update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.trigger_selected_index = 0;

@@ -124,8 +124,9 @@ impl AkironMuxApp
                 timeline = timeline.child(div().p_4().text_xs().text_color(rgb(p.text_secondary)).child(i18n::text(lang, "side_chat.empty")));
             } else {
                 let last_idx = blocks.len().saturating_sub(1);
+                let side_streaming = is_running && self.side_chat_streaming_reveal.has_pending();
                 for (bidx, block) in blocks.iter().enumerate() {
-                    timeline = timeline.child(self.render_display_block(&thread.summary.id, block, is_running && bidx == last_idx, p, cx));
+                    timeline = timeline.child(self.render_display_block(&thread.summary.id, block, side_streaming && bidx == last_idx, p, cx));
                 }
             }
         } else {

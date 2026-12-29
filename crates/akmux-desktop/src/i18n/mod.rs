@@ -12,7 +12,7 @@ mod tests;
 use akmux_protocol::{DiagnosticCode, HostInfo, HostKind};
 use serde::{Deserialize, Serialize};
 
-pub use commands::{slash_command_description, slash_command_display_name};
+pub use commands::{localized_builtin_command_name, slash_command_description, slash_command_display_name};
 pub use errors::{format_error_message, format_user_error};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

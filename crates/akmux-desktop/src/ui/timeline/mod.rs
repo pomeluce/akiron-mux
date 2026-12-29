@@ -6,7 +6,7 @@ mod composer;
 mod minimap;
 mod welcome;
 
-pub(crate) use composer::{compact_single_line, localized_approval_resolution_label, ApprovalCardDraft, QuestionCardDraft};
+pub(crate) use composer::{compact_single_line, localized_approval_resolution_label, ApprovalCardDraft, ComposerHistoryNavigator, QuestionCardDraft};
 
 use akmux_protocol::*;
 use gpui_kit::assets::IconName;
@@ -374,11 +374,11 @@ impl AkironMuxApp
                     );
                 }
                 let last_idx = total_blocks.saturating_sub(1);
-                let turn_streaming = thread.turns.last().is_some_and(|t| t.status == TurnStatus::Running);
+                let turn_streaming = thread.turns.last().is_some_and(|t| t.status == TurnStatus::Running) && self.streaming_reveal.has_pending();
                 for (rel_idx, block) in self.cached_timeline_blocks[window_start..].iter().enumerate() {
                     let global_idx = window_start + rel_idx;
                     let streaming_this = turn_streaming && global_idx == last_idx;
-                    timeline_scroll = timeline_scroll.child(div().w_full().max_w(px(780.)).min_w_0().mx_auto().pb_4().child(self.render_display_block(
+                    timeline_scroll = timeline_scroll.child(div().w_full().max_w(px(780.)).min_w_0().flex_shrink_0().mx_auto().pb_4().child(self.render_display_block(
                         &thread.summary.id,
                         block,
                         streaming_this,

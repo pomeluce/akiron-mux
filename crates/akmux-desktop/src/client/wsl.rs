@@ -115,14 +115,12 @@ pub fn discover_wsl_distros() -> Result<Vec<WslDistroInfo>, RpcError>
                 return Ok(Vec::new());
             }
             let detail = combined.trim();
-            return Err(RpcError::new(
-                RpcErrorCode::Internal,
-                if detail.is_empty() {
-                    "wsl.exe returned an error".into()
-                } else {
-                    detail.chars().take(240).collect()
-                },
-            ));
+            let message: String = if detail.is_empty() {
+                "wsl.exe returned an error".to_owned()
+            } else {
+                detail.chars().take(240).collect()
+            };
+            return Err(RpcError::new(RpcErrorCode::Internal, message));
         }
         Ok(parse_wsl_list_output(&output.stdout))
     }

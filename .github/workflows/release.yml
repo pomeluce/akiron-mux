@@ -313,7 +313,7 @@ jobs:
         working-directory: mobile
         env:
           CI: '1'
-        run: pnpm exec expo prebuild --platform android --non-interactive --clean
+        run: pnpm exec expo prebuild --platform android --clean
       - name: Build Android Release APK
         working-directory: mobile/android
         env:
@@ -342,7 +342,8 @@ jobs:
           if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" ]]; then
             KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
-            BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)"
+            ANDROID_SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+            BUILD_TOOLS_DIR="$(ls -d "${ANDROID_SDK}/build-tools"/* | sort -V | tail -n 1)"
             "${BUILD_TOOLS_DIR}/zipalign" -f 4 "$OUT_APK" "${OUT_APK}.aligned"
             mv "${OUT_APK}.aligned" "$OUT_APK"
             "${BUILD_TOOLS_DIR}/apksigner" sign \
@@ -350,7 +351,8 @@ jobs:
               --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
               --ks-key-alias "$ANDROID_KEY_ALIAS" \
               --key-pass "env:ANDROID_KEY_PASSWORD" \
-              --out "$OUT_APK" "$OUT_APK"
+              --out "${OUT_APK}.signed" "$OUT_APK"
+            mv "${OUT_APK}.signed" "$OUT_APK"
             rm -f "$KEYSTORE_FILE"
           fi
       - uses: actions/upload-artifact@v4

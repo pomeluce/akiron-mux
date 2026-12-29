@@ -158,19 +158,7 @@ impl AkironMuxApp
                         i18n::text(lang, "action.create"),
                         p,
                         cx.listener(|this, _, _, cx| {
-                            this.flush_active_skill_editor_file(cx);
-                            let name = this.skill_ui.name_input.read(cx).value().trim().to_owned();
-                            let desc = this.skill_ui.desc_input.read(cx).value().trim().to_owned();
-                            let files = this.skill_ui.editor_files.clone();
-                            if !name.is_empty()
-                                && this
-                                    .state
-                                    .save_skill_package(name, desc, this.skill_ui.target_scope, this.skill_ui.target_agent, None, files)
-                                    .is_ok()
-                            {
-                                this.active_overlay = ActiveOverlay::None;
-                            }
-                            cx.notify();
+                            this.submit_new_skill_modal(cx);
                         }),
                     )),
             )
@@ -304,11 +292,7 @@ impl AkironMuxApp
                         i18n::text(lang, "action.import"),
                         p,
                         cx.listener(|this, _, _, cx| {
-                            let src = this.skill_ui.import_source_input.read(cx).value().trim().to_owned();
-                            if !src.is_empty() && this.state.import_skill(src, this.skill_ui.target_scope, this.skill_ui.target_agent).is_ok() {
-                                this.active_overlay = ActiveOverlay::None;
-                            }
-                            cx.notify();
+                            this.submit_import_skill_modal(cx);
                         }),
                     )),
             )

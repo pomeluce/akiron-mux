@@ -209,6 +209,9 @@ pub(crate) fn build_cef_host_command(host_bin: &Path, cef_dir: &Path) -> Command
             }
         }
         cmd.env("LD_LIBRARY_PATH", ld_parts.join(":"));
+        if let Some(fc_conf) = super::fonts::ensure_linux_browser_fontconfig() {
+            cmd.env("FONTCONFIG_FILE", fc_conf);
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -274,6 +277,10 @@ pub(crate) async fn spawn_chromium_and_discover_page_ws(exe: &Path, profile_dir:
     }
 
     let mut cmd = build_chromium_command(exe);
+    #[cfg(target_os = "linux")]
+    if let Some(fc_conf) = super::fonts::ensure_linux_browser_fontconfig() {
+        cmd.env("FONTCONFIG_FILE", fc_conf);
+    }
     cmd.env("CHROMIUM_SKIP_GOOGLE_SECRETS", "1")
         .args([
             "--headless=new",

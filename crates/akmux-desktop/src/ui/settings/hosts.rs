@@ -98,8 +98,7 @@ impl AkironMuxApp
                                     i18n::text(lang, "host.set_active"),
                                     p,
                                     cx.listener(move |this, _, _, cx| {
-                                        let _ = this.state.switch_host(&hid);
-                                        cx.notify();
+                                        this.switch_to_host_async(&hid, false, cx);
                                     }),
                                 ))
                             })
@@ -236,16 +235,7 @@ impl AkironMuxApp
                         i18n::text(lang, "set.host.connect_ssh"),
                         p,
                         cx.listener(|this, _, window, cx| {
-                            let target = this.ssh_target_input.read(cx).value().trim().to_owned();
-                            let bin = this.ssh_bin_input.read(cx).value().trim().to_owned();
-                            if !target.is_empty() {
-                                let bin_opt = if bin.is_empty() { None } else { Some(bin.as_str()) };
-                                if this.state.add_ssh_host(&target, bin_opt).is_ok() {
-                                    this.ssh_target_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                    this.ssh_bin_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                }
-                                cx.notify();
-                            }
+                            this.submit_connect_ssh(window, cx);
                         }),
                     )));
             }
@@ -284,13 +274,7 @@ impl AkironMuxApp
                                 i18n::text(lang, "set.host.pair_btn"),
                                 p,
                                 cx.listener(|this, _, window, cx| {
-                                    let uri = this.pair_uri_input.read(cx).value().trim().to_owned();
-                                    let name = this.pair_device_name_input.read(cx).value().trim().to_owned();
-                                    let dev = if name.is_empty() { "AkironMux Desktop".into() } else { name };
-                                    if !uri.is_empty() && this.state.pair_remote_host_from_uri(&uri, &dev).is_ok() {
-                                        this.pair_uri_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                    }
-                                    cx.notify();
+                                    this.submit_pair_uri(window, cx);
                                 }),
                             )),
                     );
@@ -318,10 +302,7 @@ impl AkironMuxApp
                             i18n::text(lang, "remote.generate_qr"),
                             p,
                             cx.listener(|this, _, _, cx| {
-                                let relay = this.relay_url_input.read(cx).value().trim().to_owned();
-                                let relay_opt = if relay.is_empty() { None } else { Some(relay) };
-                                let _ = this.state.create_pairing_offer(relay_opt);
-                                cx.notify();
+                                this.submit_generate_qr(cx);
                             }),
                         )),
                 );

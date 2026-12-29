@@ -8,6 +8,7 @@
 mod cef_client;
 mod download;
 mod elf_patch;
+mod fonts;
 mod launch;
 #[cfg(test)]
 mod tests;

@@ -3,7 +3,6 @@
 use akmux_protocol::*;
 use gpui_kit::*;
 
-use super::automations;
 use super::{ActiveOverlay, AkironMuxApp, InlineRenameTarget, SavedThreadScroll};
 use crate::i18n;
 use crate::state::{ComposerSubmitOutcome, InspectorTab, SettingsSection, ShellMode, ToastLevel};
@@ -57,7 +56,12 @@ impl AkironMuxApp
     /// Captures the active thread's scroll offset while `timeline-scroll` is mounted (`#12`).
     pub(in crate::ui) fn capture_active_thread_scroll(&mut self)
     {
-        if self.state.shell_mode != ShellMode::Workspace || self.scroll_restore_guard_frames > 0 || self.pending_scroll_restore.is_some() || self.state.pending_scroll_to_bottom {
+        if self.state.shell_mode != ShellMode::Workspace
+            || self.scroll_restore_guard_frames > 0
+            || self.scroll_to_bottom_settle_frames > 0
+            || self.pending_scroll_restore.is_some()
+            || self.state.pending_scroll_to_bottom
+        {
             return;
         }
         let Some(tid) = self.state.active_thread.as_ref().map(|t| t.summary.id.clone()) else {
@@ -279,7 +283,18 @@ impl AkironMuxApp
         self.minimap_hover_pos = None;
         self.minimap_anim_intensity = 0.0;
         self.editing_message_target = None;
+        self.sync_right_sidebar_inputs_from_state(window, cx);
         self.restore_composer_draft(window, cx);
+    }
+
+    pub(in crate::ui) fn sync_right_sidebar_inputs_from_state(&mut self, window: &mut Window, cx: &mut Context<Self>)
+    {
+        self.cached_cef_shm_seq = 0;
+        self.sync_browser_url_input_from_state(window, cx);
+        let fq = self.state.workspace_search_query.clone();
+        self.files_search_input.update(cx, |i, cx| i.set_value(fq, window, cx));
+        let bq = self.state.browser_find_query.clone();
+        self.browser_find_input.update(cx, |i, cx| i.set_value(bq, window, cx));
     }
 
     pub(in crate::ui) fn switch_to_new_draft(&mut self, space: ThreadSpace, group_id: Option<String>, project_id: Option<String>, window: &mut Window, cx: &mut Context<Self>)
@@ -288,10 +303,12 @@ impl AkironMuxApp
         self.persist_composer_draft(cx);
         self.state.enter_new_thread_draft(space, group_id, project_id);
         self.pending_scroll_restore = None;
+        self.scroll_to_bottom_settle_frames = 0;
         self.minimap_hovered_idx = None;
         self.minimap_hover_pos = None;
         self.minimap_anim_intensity = 0.0;
         self.editing_message_target = None;
+        self.sync_right_sidebar_inputs_from_state(window, cx);
         self.restore_composer_draft(window, cx);
     }
 
@@ -411,6 +428,17 @@ impl AkironMuxApp
             Ok(ComposerSubmitOutcome::SentTurn) => {
                 self.composer_history.record_submitted(&raw);
                 self.pending_scroll_restore = None;
+                self.scroll_to_bottom_settle_frames = 3;
+                self.scroll_restore_guard_frames = 3;
+                if let Some(tid) = self.state.active_thread.as_ref().map(|t| t.summary.id.clone()) {
+                    self.thread_scroll_positions.insert(
+                        tid,
+                        SavedThreadScroll {
+                            offset_y: 0.0,
+                            pinned_to_bottom: true,
+                        },
+                    );
+                }
                 self.composer_input.update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.trigger_selected_index = 0;
                 self.trigger_last_key.clear();
@@ -426,49 +454,6 @@ impl AkironMuxApp
             }
             Err(_) => {}
         }
-        cx.notify();
-    }
-
-    pub(in crate::ui) fn open_thread_schedule_modal(&mut self, window: &mut Window, cx: &mut Context<Self>)
-    {
-        let lang = self.state.language;
-        let ws = self.state.host_workspace_settings.clone();
-        let (active_agent, active_model, active_effort, active_id) = match self.state.active_thread.as_ref() {
-            Some(t) => (Some(t.summary.agent), t.model.clone(), t.reasoning_effort.clone(), Some(t.summary.id.clone())),
-            None => (None, None, None, None),
-        };
-        let agent = active_agent
-            .or_else(|| self.state.selected_composer_agent())
-            .or_else(|| self.state.enabled_agents.first().copied())
-            .unwrap_or(AgentKind::Codex);
-        if !self.state.agent_models.contains_key(&agent) {
-            let _ = self.state.refresh_agent_models(agent);
-        }
-        self.schedule_ui.draft = automations::ScheduleEditorDraft {
-            agent,
-            model: active_model.or_else(|| self.state.selected_composer_model()),
-            reasoning_effort: active_effort.or_else(|| self.state.selected_composer_thinking()),
-            new_chat_each_run: active_id.is_none(),
-            bound_thread_id: active_id,
-            workspace_inspection_enabled: ws.schedule_default_workspace_mcp,
-            unattended: ws.schedule_default_unattended,
-            missed_run: ws.schedule_default_missed_run,
-            ..Default::default()
-        };
-        let (def_title, def_prompt) = match lang {
-            i18n::Language::ZhCn => ("每日会话总结", "请检索最近所有已启用 Agent 的会话进展，并结合本对话补充内容输出结构化总结。"),
-            i18n::Language::English => (
-                "Daily Thread Summary",
-                "Review recent agent threads and combine with notes in this conversation to produce a structured summary.",
-            ),
-        };
-        self.schedule_ui.title_input.update(cx, |i, cx| {
-            i.set_value(def_title, window, cx);
-            i.focus(window, cx);
-        });
-        self.schedule_ui.prompt_input.update(cx, |i, cx| i.set_value(def_prompt, window, cx));
-        self.schedule_ui.cron_input.update(cx, |i, cx| i.set_value("0 18 * * 1-5", window, cx));
-        self.active_overlay = ActiveOverlay::ThreadScheduleModal;
         cx.notify();
     }
 

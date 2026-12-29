@@ -14,7 +14,10 @@ mod browser_session;
 mod browser_tools;
 mod diff;
 mod files;
+mod session_state;
 mod side_chat_terminal;
+
+pub use session_state::ThreadSidebarSnapshot;
 
 use akmux_protocol::*;
 

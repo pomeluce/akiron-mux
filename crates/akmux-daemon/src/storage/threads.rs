@@ -4,9 +4,7 @@ use akmux_protocol::*;
 use rusqlite::{params, OptionalExtension};
 
 use super::branches::{resolve_active_branch_turns_conn, MAIN_BRANCH_ID};
-use super::{
-    now_rfc3339, permission_mode_to_str, space_to_str, str_to_permission_mode, str_to_space, try_str_to_agent, turn_status_to_str, DaemonStorage, StorageError, StorageResult,
-};
+use super::{map_thread_summary_row, now_rfc3339, permission_mode_to_str, space_to_str, str_to_permission_mode, turn_status_to_str, DaemonStorage, StorageError, StorageResult};
 
 impl DaemonStorage
 {
@@ -202,9 +200,27 @@ impl DaemonStorage
     {
         let conn = self.lock()?;
         let tx = conn.unchecked_transaction()?;
-        let existing_seq: Option<i64> = tx
-            .query_row("SELECT seq_order FROM thread_turns WHERE turn_id = ?1", params![turn.id], |r| r.get(0))
+        let existing: Option<(i64, String)> = tx
+            .query_row("SELECT seq_order, thread_id FROM thread_turns WHERE turn_id = ?1", params![turn.id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()?;
+        let (effective_turn_id, existing_seq) = match existing {
+            Some((s, owner)) if owner == thread_id => (turn.id.clone(), Some(s)),
+            Some((_, _other_owner)) => {
+                // Guard against legacy unscoped native turn_ids colliding across threads.
+                let scoped = super::scope_native_turn_id(thread_id, &turn.id);
+                let scoped_seq: Option<i64> = tx
+                    .query_row(
+                        "SELECT seq_order FROM thread_turns WHERE turn_id = ?1 AND thread_id = ?2",
+                        params![scoped, thread_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                (scoped, scoped_seq)
+            }
+            None => (turn.id.clone(), None),
+        };
         let (seq, parent_key, branch_id) = match existing_seq {
             Some(s) => (s, None, None),
             None => {
@@ -229,7 +245,7 @@ impl DaemonStorage
                 items_json = excluded.items_json,
                 error = excluded.error",
             params![
-                turn.id,
+                effective_turn_id,
                 thread_id,
                 seq,
                 turn_status_to_str(turn.status),
@@ -246,7 +262,7 @@ impl DaemonStorage
                 "INSERT INTO thread_branch_selections (thread_id, parent_key, selected_turn_id)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(thread_id, parent_key) DO UPDATE SET selected_turn_id = excluded.selected_turn_id",
-                params![thread_id, pkey, turn.id],
+                params![thread_id, pkey, effective_turn_id],
             )?;
         }
         tx.execute("UPDATE thread_metadata SET updated_at = ?2 WHERE id = ?1", params![thread_id, now_rfc3339()])?;
@@ -264,12 +280,13 @@ impl DaemonStorage
         tx.execute("DELETE FROM thread_branch_selections WHERE thread_id = ?1", params![thread_id])?;
         let mut prev_id = String::new();
         for (idx, turn) in turns.iter().enumerate() {
+            let scoped_id = super::scope_native_turn_id(thread_id, &turn.id);
             let items_json = serde_json::to_string(&turn.items)?;
             tx.execute(
                 "INSERT INTO thread_turns (turn_id, thread_id, seq_order, status, started_at, completed_at, items_json, error, parent_turn_id, branch_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
-                    turn.id,
+                    scoped_id,
                     thread_id,
                     idx as i64,
                     turn_status_to_str(turn.status),
@@ -281,7 +298,7 @@ impl DaemonStorage
                     super::MAIN_BRANCH_ID,
                 ],
             )?;
-            prev_id = turn.id.clone();
+            prev_id = scoped_id;
         }
         let ts = updated_at.map(ToOwned::to_owned).unwrap_or_else(now_rfc3339);
         tx.execute("UPDATE thread_metadata SET updated_at = ?2 WHERE id = ?1", params![thread_id, ts])?;
@@ -446,37 +463,4 @@ impl DaemonStorage
         tx.commit()?;
         Ok(())
     }
-}
-
-fn map_thread_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ThreadSummary>>
-{
-    let agent_str: String = row.get(2)?;
-    let Some(agent) = try_str_to_agent(&agent_str) else {
-        return Ok(None);
-    };
-    let space_str: String = row.get(6)?;
-    Ok(Some(ThreadSummary {
-        id: row.get(0)?,
-        host_id: row.get(1)?,
-        agent,
-        native_session_id: row.get(3)?,
-        title: row.get(4)?,
-        cwd: row.get(5)?,
-        space: str_to_space(&space_str),
-        group_id: row.get(7)?,
-        project_id: row.get(8)?,
-        worktree_id: row.get(9)?,
-        pinned: row.get::<_, i64>(10)? != 0,
-        archived: row.get::<_, i64>(11)? != 0,
-        read_only_history: row.get::<_, i64>(12)? != 0,
-        is_live: false,
-        active_turn_status: None,
-        attention: AttentionState::None,
-        pending_interaction: None,
-        scheduled_task_count: 0,
-        next_schedule_run_at: None,
-        additions: 0,
-        deletions: 0,
-        updated_at: row.get(13)?,
-    }))
 }

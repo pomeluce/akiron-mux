@@ -289,4 +289,47 @@ impl AkironMuxApp
         self.active_overlay = ActiveOverlay::ThreadScheduleModal;
         cx.notify();
     }
+
+    pub(in crate::ui) fn open_thread_schedule_modal(&mut self, window: &mut Window, cx: &mut Context<Self>)
+    {
+        let lang = self.state.language;
+        let ws = self.state.host_workspace_settings.clone();
+        let (active_agent, active_model, active_effort, active_id) = match self.state.active_thread.as_ref() {
+            Some(t) => (Some(t.summary.agent), t.model.clone(), t.reasoning_effort.clone(), Some(t.summary.id.clone())),
+            None => (None, None, None, None),
+        };
+        let agent = active_agent
+            .or_else(|| self.state.selected_composer_agent())
+            .or_else(|| self.state.enabled_agents.first().copied())
+            .unwrap_or(AgentKind::Codex);
+        if !self.state.agent_models.contains_key(&agent) {
+            let _ = self.state.refresh_agent_models(agent);
+        }
+        self.schedule_ui.draft = ScheduleEditorDraft {
+            agent,
+            model: active_model.or_else(|| self.state.selected_composer_model()),
+            reasoning_effort: active_effort.or_else(|| self.state.selected_composer_thinking()),
+            new_chat_each_run: active_id.is_none(),
+            bound_thread_id: active_id,
+            workspace_inspection_enabled: ws.schedule_default_workspace_mcp,
+            unattended: ws.schedule_default_unattended,
+            missed_run: ws.schedule_default_missed_run,
+            ..Default::default()
+        };
+        let (def_title, def_prompt) = match lang {
+            crate::i18n::Language::ZhCn => ("每日会话总结", "请检索最近所有已启用 Agent 的会话进展，并结合本对话补充内容输出结构化总结。"),
+            crate::i18n::Language::English => (
+                "Daily Thread Summary",
+                "Review recent agent threads and combine with notes in this conversation to produce a structured summary.",
+            ),
+        };
+        self.schedule_ui.title_input.update(cx, |i, cx| {
+            i.set_value(def_title, window, cx);
+            i.focus(window, cx);
+        });
+        self.schedule_ui.prompt_input.update(cx, |i, cx| i.set_value(def_prompt, window, cx));
+        self.schedule_ui.cron_input.update(cx, |i, cx| i.set_value("0 18 * * 1-5", window, cx));
+        self.active_overlay = ActiveOverlay::ThreadScheduleModal;
+        cx.notify();
+    }
 }

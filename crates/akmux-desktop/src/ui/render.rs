@@ -116,7 +116,7 @@ impl Render for AkironMuxApp
         if self.state.shell_mode == ShellMode::Workspace {
             if !self.was_in_workspace {
                 self.was_in_workspace = true;
-                if self.pending_scroll_restore.is_none() && !self.state.pending_scroll_to_bottom {
+                if self.pending_scroll_restore.is_none() && !self.state.pending_scroll_to_bottom && self.scroll_to_bottom_settle_frames == 0 {
                     if let Some(tid) = self.state.active_thread.as_ref().map(|t| t.summary.id.clone()) {
                         if let Some(saved) = self.thread_scroll_positions.get(&tid).copied() {
                             self.pending_scroll_restore = Some(saved);
@@ -152,39 +152,47 @@ impl Render for AkironMuxApp
             self.side_chat_scroll_handle.scroll_to_bottom();
         }
 
-        // Apply either restored scroll offset (`#12`) or initial scroll-to-bottom (`D5`) across layout frames
+        // Apply either restored scroll offset (`#12`) or multi-frame post-layout scroll-to-bottom (`D5`).
         if self.state.shell_mode == ShellMode::Workspace {
+            if self.state.pending_scroll_to_bottom {
+                self.state.pending_scroll_to_bottom = false;
+                self.pending_scroll_restore = None;
+                self.scroll_to_bottom_settle_frames = self.scroll_to_bottom_settle_frames.max(3);
+                self.scroll_restore_guard_frames = self.scroll_restore_guard_frames.max(3);
+            }
             if let Some(saved) = self.pending_scroll_restore.take() {
-                let handle = self.timeline_scroll_handle.clone();
-                let apply = move |h: &ScrollHandle| {
-                    if saved.pinned_to_bottom {
-                        h.scroll_to_bottom();
-                    } else {
+                if saved.pinned_to_bottom {
+                    self.scroll_to_bottom_settle_frames = self.scroll_to_bottom_settle_frames.max(3);
+                    self.scroll_restore_guard_frames = self.scroll_restore_guard_frames.max(3);
+                } else {
+                    self.scroll_to_bottom_settle_frames = 0;
+                    let handle = self.timeline_scroll_handle.clone();
+                    let apply = move |h: &ScrollHandle| {
                         let max_y = f32::from(h.max_offset().y);
                         let target_y = if max_y > 0.0 { saved.offset_y.clamp(-max_y, 0.0) } else { saved.offset_y };
                         h.set_offset(point(px(0.), px(target_y)));
-                    }
-                };
-                apply(&handle);
-                let h1 = handle.clone();
-                window.defer(cx, move |window, cx| {
-                    apply(&h1);
-                    let h2 = h1.clone();
-                    window.defer(cx, move |_, _| {
-                        apply(&h2);
+                    };
+                    apply(&handle);
+                    let h1 = handle.clone();
+                    window.defer(cx, move |window, cx| {
+                        apply(&h1);
+                        window.refresh();
+                        let h2 = h1.clone();
+                        window.defer(cx, move |window, _| {
+                            apply(&h2);
+                            window.refresh();
+                        });
                     });
-                });
-            } else if self.state.pending_scroll_to_bottom {
-                self.state.pending_scroll_to_bottom = false;
+                }
+            }
+            if self.scroll_to_bottom_settle_frames > 0 {
+                self.scroll_to_bottom_settle_frames -= 1;
                 self.timeline_scroll_handle.scroll_to_bottom();
-                let handle = self.timeline_scroll_handle.clone();
-                window.defer(cx, move |window, cx| {
-                    handle.scroll_to_bottom();
-                    let h2 = handle.clone();
-                    window.defer(cx, move |_, _| {
-                        h2.scroll_to_bottom();
+                if self.scroll_to_bottom_settle_frames > 0 {
+                    window.defer(cx, |window, _| {
+                        window.refresh();
                     });
-                });
+                }
             }
         }
 

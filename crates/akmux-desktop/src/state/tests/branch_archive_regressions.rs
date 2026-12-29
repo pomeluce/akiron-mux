@@ -286,3 +286,110 @@ fn async_terminal_registration_replays_early_wsl_output_and_wsl_browser_requests
     let plain = state.terminal_sessions.get("pty-1").expect("registered terminal").plain_text();
     assert!(plain.contains("marcus@nixos:~$"), "expected replayed prompt, got: {plain:?}");
 }
+
+#[test]
+fn right_sidebar_state_is_bound_per_session_and_restored_on_revisit()
+{
+    let local = Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local));
+    let mut state = WorkspaceState::new(local);
+
+    // 1. Open Files + Terminal on project thread A (`thr-proj`)
+    state.select_thread("thr-proj").unwrap();
+    assert!(!state.inspector_open);
+    assert!(state.right_tabs.is_empty());
+
+    let files_tab_id = state.open_right_tool(InspectorTab::Files).expect("open files tab");
+    let term_tab_id = state.open_right_tool(InspectorTab::Terminal).expect("open terminal tab");
+    let pty_id = match &state.right_tabs.iter().find(|t| t.id == term_tab_id).unwrap().kind {
+        RightTabKind::Terminal { pty_id } => pty_id.clone(),
+        other => panic!("expected terminal tab, got {other:?}"),
+    };
+    state.open_host_terminal(&pty_id, 80, 24).unwrap();
+    assert!(state.inspector_open);
+    assert_eq!(state.right_tabs.len(), 2);
+    assert_eq!(state.active_right_tab_id.as_deref(), Some(term_tab_id.as_str()));
+    assert!(state.terminal_sessions.contains_key(&pty_id));
+
+    // 2. Switching to another thread B (same project OR different space) resets sidebar to closed & empty
+    let thr_b = state.create_thread(AgentKind::Codex, ThreadSpace::Project, None, Some("proj-akmux".into()), false).unwrap();
+    assert!(!state.inspector_open);
+    assert!(state.right_tabs.is_empty());
+    assert!(state.active_right_tab_id.is_none());
+    // Live PTY from thread A stays alive in background while parked
+    assert!(state.terminal_sessions.contains_key(&pty_id));
+    assert!(state.has_terminal_tab_anywhere(&pty_id));
+
+    // Switching to an existing untouched thread (`thr-welcome`) also stays closed & empty
+    state.select_thread("thr-welcome").unwrap();
+    assert!(!state.inspector_open);
+    assert!(state.right_tabs.is_empty());
+
+    // 3. Returning to thread A restores its exact open sidebar, tabs, active tab, and live terminal
+    state.select_thread("thr-proj").unwrap();
+    assert!(state.inspector_open);
+    assert_eq!(state.right_tabs.len(), 2);
+    assert_eq!(state.right_tabs[0].id, files_tab_id);
+    assert_eq!(state.active_right_tab_id.as_deref(), Some(term_tab_id.as_str()));
+    assert_eq!(state.inspector_tab, InspectorTab::Terminal);
+    assert!(state.terminal_sessions.contains_key(&pty_id));
+
+    // 4. Entering a New Chat draft parks thread A and resets sidebar; opening Files in draft and sending
+    //    the first message keeps the sidebar attached to the newly created thread.
+    state.enter_new_thread_draft(ThreadSpace::Project, None, Some("proj-akmux".into()));
+    assert!(!state.inspector_open);
+    assert!(state.right_tabs.is_empty());
+    let draft_files = state.open_right_tool(InspectorTab::Files).expect("draft files");
+    assert!(state.inspector_open);
+    state.submit_composer_input("First draft message".into()).unwrap();
+    let created_id = state.active_thread.as_ref().unwrap().summary.id.clone();
+    assert!(state.inspector_open);
+    assert_eq!(state.right_tabs.len(), 1);
+    assert_eq!(state.right_tabs[0].id, draft_files);
+
+    // 5. Deleting a parked thread (`thr-proj`) cleans up its parked sidebar & terminates its PTY
+    state.select_thread(&thr_b.summary.id).unwrap();
+    assert!(!state.inspector_open);
+    state.delete_thread("thr-proj").unwrap();
+    assert!(!state.terminal_sessions.contains_key(&pty_id));
+    assert!(!state.has_terminal_tab_anywhere(&pty_id));
+
+    // Switching back to the created draft thread still restores its Files tab cleanly
+    state.select_thread(&created_id).unwrap();
+    assert!(state.inspector_open);
+    assert_eq!(state.right_tabs.len(), 1);
+    assert_eq!(state.right_tabs[0].id, draft_files);
+}
+
+#[test]
+fn active_host_selection_persists_across_restarts_and_restores_wsl_host()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let prefs_path = tmp.path().join("desktop-prefs.json");
+
+    // Session 1: connect WSL NixOS and set it as active -> persisted to disk
+    let local1 = Arc::new(InMemoryHostAdapter::seeded("local", "Windows", HostKind::Local));
+    let mut state1 = WorkspaceState::with_preferences(local1, crate::preferences::DesktopPreferences::default(), Some(prefs_path.clone()));
+    let wsl1 = Arc::new(InMemoryHostAdapter::seeded("wsl:NixOS", "WSL NixOS", HostKind::Wsl));
+    assert!(!state1.register_connected_wsl_host("NixOS", wsl1));
+    state1.switch_host("wsl:NixOS").unwrap();
+    assert_eq!(state1.preferences.last_active_host_id.as_deref(), Some("wsl:NixOS"));
+
+    // Session 2: reload preferences from disk -> pending restore targets `wsl:NixOS` first
+    let loaded_prefs = crate::preferences::DesktopPreferences::load_from(&prefs_path);
+    assert_eq!(loaded_prefs.last_active_host_id.as_deref(), Some("wsl:NixOS"));
+    let local2 = Arc::new(InMemoryHostAdapter::seeded("local", "Windows", HostKind::Local));
+    let mut state2 = WorkspaceState::with_preferences(local2, loaded_prefs, Some(prefs_path.clone()));
+    assert_eq!(state2.startup_wsl_distros_to_connect(), vec!["NixOS".to_owned()]);
+
+    // When WSL NixOS finishes connecting, `register_connected_wsl_host` signals auto-activation
+    let wsl2 = Arc::new(InMemoryHostAdapter::seeded("wsl:NixOS", "WSL NixOS", HostKind::Wsl));
+    assert!(state2.register_connected_wsl_host("NixOS", wsl2));
+    state2.switch_host("wsl:NixOS").unwrap();
+    assert_eq!(state2.active_host_id, "wsl:NixOS");
+
+    // Removing the active WSL host falls back to `local` and persists `local`
+    state2.remove_host("wsl:NixOS").unwrap();
+    assert_eq!(state2.active_host_id, "local");
+    let reloaded_after_rm = crate::preferences::DesktopPreferences::load_from(&prefs_path);
+    assert_eq!(reloaded_after_rm.last_active_host_id.as_deref(), Some("local"));
+}

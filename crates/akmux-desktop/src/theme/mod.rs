@@ -115,6 +115,6 @@ mod tests
         assert_eq!(resolve_default_cjk_font(&fonts).as_deref(), Some("Noto Sans CJK SC"));
 
         let minimal = vec!["DejaVu Sans".into()];
-        assert_eq!(resolve_default_mono_font(&minimal), "Maple Mono Normal NL NF");
+        assert_eq!(resolve_default_mono_font(&minimal), "Maple Mono Normal NL NF CN");
     }
 }

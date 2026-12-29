@@ -19,6 +19,7 @@ mod inspector;
 mod nav;
 mod projection;
 mod settings;
+mod startup_snapshot;
 #[cfg(test)]
 mod tests;
 mod thread_slot;
@@ -36,8 +37,9 @@ use crate::i18n::Language;
 use crate::preferences::DesktopPreferences;
 use crate::theme::ThemeMode;
 
-pub use hosts::{encode_qr_matrix, fetch_startup_deferred_snapshot, fetch_startup_sidebar_snapshot, StartupDeferredSnapshot, StartupSidebarSnapshot};
+pub use hosts::encode_qr_matrix;
 pub use identity::*;
+pub use startup_snapshot::{fetch_startup_deferred_snapshot, fetch_startup_sidebar_snapshot, StartupDeferredSnapshot, StartupSidebarSnapshot};
 pub use types::*;
 
 /// Delegates to unified bilingual user-facing error formatter (`#4`).
@@ -86,6 +88,10 @@ pub struct WorkspaceState
     pub right_tabs: Vec<RightSidebarTab>,
     pub active_right_tab_id: Option<String>,
     pub(in crate::state) next_right_tab_seq: u64,
+    /// Per-thread right-sidebar snapshots so each conversation owns its own sidebar state.
+    pub(in crate::state) thread_sidebar_states: HashMap<ThreadId, inspector::ThreadSidebarSnapshot>,
+    /// Deferred startup host ID to auto-activate once that saved Host connects (cancelled on manual switch).
+    pub(in crate::state) pending_restore_host_id: Option<HostId>,
 
     // Built-in Cross-Host Folder/File Picker state (`#8`, `#12`, `#17`)
     pub folder_browser_path: String,
@@ -315,6 +321,7 @@ impl WorkspaceState
         let initial_discovered_expanded = preferences.sidebar_discovered_expanded;
         let initial_expanded_projects: HashSet<ProjectId> = preferences.sidebar_expanded_projects.iter().cloned().collect();
         let initial_expanded_discovered: HashSet<String> = preferences.sidebar_expanded_discovered_groups.iter().cloned().collect();
+        let pending_restore_host_id = preferences.last_active_host_id.clone().filter(|id| !id.trim().is_empty() && id != &host_id);
 
         let mut state = Self {
             hosts: vec![info],
@@ -351,6 +358,8 @@ impl WorkspaceState
             right_tabs: Vec::new(),
             active_right_tab_id: None,
             next_right_tab_seq: 1,
+            thread_sidebar_states: HashMap::new(),
+            pending_restore_host_id,
             folder_browser_path: String::new(),
             folder_browser_parent: None,
             folder_browser_entries: Vec::new(),

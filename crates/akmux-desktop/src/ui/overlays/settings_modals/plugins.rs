@@ -6,7 +6,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::i18n;
-use crate::state::ToastLevel;
 use crate::theme::NeutralPalette;
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
@@ -68,24 +67,7 @@ impl AkironMuxApp
                         i18n::pick(lang, "添加", "Add"),
                         p,
                         cx.listener(move |this, _, _, cx| {
-                            let url = this.marketplace_url_input.read(cx).value().trim().to_owned();
-                            if url.is_empty() {
-                                return;
-                            }
-                            let name_raw = this.marketplace_name_input.read(cx).value().trim().to_owned();
-                            let name = if name_raw.is_empty() { url.clone() } else { name_raw };
-                            if this.state.add_marketplace(name, kind, url).is_ok() {
-                                this.state.plugins_tab = match kind {
-                                    MarketplaceKind::Plugin => crate::state::PluginsTab::Plugins,
-                                    MarketplaceKind::Mcp => crate::state::PluginsTab::Mcp,
-                                    MarketplaceKind::Skill => crate::state::PluginsTab::Skills,
-                                };
-                                this.state.plugins_source_tab = crate::state::PluginsSourceTab::Online;
-                                let msg = i18n::pick(this.state.language, "市场源已添加", "Marketplace added");
-                                this.state.push_toast(ToastLevel::Success, msg);
-                                this.active_overlay = ActiveOverlay::None;
-                            }
-                            cx.notify();
+                            this.submit_add_marketplace_modal(kind, cx);
                         }),
                     )),
             )
@@ -167,32 +149,8 @@ impl AkironMuxApp
                         "btn-mcp-m-save",
                         i18n::text(lang, "set.mcp.save_btn"),
                         p,
-                        cx.listener(move |this, _, window, cx| {
-                            let name = this.mcp_name_input.read(cx).value().trim().to_owned();
-                            if name.is_empty() {
-                                return;
-                            }
-                            let (cmd, args, url) = match this.mcp_form_transport {
-                                McpTransportKind::Stdio => {
-                                    let c = this.mcp_command_input.read(cx).value().trim().to_owned();
-                                    let a: Vec<String> = this.mcp_args_input.read(cx).value().split_whitespace().map(ToOwned::to_owned).collect();
-                                    (Some(c), a, None)
-                                }
-                                McpTransportKind::Http => {
-                                    let u = this.mcp_url_input.read(cx).value().trim().to_owned();
-                                    (None, Vec::new(), Some(u))
-                                }
-                            };
-                            if this.state.save_mcp_server(target_agent, name, this.mcp_form_transport, cmd, args, url, true).is_ok() {
-                                this.mcp_name_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                this.mcp_command_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                this.mcp_args_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                this.mcp_url_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                let msg = i18n::pick(this.state.language, "MCP 服务配置已保存", "MCP server saved");
-                                this.state.push_toast(ToastLevel::Success, msg);
-                                this.active_overlay = ActiveOverlay::None;
-                            }
-                            cx.notify();
+                        cx.listener(|this, _, window, cx| {
+                            this.submit_add_mcp_modal(window, cx);
                         }),
                     )),
             )

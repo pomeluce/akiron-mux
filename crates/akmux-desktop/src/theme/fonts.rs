@@ -2,21 +2,28 @@
 
 #[cfg(feature = "gui")]
 use std::borrow::Cow;
+#[cfg(feature = "gui")]
+use std::io::Read;
 use std::sync::OnceLock;
 
-/// Lightweight bundled Nerd Font fallback (`Maple Mono Normal NL NF`, SIL OFL 1.1, `#13`).
+/// Bundled Nerd Font + CJK fallback (`Maple Mono Normal NL NF CN`, SIL OFL 1.1, gzipped).
 #[cfg(feature = "gui")]
-const BUNDLED_NERD_FONT: &[u8] = include_bytes!("../../assets/fonts/MapleMonoNormalNL-NF-Regular.ttf");
+const BUNDLED_NERD_CN_FONT_GZ: &[u8] = include_bytes!("../../../../assets/fonts/MapleMonoNormalNL-NF-CN-Regular.ttf.gz");
 
-/// Registers the bundled Nerd Font with GPUI so terminal & code icons render reliably everywhere (`#13`).
+/// Registers the bundled Maple Mono NF CN font with GPUI so code blocks, terminals, CJK text,
+/// and Nerd Font icons render reliably everywhere (`#13`).
 #[cfg(feature = "gui")]
 pub fn register_bundled_fonts(cx: &mut gpui_kit::App)
 {
-    let _ = cx.text_system().add_fonts(vec![Cow::Borrowed(BUNDLED_NERD_FONT)]);
+    let mut decoder = flate2::read::GzDecoder::new(BUNDLED_NERD_CN_FONT_GZ);
+    let mut ttf = Vec::new();
+    if decoder.read_to_end(&mut ttf).is_ok() && !ttf.is_empty() {
+        let _ = cx.text_system().add_fonts(vec![Cow::Owned(ttf)]);
+    }
 }
 
 /// Resolves the best default monospace/Nerd Font family from installed fonts (`#7`, `#13`):
-/// prefers `Maple Mono Normal NL NF CN` → `Maple Mono Normal NL NF` (bundled) → other Nerd Fonts → monospace.
+/// prefers `Maple Mono Normal NL NF CN` (bundled) → `Maple Mono Normal NL NF` → other Nerd Fonts → monospace.
 pub fn resolve_default_mono_font(installed_fonts: &[String]) -> String
 {
     const PREFERRED: &[&str] = &[
@@ -39,7 +46,7 @@ pub fn resolve_default_mono_font(installed_fonts: &[String]) -> String
     }) {
         return nf.clone();
     }
-    "Maple Mono Normal NL NF".to_owned()
+    "Maple Mono Normal NL NF CN".to_owned()
 }
 
 /// Resolves the preferred CJK fallback font family, prioritizing `Noto Sans CJK SC` (`#13`).

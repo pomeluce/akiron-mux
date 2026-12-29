@@ -16,6 +16,7 @@ mod init;
 mod init_runtime;
 mod inspector;
 mod markdown;
+mod modal_submit;
 mod navigation;
 mod overlay_types;
 mod overlays;

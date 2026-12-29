@@ -49,7 +49,8 @@ impl DaemonEngine
         let scanner = self.scanner.clone();
         let agent = thread.summary.agent;
         let path = PathBuf::from(row.source_path);
-        let turns = tokio::task::spawn_blocking(move || scanner.load_native_turns(agent, &path)).await.map_err(map_join_err)?;
+        let mut turns = tokio::task::spawn_blocking(move || scanner.load_native_turns(agent, &path)).await.map_err(map_join_err)?;
+        crate::storage::scope_native_turns_for_thread(&thread.summary.id, &mut turns);
         for turn in &turns {
             let _ = self.storage.save_turn(&thread.summary.id, turn);
         }

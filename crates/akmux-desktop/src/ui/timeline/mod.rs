@@ -276,6 +276,12 @@ impl AkironMuxApp
         let mut timeline_scroll = div()
             .id("timeline-scroll")
             .track_scroll(&self.timeline_scroll_handle)
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
+                if f32::from(ev.delta.pixel_delta(px(24.)).y) > 0.0 {
+                    this.scroll_to_bottom_settle_frames = 0;
+                    this.state.pending_scroll_to_bottom = false;
+                }
+            }))
             .size_full()
             .overflow_y_scroll()
             .px_6()

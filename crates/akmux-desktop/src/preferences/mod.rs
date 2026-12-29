@@ -145,6 +145,9 @@ pub struct DesktopPreferences
     /// WSL2 distributions enabled by the user in Settings → Connections → WSL.
     #[serde(default)]
     pub enabled_wsl_distros: Vec<String>,
+    /// Last active Host ID selected by the user (restored automatically on next launch).
+    #[serde(default)]
+    pub last_active_host_id: Option<String>,
 }
 
 fn default_true() -> bool
@@ -239,6 +242,7 @@ impl Default for DesktopPreferences
             sidebar_expanded_discovered_groups: Vec::new(),
             window_bounds: None,
             enabled_wsl_distros: Vec::new(),
+            last_active_host_id: None,
         }
     }
 }

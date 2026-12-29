@@ -295,7 +295,6 @@ impl AkironMuxApp
             (_, Language::ZhCn) => "确认选择",
             (_, Language::English) => "Confirm Selection",
         };
-        let purpose_submit = purpose.clone();
 
         self.modal_box(600., &title, p, cx)
             .child(
@@ -426,39 +425,8 @@ impl AkironMuxApp
                         "btn-add-proj-submit",
                         submit_label,
                         p,
-                        cx.listener(move |this, _, window, cx| {
-                            let target = effective_target.trim().to_owned();
-                            if target.is_empty() {
-                                return;
-                            }
-                            match purpose_submit {
-                                HostBrowserPurpose::AddProject => {
-                                    let alias = this.project_alias_input.read(cx).value().trim().to_owned();
-                                    if this.state.register_project(&target, if alias.is_empty() { None } else { Some(alias) }).is_ok() {
-                                        this.project_alias_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                        this.active_overlay = ActiveOverlay::None;
-                                    }
-                                }
-                                HostBrowserPurpose::SkillImportZip | HostBrowserPurpose::SkillImportFolder => {
-                                    this.skill_ui.import_source_input.update(cx, |i, cx| i.set_value(target, window, cx));
-                                    this.active_overlay = ActiveOverlay::ImportSkillModal;
-                                }
-                                HostBrowserPurpose::BrowserExtensionPackage | HostBrowserPurpose::BrowserExtensionUnpacked => {
-                                    let _ = this.state.install_browser_extension(target);
-                                    this.active_overlay = ActiveOverlay::None;
-                                }
-                                HostBrowserPurpose::BrowserExtensionPackDir => {
-                                    let _ = this.state.pack_browser_extension(target);
-                                    this.active_overlay = ActiveOverlay::None;
-                                }
-                                HostBrowserPurpose::BrowserDownloadDir => {
-                                    let mut next = this.state.host_workspace_settings.clone();
-                                    next.browser_download_dir = Some(target);
-                                    let _ = this.state.save_host_workspace_settings(next);
-                                    this.active_overlay = ActiveOverlay::None;
-                                }
-                            }
-                            cx.notify();
+                        cx.listener(|this, _, window, cx| {
+                            this.submit_add_project_modal(window, cx);
                         }),
                     )),
             )

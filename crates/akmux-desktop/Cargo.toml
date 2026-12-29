@@ -16,7 +16,7 @@ required-features = ["gui"]
 
 [features]
 default = ["gui"]
-gui = ["dep:gpui-kit", "dep:image", "dep:smallvec"]
+gui = ["dep:flate2", "dep:gpui-kit", "dep:image", "dep:smallvec"]
 
 [dependencies]
 akmux-protocol.workspace = true
@@ -31,6 +31,7 @@ sha2.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 url.workspace = true
+flate2 = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"], optional = true }
 smallvec = { version = "1", optional = true }

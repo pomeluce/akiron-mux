@@ -50,7 +50,7 @@ impl AkironMuxApp
                     .justify_between()
                     .gap_2()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let _ = this.state.switch_host(&hid);
+                        this.switch_to_host_async(&hid, false, cx);
                         this.active_overlay = ActiveOverlay::None;
                         cx.notify();
                     }))
@@ -169,10 +169,7 @@ impl AkironMuxApp
                         i18n::text(lang, "action.save"),
                         p,
                         cx.listener(move |this, _, _, cx| {
-                            let alias = this.project_alias_input.read(cx).value().trim().to_owned();
-                            let _ = this.state.update_project(&project_id, Some(alias), None, None);
-                            this.active_overlay = ActiveOverlay::None;
-                            cx.notify();
+                            this.submit_edit_project_alias(&project_id, cx);
                         }),
                     )),
             )
@@ -218,10 +215,7 @@ impl AkironMuxApp
                         i18n::text(lang, "action.save"),
                         p,
                         cx.listener(move |this, _, _, cx| {
-                            let hook = this.project_hook_input.read(cx).value().trim().to_owned();
-                            let _ = this.state.update_project(&project_id, None, None, Some(hook));
-                            this.active_overlay = ActiveOverlay::None;
-                            cx.notify();
+                            this.submit_edit_project_hook(&project_id, cx);
                         }),
                     )),
             )

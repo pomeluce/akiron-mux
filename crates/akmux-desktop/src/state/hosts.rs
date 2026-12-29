@@ -4,145 +4,8 @@ use std::sync::Arc;
 
 use akmux_protocol::*;
 
-use super::{NewThreadDraft, ToastLevel, WorkspaceState};
+use super::{fetch_startup_deferred_snapshot, fetch_startup_sidebar_snapshot, NewThreadDraft, StartupDeferredSnapshot, StartupSidebarSnapshot, ToastLevel, WorkspaceState};
 use crate::client::HostClient;
-
-/// Fast Phase-1 startup snapshot fetched off the UI thread so the left sidebar renders immediately (`#7`).
-pub struct StartupSidebarSnapshot
-{
-    pub host_info: Option<HostInfo>,
-    pub enabled_agents: Option<Vec<AgentKind>>,
-    pub session_groups: Vec<SessionGroup>,
-    pub projects: Vec<Project>,
-    pub threads: Vec<ThreadSummary>,
-    pub workspace_settings: Option<HostWorkspaceSettings>,
-    pub daemon_outdated: bool,
-}
-
-/// Deferred Phase-2 background warmup snapshot (providers, automations, skills, models, slash commands, `#7`).
-pub struct StartupDeferredSnapshot
-{
-    pub vault_status: Option<HostVaultStatus>,
-    pub provider_snapshots: Option<Vec<AgentProviderSnapshot>>,
-    pub authorized_devices: Option<Vec<AuthorizedDeviceInfo>>,
-    pub scheduled_tasks: Option<Vec<ScheduledTask>>,
-    pub automation_inbox: Option<Vec<AutomationInboxItem>>,
-    pub skills: Option<Vec<SkillEntryDto>>,
-    pub agy_model_config: Option<AntigravityGlobalModelConfig>,
-    pub browser_runtime_status: Option<BrowserRuntimeStatus>,
-    pub agent_models: Option<(AgentKind, Vec<AgentModelInfo>)>,
-    pub slash_commands: Option<(AgentKind, Option<String>, Vec<SlashCommandInfo>)>,
-}
-
-pub fn fetch_startup_sidebar_snapshot(client: &dyn HostClient) -> Result<StartupSidebarSnapshot, RpcError>
-{
-    let mut host_info = None;
-    let mut enabled_agents = None;
-    if let Ok(RpcResponse::HostInfo(hi)) = client.call(RpcRequest::HostGetInfo) {
-        enabled_agents = Some(hi.enabled_agents.clone());
-        host_info = Some(*hi);
-    } else if let Ok(RpcResponse::EnabledAgents(agents)) = client.call(RpcRequest::GetEnabledAgents) {
-        enabled_agents = Some(agents);
-    }
-    let session_groups = match client.call(RpcRequest::ListSessionGroups)? {
-        RpcResponse::SessionGroups(g) => g,
-        _ => Vec::new(),
-    };
-    let projects = match client.call(RpcRequest::ListProjects)? {
-        RpcResponse::Projects(p) => p,
-        _ => Vec::new(),
-    };
-    let threads = match client.call(RpcRequest::ListThreads { include_archived: false })? {
-        RpcResponse::Threads(t) => t,
-        _ => Vec::new(),
-    };
-    let mut daemon_outdated = false;
-    let workspace_settings = match client.call(RpcRequest::GetHostWorkspaceSettings) {
-        Ok(RpcResponse::HostWorkspaceSettings(ws)) => Some(*ws),
-        Err(err) if err.code == RpcErrorCode::InvalidRequest => {
-            daemon_outdated = true;
-            None
-        }
-        _ => None,
-    };
-    Ok(StartupSidebarSnapshot {
-        host_info,
-        enabled_agents,
-        session_groups,
-        projects,
-        threads,
-        workspace_settings,
-        daemon_outdated,
-    })
-}
-
-pub fn fetch_startup_deferred_snapshot(
-    client: &dyn HostClient,
-    enabled_agents: &[AgentKind],
-    active_agent: Option<AgentKind>,
-    cwd: Option<String>,
-    daemon_outdated: bool,
-) -> StartupDeferredSnapshot
-{
-    let vault_status = match client.call(RpcRequest::GetHostVaultStatus) {
-        Ok(RpcResponse::HostVaultStatus(v)) => Some(v),
-        _ => None,
-    };
-    let provider_snapshots = match client.call(RpcRequest::ListProviderSnapshots { refresh_detection: false }) {
-        Ok(RpcResponse::ProviderSnapshots(s)) => Some(s),
-        _ => None,
-    };
-    let authorized_devices = match client.call(RpcRequest::ListAuthorizedDevices) {
-        Ok(RpcResponse::AuthorizedDevices(d)) => Some(d),
-        _ => None,
-    };
-    let scheduled_tasks = match client.call(RpcRequest::ListScheduledTasks) {
-        Ok(RpcResponse::ScheduledTasks(t)) => Some(t),
-        _ => None,
-    };
-    let automation_inbox = match client.call(RpcRequest::ListAutomationInbox) {
-        Ok(RpcResponse::AutomationInbox(i)) => Some(i),
-        _ => None,
-    };
-    let mut skills = None;
-    let mut agy_model_config = None;
-    let mut browser_runtime_status = None;
-    let mut agent_models = None;
-    let mut slash_commands = None;
-    if !daemon_outdated {
-        if let Ok(RpcResponse::Skills(list)) = client.call(RpcRequest::ListSkills { cwd: cwd.clone() }) {
-            skills = Some(list);
-        }
-        if enabled_agents.contains(&AgentKind::Antigravity) {
-            if let Ok(RpcResponse::AntigravityModelConfig(cfg)) = client.call(RpcRequest::GetAntigravityModelConfig) {
-                agy_model_config = Some(cfg);
-            }
-        }
-        if let Ok(RpcResponse::BrowserRuntimeStatus(st)) = client.call(RpcRequest::GetBrowserRuntimeStatus) {
-            browser_runtime_status = Some(st);
-        }
-        if let Some(agent) = active_agent.filter(|a| enabled_agents.contains(a)) {
-            if let Ok(RpcResponse::AgentModels(m)) = client.call(RpcRequest::ListAgentModels { agent }) {
-                agent_models = Some((agent, m));
-            }
-            if let Ok(RpcResponse::SlashCommands(cmds)) = client.call(RpcRequest::ListSlashCommands(ListSlashCommandsParams { agent, cwd: cwd.clone() })) {
-                slash_commands = Some((agent, cwd, cmds));
-            }
-        }
-    }
-    StartupDeferredSnapshot {
-        vault_status,
-        provider_snapshots,
-        authorized_devices,
-        scheduled_tasks,
-        automation_inbox,
-        skills,
-        agy_model_config,
-        browser_runtime_status,
-        agent_models,
-        slash_commands,
-    }
-}
 
 impl WorkspaceState
 {
@@ -166,12 +29,42 @@ impl WorkspaceState
         if let Some(distro) = host_id.strip_prefix("wsl:") {
             self.update_preferences(|p| p.enabled_wsl_distros.retain(|d| d != distro));
         }
+        if self.pending_restore_host_id.as_deref() == Some(host_id) {
+            self.pending_restore_host_id = None;
+        }
         if self.active_host_id == host_id {
             if let Some(first) = self.hosts.first().map(|h| h.host_id.clone()) {
                 let _ = self.switch_host(&first);
             }
+        } else if self.preferences.last_active_host_id.as_deref() == Some(host_id) {
+            let cur = self.active_host_id.clone();
+            self.update_preferences(|p| p.last_active_host_id = Some(cur));
         }
         Ok(())
+    }
+
+    /// Returns WSL distros to reconnect on startup, placing the remembered active WSL distro first.
+    pub fn startup_wsl_distros_to_connect(&self) -> Vec<String>
+    {
+        let mut ordered = Vec::new();
+        if let Some(distro) = self.pending_restore_host_id.as_deref().and_then(|id| id.strip_prefix("wsl:")) {
+            if !distro.trim().is_empty() {
+                ordered.push(distro.to_owned());
+            }
+        }
+        for distro in &self.preferences.enabled_wsl_distros {
+            if !distro.trim().is_empty() && !ordered.iter().any(|d| d == distro) {
+                ordered.push(distro.clone());
+            }
+        }
+        ordered
+    }
+
+    pub fn clear_pending_restore_host_if(&mut self, host_id: &str)
+    {
+        if self.pending_restore_host_id.as_deref() == Some(host_id) {
+            self.pending_restore_host_id = None;
+        }
     }
 
     pub fn is_wsl_distro_connected(&self, distro: &str) -> bool
@@ -180,9 +73,11 @@ impl WorkspaceState
         self.clients.contains_key(&hid)
     }
 
-    pub fn register_connected_wsl_host(&mut self, distro: &str, client: Arc<dyn HostClient>)
+    /// Registers a newly connected WSL host and returns `true` if it matches the remembered startup host.
+    pub fn register_connected_wsl_host(&mut self, distro: &str, client: Arc<dyn HostClient>) -> bool
     {
         self.wsl_connecting_distros.remove(distro);
+        let hid = client.host_info().host_id.clone();
         self.add_host(client);
         let d_owned = distro.to_owned();
         self.update_preferences(|p| {
@@ -190,6 +85,7 @@ impl WorkspaceState
                 p.enabled_wsl_distros.push(d_owned.clone());
             }
         });
+        self.pending_restore_host_id.as_deref() == Some(hid.as_str())
     }
 
     pub fn disconnect_wsl_distro(&mut self, distro: &str)
@@ -223,14 +119,17 @@ impl WorkspaceState
         self.active_host_info().map(|h| h.general_root_dir.clone()).filter(|s| !s.is_empty())
     }
 
-    pub fn switch_host(&mut self, host_id: &str) -> Result<(), RpcError>
+    /// Switches active host state & persists `last_active_host_id` without blocking on Host RPCs.
+    pub fn switch_host_prepare(&mut self, host_id: &str) -> Result<Arc<dyn HostClient>, RpcError>
     {
-        if !self.clients.contains_key(host_id) {
+        let Some(client) = self.clients.get(host_id).cloned() else {
             let err = RpcError::new(RpcErrorCode::NotFound, format!("host {host_id}"));
             let msg = crate::i18n::format_user_error(&err, self.language);
             self.push_toast(ToastLevel::Error, msg);
             return Err(err);
-        }
+        };
+        self.pending_restore_host_id = None;
+        self.cleanup_all_sidebar_states();
         self.close_all_host_terminals();
         self.active_host_id = host_id.to_owned();
         self.settings_provider_host_id = host_id.to_owned();
@@ -245,7 +144,6 @@ impl WorkspaceState
         self.slash_commands_cache.clear();
         self.thread_cache.clear();
         self.skills.clear();
-        self.reset_thread_inspector_state();
         self.scheduled_tasks.clear();
         self.automation_inbox.clear();
         self.active_pairing_offer = None;
@@ -257,6 +155,14 @@ impl WorkspaceState
         self.pending_import_preview = None;
         self.provider_draft_dirty = false;
         self.last_event_seq = 0;
+        let persisted = host_id.to_owned();
+        self.update_preferences(|p| p.last_active_host_id = Some(persisted));
+        Ok(client)
+    }
+
+    pub fn switch_host(&mut self, host_id: &str) -> Result<(), RpcError>
+    {
+        self.switch_host_prepare(host_id)?;
         let res = self.refresh_active_host();
         self.record_error(res)
     }
@@ -313,7 +219,7 @@ impl WorkspaceState
         if let Some(active) = &self.active_thread {
             if !self.enabled_agents.contains(&active.summary.agent) {
                 self.active_thread = None;
-                self.reset_thread_inspector_state();
+                self.close_active_sidebar_and_reset();
             }
         }
     }

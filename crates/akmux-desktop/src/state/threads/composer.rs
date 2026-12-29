@@ -11,8 +11,11 @@ impl WorkspaceState
     pub fn enter_new_thread_draft(&mut self, space: ThreadSpace, group_id: Option<String>, project_id: Option<String>)
     {
         self.shell_mode = ShellMode::Workspace;
-        self.active_thread = None;
-        self.reset_thread_inspector_state();
+        if let Some(prev_tid) = self.active_thread.take().map(|t| t.summary.id) {
+            self.park_active_sidebar_for_thread(&prev_tid);
+        } else {
+            self.close_active_sidebar_and_reset();
+        }
         self.new_thread_draft.space = space;
         self.new_thread_draft.group_id = if space == ThreadSpace::Session { group_id } else { None };
         self.new_thread_draft.project_id = if space == ThreadSpace::Project { project_id } else { None };

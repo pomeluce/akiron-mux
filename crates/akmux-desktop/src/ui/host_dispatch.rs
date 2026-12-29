@@ -113,7 +113,11 @@ impl AkironMuxApp
                 if let Ok(RpcResponse::Thread(thread)) = res {
                     let max_y = f32::from(app.timeline_scroll_handle.max_offset().y);
                     let cur_y = f32::from(app.timeline_scroll_handle.offset().y);
-                    let pinned = max_y <= 1.0 || (max_y + cur_y) <= 32.0 || app.state.pending_scroll_to_bottom || app.pending_scroll_restore.is_some_and(|s| s.pinned_to_bottom);
+                    let pinned = max_y <= 1.0
+                        || (max_y + cur_y) <= 32.0
+                        || app.state.pending_scroll_to_bottom
+                        || app.scroll_to_bottom_settle_frames > 0
+                        || app.pending_scroll_restore.is_some_and(|s| s.pinned_to_bottom);
                     if app.state.merge_background_thread_refresh(*thread, pinned) {
                         if app.state.pending_scroll_to_bottom {
                             app.pending_scroll_restore = None;
@@ -151,11 +155,7 @@ impl AkironMuxApp
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.host_dispatch.terminal_opening_ptys.remove(&pty_id);
-                let tab_still_exists = app
-                    .state
-                    .right_tabs
-                    .iter()
-                    .any(|t| matches!(&t.kind, crate::state::RightTabKind::Terminal { pty_id: pid } if pid == &pty_id));
+                let tab_still_exists = app.state.has_terminal_tab_anywhere(&pty_id);
                 match res {
                     Ok(RpcResponse::TerminalSession { session_id, shell_label, cwd }) => {
                         if app.state.active_host_id != expected_host || !tab_still_exists {

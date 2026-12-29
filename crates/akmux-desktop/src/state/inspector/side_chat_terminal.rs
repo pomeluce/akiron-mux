@@ -30,13 +30,7 @@ impl WorkspaceState
             }
         }
         self.terminal_sessions.insert(pty_id.to_owned(), session);
-        if let Some(tab) = self
-            .right_tabs
-            .iter_mut()
-            .find(|t| matches!(&t.kind, RightTabKind::Terminal { pty_id: pid } if pid == pty_id))
-        {
-            tab.title = tab_title;
-        }
+        self.set_terminal_tab_title_anywhere(pty_id, tab_title);
     }
 
     pub fn open_host_terminal(&mut self, pty_id: &str, cols: u16, rows: u16) -> Result<(), RpcError>

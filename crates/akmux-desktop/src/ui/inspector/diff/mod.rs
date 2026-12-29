@@ -226,13 +226,7 @@ impl AkironMuxApp
                         i18n::text(lang, "inspector.review_send"),
                         p,
                         cx.listener(move |this, _, window, cx| {
-                            let comment = this.review_input.read(cx).value().to_string();
-                            if comment.trim().is_empty() {
-                                return;
-                            }
-                            this.review_input.update(cx, |inp, cx| inp.set_value("", window, cx));
-                            let _ = this.state.submit_inline_review_comment(&target_file, 1, 1, "", &comment);
-                            cx.notify();
+                            this.submit_diff_review_comment(Some(target_file.clone()), window, cx);
                         }),
                     )),
             )

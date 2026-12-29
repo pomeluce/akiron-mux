@@ -84,13 +84,20 @@ impl WorkspaceState
                 self.thread_cache.remove(&evict_id);
             }
         }
-        self.thread_cache.insert(thread_id, thread.clone());
+        if switching {
+            if let Some(prev_tid) = self.active_thread.as_ref().map(|t| t.summary.id.clone()) {
+                self.park_active_sidebar_for_thread(&prev_tid);
+            } else {
+                self.close_active_sidebar_and_reset();
+            }
+        }
+        self.thread_cache.insert(thread_id.clone(), thread.clone());
         self.active_thread = Some(thread);
         self.active_thread_needs_refresh = false;
         self.shell_mode = ShellMode::Workspace;
         self.pending_scroll_to_bottom = true;
         if switching {
-            self.reset_thread_inspector_state();
+            self.restore_sidebar_for_thread(&thread_id);
             self.prune_session_disallowed_right_tabs();
             if self.side_chat_thread.is_none() {
                 self.seed_side_chat_defaults_from_composer();
@@ -260,6 +267,11 @@ impl WorkspaceState
         match self.record_error(res)? {
             RpcResponse::Thread(thread) => {
                 let thread = *thread;
+                if let Some(prev_tid) = self.active_thread.as_ref().map(|t| t.summary.id.clone()) {
+                    if prev_tid != thread.summary.id {
+                        self.park_active_sidebar_for_thread(&prev_tid);
+                    }
+                }
                 self.threads.retain(|t| t.id != thread.summary.id);
                 self.threads.insert(0, thread.summary.clone());
                 self.active_thread = Some(thread.clone());
@@ -301,6 +313,9 @@ impl WorkspaceState
         match self.record_error(res)? {
             RpcResponse::Thread(forked) => {
                 let forked = *forked;
+                if let Some(prev_tid) = self.active_thread.as_ref().map(|t| t.summary.id.clone()) {
+                    self.park_active_sidebar_for_thread(&prev_tid);
+                }
                 self.threads.retain(|t| t.id != forked.summary.id);
                 self.threads.insert(0, forked.summary.clone());
                 self.active_thread = Some(forked.clone());
@@ -379,9 +394,12 @@ impl WorkspaceState
                 }
                 if archived == Some(true) {
                     self.active_thread = None;
-                    self.reset_thread_inspector_state();
+                    self.close_active_sidebar_and_reset();
                 }
             }
+        }
+        if archived == Some(true) {
+            self.cleanup_parked_sidebar_for_thread(thread_id);
         }
         if archived == Some(true) && self.side_chat_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
             self.side_chat_thread = None;
@@ -406,48 +424,6 @@ impl WorkspaceState
     pub fn unarchive_thread(&mut self, thread_id: &str) -> Result<(), RpcError>
     {
         self.update_thread_meta(thread_id, None, None, Some(false))
-    }
-
-    pub fn archive_threads_batch(&mut self, thread_ids: &[String]) -> (usize, usize)
-    {
-        let mut ok = 0usize;
-        let mut failed = 0usize;
-        for tid in thread_ids {
-            if self.update_thread_meta(tid, None, None, Some(true)).is_ok() {
-                ok += 1;
-            } else {
-                failed += 1;
-            }
-        }
-        (ok, failed)
-    }
-
-    pub fn unarchive_threads_batch(&mut self, thread_ids: &[String]) -> (usize, usize)
-    {
-        let mut ok = 0usize;
-        let mut failed = 0usize;
-        for tid in thread_ids {
-            if self.unarchive_thread(tid).is_ok() {
-                ok += 1;
-            } else {
-                failed += 1;
-            }
-        }
-        (ok, failed)
-    }
-
-    pub fn delete_threads_batch(&mut self, thread_ids: &[String], delete_native: bool) -> (usize, usize)
-    {
-        let mut ok = 0usize;
-        let mut failed = 0usize;
-        for tid in thread_ids {
-            if self.delete_thread_with_mode(tid, delete_native).is_ok() {
-                ok += 1;
-            } else {
-                failed += 1;
-            }
-        }
-        (ok, failed)
     }
 
     pub fn delete_thread(&mut self, thread_id: &str) -> Result<(), RpcError>
@@ -480,8 +456,9 @@ impl WorkspaceState
         self.drafts.remove(thread_id);
         if self.active_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
             self.active_thread = None;
-            self.reset_thread_inspector_state();
+            self.close_active_sidebar_and_reset();
         }
+        self.cleanup_parked_sidebar_for_thread(thread_id);
         if self.side_chat_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
             self.side_chat_thread = None;
         }

@@ -332,3 +332,83 @@ fn conversation_branching_tree_resolution_nested_forks_and_native_key_lookup()
         })
         .unwrap());
 }
+
+#[test]
+fn native_turn_ids_never_collide_across_threads_on_save_or_replace()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = DaemonStorage::open(&tmp.path().join("akmux.db")).unwrap();
+
+    let mk_summary = |id: &str| ThreadSummary {
+        id: id.into(),
+        host_id: "local".into(),
+        agent: AgentKind::Codex,
+        native_session_id: Some(format!("native-{id}")),
+        title: id.into(),
+        cwd: "/tmp".into(),
+        space: ThreadSpace::Session,
+        group_id: None,
+        project_id: None,
+        worktree_id: None,
+        pinned: false,
+        archived: false,
+        read_only_history: false,
+        is_live: false,
+        active_turn_status: None,
+        attention: AttentionState::None,
+        pending_interaction: None,
+        scheduled_task_count: 0,
+        next_schedule_run_at: None,
+        additions: 0,
+        deletions: 0,
+        updated_at: "2026-12-29T00:00:00Z".into(),
+    };
+    let mk_turn = |id: &str, text: &str| Turn {
+        id: id.into(),
+        parent_turn_id: None,
+        branch_info: None,
+        status: TurnStatus::Completed,
+        started_at: "2026-12-29T00:00:01Z".into(),
+        completed_at: Some("2026-12-29T00:00:02Z".into()),
+        items: vec![CanonicalTimelineItem::UserMessage {
+            id: format!("u-{id}"),
+            text: text.into(),
+            attachments: vec![],
+            browser_annotations: vec![],
+        }],
+        error: None,
+    };
+
+    storage.upsert_thread(&mk_summary("thr-a"), None, None).unwrap();
+    storage.upsert_thread(&mk_summary("thr-b"), None, None).unwrap();
+
+    // Thread A saves legacy unscoped native turn IDs (`hist-turn-1`, `hist-turn-2`).
+    storage.save_turn("thr-a", &mk_turn("hist-turn-1", "A-1")).unwrap();
+    storage.save_turn("thr-a", &mk_turn("hist-turn-2", "A-2")).unwrap();
+
+    // Thread B saves identical raw native IDs (both via `save_turn` and `replace_thread_turns`).
+    let mut b_turns = vec![mk_turn("hist-turn-1", "B-1"), mk_turn("hist-turn-2", "B-2")];
+    scope_native_turns_for_thread("thr-b", &mut b_turns);
+    for t in &b_turns {
+        storage.save_turn("thr-b", t).unwrap();
+    }
+
+    let a_loaded = storage.get_thread("thr-a").unwrap().unwrap();
+    let b_loaded = storage.get_thread("thr-b").unwrap().unwrap();
+    assert_eq!(a_loaded.turns.len(), 2);
+    assert_eq!(b_loaded.turns.len(), 2);
+    assert_eq!(b_loaded.turns[0].id, "thr-b::hist-turn-1");
+    assert_eq!(b_loaded.turns[1].id, "thr-b::hist-turn-2");
+    assert!(matches!(&a_loaded.turns[0].items[0], CanonicalTimelineItem::UserMessage { text, .. } if text == "A-1"));
+    assert!(matches!(&b_loaded.turns[0].items[0], CanonicalTimelineItem::UserMessage { text, .. } if text == "B-1"));
+
+    // Even raw unscoped turns passed to `replace_thread_turns` must not collide with Thread A!
+    let raw_b_turns = vec![mk_turn("hist-turn-1", "B-1-new"), mk_turn("hist-turn-2", "B-2-new"), mk_turn("hist-turn-3", "B-3")];
+    storage.replace_thread_turns("thr-b", &raw_b_turns, None).unwrap();
+    let a_after = storage.get_thread("thr-a").unwrap().unwrap();
+    let b_after = storage.get_thread("thr-b").unwrap().unwrap();
+    assert_eq!(a_after.turns.len(), 2);
+    assert_eq!(b_after.turns.len(), 3);
+    assert!(matches!(&a_after.turns[0].items[0], CanonicalTimelineItem::UserMessage { text, .. } if text == "A-1"));
+    assert!(matches!(&b_after.turns[2].items[0], CanonicalTimelineItem::UserMessage { text, .. } if text == "B-3"));
+}

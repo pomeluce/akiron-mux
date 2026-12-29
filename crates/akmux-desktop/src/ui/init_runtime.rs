@@ -232,24 +232,29 @@ impl AkironMuxApp
                 this.state.provider_draft_dirty = true;
             }
         }));
+        self.install_modal_input_subscriptions(window, cx, &mut subs);
         self._subscriptions = subs;
     }
 
-    pub(in crate::ui) fn spawn_background_poller(&mut self, cx: &mut Context<Self>)
+    /// Two-phase non-blocking host loader shared by startup, host switching, and startup WSL host restore.
+    pub(in crate::ui) fn spawn_load_active_host_snapshots(&self, allow_auto_open_last_thread: bool, cx: &mut Context<Self>)
     {
-        // Two-phase non-blocking startup (`#7`):
-        // Phase 1 runs ONLY essential sidebar RPCs on background executor so threads render in ~20ms;
-        // Phase 2 warms skills, providers, automations, models, and slash commands asynchronously without blocking UI.
+        let Some(client) = self.state.active_client() else {
+            return;
+        };
+        let expected_host = self.state.active_host_id.clone();
         cx.spawn(async move |this, cx| {
-            let client_opt = this.update(cx, |app, _| app.state.active_client()).ok().flatten();
-            if let Some(client) = client_opt {
-                let c1 = client.clone();
-                let phase1 = cx
-                    .background_executor()
-                    .spawn(async move { crate::state::fetch_startup_sidebar_snapshot(c1.as_ref()) })
-                    .await;
-                let phase2_ctx = this
-                    .update(cx, |app, cx| match phase1 {
+            let c1 = client.clone();
+            let phase1 = cx
+                .background_executor()
+                .spawn(async move { crate::state::fetch_startup_sidebar_snapshot(c1.as_ref()) })
+                .await;
+            let phase2_ctx = this
+                .update(cx, |app, cx| {
+                    if app.state.active_host_id != expected_host {
+                        return None;
+                    }
+                    match phase1 {
                         Err(err) => {
                             let msg = i18n::format_user_error(&err, app.state.language);
                             app.state.push_toast(ToastLevel::Warning, msg);
@@ -266,7 +271,7 @@ impl AkironMuxApp
                                     app.state.push_toast(ToastLevel::Warning, msg);
                                 }
                             }
-                            let auto_open_tid = if app.state.preferences.startup_screen == StartupScreenMode::LastOpened {
+                            let auto_open_tid = if allow_auto_open_last_thread && app.state.preferences.startup_screen == StartupScreenMode::LastOpened {
                                 app.state
                                     .preferences
                                     .last_opened_thread_id
@@ -285,51 +290,70 @@ impl AkironMuxApp
                                 auto_open_tid,
                             ))
                         }
-                    })
-                    .ok()
-                    .flatten();
-
-                if let Some((enabled_agents, active_agent, cwd, outdated, auto_open_tid)) = phase2_ctx {
-                    if let Some(tid) = auto_open_tid {
-                        let c_thr = client.clone();
-                        let tid_req = tid.clone();
-                        let fetched = cx
-                            .background_executor()
-                            .spawn(async move { c_thr.call(akmux_protocol::RpcRequest::GetThread { thread_id: tid_req }) })
-                            .await;
-                        if let Ok(akmux_protocol::RpcResponse::Thread(thread)) = fetched {
-                            let _ = this.update(cx, |app, cx| {
-                                if app.state.active_thread.is_none() {
-                                    app.state.apply_fetched_thread(*thread, false);
-                                    cx.notify();
-                                }
-                            });
-                        }
                     }
-                    let c2 = client;
-                    let deferred = cx
+                })
+                .ok()
+                .flatten();
+
+            if let Some((enabled_agents, active_agent, cwd, outdated, auto_open_tid)) = phase2_ctx {
+                if let Some(tid) = auto_open_tid {
+                    let c_thr = client.clone();
+                    let tid_req = tid.clone();
+                    let fetched = cx
                         .background_executor()
-                        .spawn(async move { crate::state::fetch_startup_deferred_snapshot(c2.as_ref(), &enabled_agents, active_agent, cwd, outdated) })
+                        .spawn(async move { c_thr.call(akmux_protocol::RpcRequest::GetThread { thread_id: tid_req }) })
                         .await;
-                    let _ = this.update(cx, |app, cx| {
+                    if let Ok(akmux_protocol::RpcResponse::Thread(thread)) = fetched {
+                        let _ = this.update(cx, |app, cx| {
+                            if app.state.active_host_id == expected_host && app.state.active_thread.is_none() {
+                                app.state.apply_fetched_thread(*thread, false);
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+                let c2 = client;
+                let deferred = cx
+                    .background_executor()
+                    .spawn(async move { crate::state::fetch_startup_deferred_snapshot(c2.as_ref(), &enabled_agents, active_agent, cwd, outdated) })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.state.active_host_id == expected_host {
                         app.state.apply_startup_deferred_snapshot(deferred);
                         cx.notify();
-                    });
-                }
+                    }
+                });
             }
-            if cfg!(windows) {
-                let saved_wsl = this
-                    .update(cx, |app, cx| {
-                        app.spawn_wsl_discovery(cx);
-                        app.state.preferences.enabled_wsl_distros.clone()
-                    })
-                    .unwrap_or_default();
-                for distro in saved_wsl {
-                    let _ = this.update(cx, |app, cx| {
-                        app.toggle_wsl_distro_connection(distro, true, cx);
-                    });
-                }
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn switch_to_host_async(&mut self, host_id: &str, allow_auto_open_last_thread: bool, cx: &mut Context<Self>)
+    {
+        if self.state.switch_host_prepare(host_id).is_ok() {
+            self.ws_inputs_synced_host.clear();
+            self.cached_cef_shm_seq = 0;
+            self.editing_message_target = None;
+            self.streaming_reveal.reset();
+            self.side_chat_streaming_reveal.reset();
+            self.spawn_load_active_host_snapshots(allow_auto_open_last_thread, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn spawn_background_poller(&mut self, cx: &mut Context<Self>)
+    {
+        // Kick off initial host Phase 1/2 snapshot AND Windows WSL auto-reconnect in parallel so
+        // remembering a WSL host restores it immediately without waiting for local Phase 2.
+        self.spawn_load_active_host_snapshots(true, cx);
+        if cfg!(windows) {
+            self.spawn_wsl_discovery(cx);
+            let saved_wsl = self.state.startup_wsl_distros_to_connect();
+            for distro in saved_wsl {
+                self.toggle_wsl_distro_connection(distro, true, cx);
             }
+        }
+        cx.spawn(async move |this, cx| {
             let mut ticks: u32 = 0;
             let mut fast_cef_shm = false;
             let mut fast_minimap = false;
@@ -357,7 +381,7 @@ impl AkironMuxApp
                     // Capture whether user is currently pinned to bottom BEFORE applying new deltas/reveal frames.
                     let main_max_y = f32::from(app.timeline_scroll_handle.max_offset().y);
                     let main_cur_y = f32::from(app.timeline_scroll_handle.offset().y);
-                    let main_pinned = main_max_y <= 1.0 || (main_max_y + main_cur_y) <= 48.0 || app.state.pending_scroll_to_bottom;
+                    let main_pinned = main_max_y <= 1.0 || (main_max_y + main_cur_y) <= 48.0 || app.state.pending_scroll_to_bottom || app.scroll_to_bottom_settle_frames > 0;
 
                     let side_max_y = f32::from(app.side_chat_scroll_handle.max_offset().y);
                     let side_cur_y = f32::from(app.side_chat_scroll_handle.offset().y);

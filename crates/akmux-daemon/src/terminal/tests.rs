@@ -70,3 +70,60 @@ fn closing_live_terminal_session_never_deadlocks_on_child_wait()
         "closing a live PTY terminal must not deadlock waiting for child exit"
     );
 }
+
+#[test]
+fn unix_pty_strips_inherited_direnv_session_vars_and_sets_pwd()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let dir_str = dir.path().to_string_lossy().into_owned();
+    let events = EventLog::new("test-host", 128);
+    let mgr = HostTerminalManager::new(events.clone());
+
+    let prev_dir = std::env::var_os("DIRENV_DIR");
+    let prev_diff = std::env::var_os("DIRENV_DIFF");
+    // Safety: scoped to this unit test process and restored immediately after spawning the shell.
+    unsafe {
+        std::env::set_var("DIRENV_DIR", "-/tmp/fake-parent-direnv");
+        std::env::set_var("DIRENV_DIFF", "eJyrVkrJTMpJBQALoALh");
+    }
+    let args = vec![
+        "-c".to_owned(),
+        "printf 'D=[%s] F=[%s] P=[%s]\\n' \"${DIRENV_DIR:-}\" \"${DIRENV_DIFF:-}\" \"${PWD:-}\"".to_owned(),
+    ];
+    let open_res = mgr.open_with_shell(&dir_str, 80, 24, "/bin/sh", &args);
+    unsafe {
+        match prev_dir {
+            Some(v) => std::env::set_var("DIRENV_DIR", v),
+            None => std::env::remove_var("DIRENV_DIR"),
+        }
+        match prev_diff {
+            Some(v) => std::env::set_var("DIRENV_DIFF", v),
+            None => std::env::remove_var("DIRENV_DIFF"),
+        }
+    }
+    let (sid, _, _) = open_res.expect("open pty");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut combined = String::new();
+    let mut since = 0u64;
+    while Instant::now() < deadline && !combined.contains("P=[") {
+        let (cur, missed, _) = events.catch_up(since);
+        since = cur;
+        for env in missed {
+            if let RpcEvent::TerminalOutput { session_id, data_base64 } = env.event {
+                if session_id == sid {
+                    if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(data_base64) {
+                        combined.push_str(&String::from_utf8_lossy(&raw));
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    assert!(combined.contains("D=[] F=[]"), "inherited DIRENV_* must be stripped, got: {combined:?}");
+    assert!(
+        combined.contains(&format!("P=[{dir_str}]")),
+        "PWD should match resolved workspace cwd `{dir_str}`, got: {combined:?}"
+    );
+}

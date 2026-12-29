@@ -1,6 +1,6 @@
 //! Floating toasts, preference persistence, and shell/settings navigation controllers.
 
-use akmux_protocol::{GitDiffScope, RpcError};
+use akmux_protocol::RpcError;
 
 use super::{
     format_concise_rpc_error, BrowserSettingsSubpage, PluginsSourceTab, SettingsSection, ShellMode, ToastItem, ToastLevel, WorkspaceState, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH,
@@ -311,28 +311,5 @@ impl WorkspaceState
             self.shell_mode = ShellMode::Automations;
             let _ = self.refresh_automations();
         }
-    }
-
-    pub(in crate::state) fn reset_thread_inspector_state(&mut self)
-    {
-        self.diff_patch.clear();
-        self.diff_files.clear();
-        self.diff_additions = 0;
-        self.diff_deletions = 0;
-        self.diff_selected_file = None;
-        self.browser_session = None;
-        self.browser_console_entries.clear();
-        self.browser_network_errors.clear();
-        self.browser_latest_frame_base64 = None;
-        self.browser_proxy_url = None;
-        self.browser_pick_mode = false;
-        self.workspace_current_rel.clear();
-        self.workspace_dir_entries.clear();
-        self.workspace_expanded_dirs.clear();
-        self.workspace_dir_cache.clear();
-        self.workspace_file_preview = None;
-        self.workspace_search_hits.clear();
-        self.diff_scope = GitDiffScope::Uncommitted;
-        self.diff_target_turn_id = None;
     }
 }

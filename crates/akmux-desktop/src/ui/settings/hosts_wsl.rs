@@ -62,7 +62,11 @@ impl AkironMuxApp
                 }
                 match res {
                     Ok(adapter) => {
-                        app.state.register_connected_wsl_host(&distro, Arc::new(adapter));
+                        let should_restore_active = app.state.register_connected_wsl_host(&distro, Arc::new(adapter));
+                        if should_restore_active {
+                            let hid = crate::client::wsl_host_id_for_distro(&distro);
+                            app.switch_to_host_async(&hid, true, cx);
+                        }
                         let msg = match app.state.language {
                             Language::ZhCn => format!("已接入 WSL {distro}"),
                             Language::English => format!("Connected WSL {distro}"),
@@ -70,6 +74,8 @@ impl AkironMuxApp
                         app.state.push_toast(ToastLevel::Success, msg);
                     }
                     Err(err) => {
+                        let hid = crate::client::wsl_host_id_for_distro(&distro);
+                        app.state.clear_pending_restore_host_if(&hid);
                         let msg = match app.state.language {
                             Language::ZhCn => format!("WSL {distro} 启动接入失败：{}", i18n::format_user_error(&err, Language::ZhCn)),
                             Language::English => format!("Failed to connect WSL {distro}: {}", i18n::format_user_error(&err, Language::English)),

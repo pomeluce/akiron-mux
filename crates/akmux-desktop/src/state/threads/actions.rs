@@ -171,4 +171,46 @@ impl WorkspaceState
             AgentKind::Pi => format!("pi --session {sid}"),
         })
     }
+
+    pub fn archive_threads_batch(&mut self, thread_ids: &[String]) -> (usize, usize)
+    {
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for tid in thread_ids {
+            if self.update_thread_meta(tid, None, None, Some(true)).is_ok() {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        (ok, failed)
+    }
+
+    pub fn unarchive_threads_batch(&mut self, thread_ids: &[String]) -> (usize, usize)
+    {
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for tid in thread_ids {
+            if self.unarchive_thread(tid).is_ok() {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        (ok, failed)
+    }
+
+    pub fn delete_threads_batch(&mut self, thread_ids: &[String], delete_native: bool) -> (usize, usize)
+    {
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for tid in thread_ids {
+            if self.delete_thread_with_mode(tid, delete_native).is_ok() {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        (ok, failed)
+    }
 }

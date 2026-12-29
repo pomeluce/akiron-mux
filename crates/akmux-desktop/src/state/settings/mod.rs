@@ -45,7 +45,7 @@ impl WorkspaceState
                     if let Some(active) = &self.active_thread {
                         if !self.enabled_agents.contains(&active.summary.agent) {
                             self.active_thread = None;
-                            self.reset_thread_inspector_state();
+                            self.close_active_sidebar_and_reset();
                         }
                     }
                     if let Some(side) = &self.side_chat_thread {

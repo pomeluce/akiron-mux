@@ -189,6 +189,8 @@ impl DaemonEngine
                 let mut forked_turns = Vec::with_capacity(hydrated_turns.len());
                 for mut turn in hydrated_turns {
                     turn.id = format!("fork-{}", uuid::Uuid::new_v4());
+                    turn.parent_turn_id = None;
+                    turn.branch_info = None;
                     let _ = self.storage.save_turn(&new_id, &turn);
                     forked_turns.push(turn);
                 }

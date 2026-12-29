@@ -121,6 +121,8 @@ impl AkironMuxApp
                 self.cached_timeline_key = None;
                 self.streaming_reveal.reset();
             }
+            self.last_timeline_thread_id = None;
+            self.last_timeline_block_count = 0;
             return;
         };
         let turns_sig = compute_turns_signature(&thread.turns);
@@ -130,6 +132,14 @@ impl AkironMuxApp
             return;
         }
         let blocks = self.streaming_reveal.build_display_blocks(&thread.turns, mode, lang);
+        let new_len = blocks.len();
+        // Keep `window_start` pinned while the active thread appends new messages/blocks so
+        // earlier blocks are never evicted from the top of the scroll container mid-conversation.
+        if self.last_timeline_thread_id.as_deref() == Some(thread.summary.id.as_str()) && new_len > self.last_timeline_block_count && new_len > self.timeline_visible_tail_limit {
+            self.timeline_visible_tail_limit = self.timeline_visible_tail_limit.saturating_add(new_len - self.last_timeline_block_count);
+        }
+        self.last_timeline_thread_id = Some(thread.summary.id.clone());
+        self.last_timeline_block_count = new_len;
         let anchors = extract_user_anchors(&blocks);
         self.cached_timeline_blocks = blocks;
         self.cached_timeline_anchors = anchors;

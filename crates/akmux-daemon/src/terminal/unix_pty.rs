@@ -49,9 +49,15 @@ pub(super) fn spawn_unix_pty(
         .current_dir(resolved_cwd)
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
+        .env("PWD", resolved_cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Strip inherited direnv session-tracking state from `akmuxd`'s own launch environment so
+    // interactive shells in unrelated workspaces do not emit `direnv: unloading` on startup.
+    for stale_key in ["DIRENV_DIR", "DIRENV_FILE", "DIRENV_WATCHES", "DIRENV_DIFF", "OLDPWD"] {
+        cmd.env_remove(stale_key);
+    }
 
     let slave_fd = slave;
     unsafe {

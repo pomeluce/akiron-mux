@@ -23,6 +23,30 @@ use thiserror::Error;
 
 pub use paths::{canonicalize_clean, classify_cwd, normalize_path, now_rfc3339, path_is_same_or_descendant, paths_overlap, strip_windows_verbatim_prefix};
 
+/// Deterministically scopes scanner-synthesized native turn IDs (`hist-turn-*`, `agy-turn-*`,
+/// `pi-turn-*`) to `thread_id` so global `thread_turns.turn_id` PRIMARY KEY never collides
+/// across different threads when materializing or syncing native history.
+pub fn scope_native_turn_id(thread_id: &str, raw_turn_id: &str) -> String
+{
+    let prefix = format!("{thread_id}::");
+    if raw_turn_id.starts_with(&prefix) || raw_turn_id.starts_with("turn-") || raw_turn_id.starts_with("fork-") {
+        raw_turn_id.to_owned()
+    } else {
+        format!("{prefix}{raw_turn_id}")
+    }
+}
+
+/// Applies `scope_native_turn_id` in place to every turn and its `parent_turn_id`.
+pub fn scope_native_turns_for_thread(thread_id: &str, turns: &mut [Turn])
+{
+    for turn in turns {
+        turn.id = scope_native_turn_id(thread_id, &turn.id);
+        if let Some(parent) = turn.parent_turn_id.as_deref() {
+            turn.parent_turn_id = Some(scope_native_turn_id(thread_id, parent));
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum StorageError
 {
@@ -39,6 +63,39 @@ pub enum StorageError
 }
 
 pub type StorageResult<T> = Result<T, StorageError>;
+
+pub(super) fn map_thread_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ThreadSummary>>
+{
+    let agent_str: String = row.get(2)?;
+    let Some(agent) = try_str_to_agent(&agent_str) else {
+        return Ok(None);
+    };
+    let space_str: String = row.get(6)?;
+    Ok(Some(ThreadSummary {
+        id: row.get(0)?,
+        host_id: row.get(1)?,
+        agent,
+        native_session_id: row.get(3)?,
+        title: row.get(4)?,
+        cwd: row.get(5)?,
+        space: str_to_space(&space_str),
+        group_id: row.get(7)?,
+        project_id: row.get(8)?,
+        worktree_id: row.get(9)?,
+        pinned: row.get::<_, i64>(10)? != 0,
+        archived: row.get::<_, i64>(11)? != 0,
+        read_only_history: row.get::<_, i64>(12)? != 0,
+        is_live: false,
+        active_turn_status: None,
+        attention: AttentionState::None,
+        pending_interaction: None,
+        scheduled_task_count: 0,
+        next_schedule_run_at: None,
+        additions: 0,
+        deletions: 0,
+        updated_at: row.get(13)?,
+    }))
+}
 
 #[derive(Clone, Debug)]
 pub struct NativeHistoryIndexRow

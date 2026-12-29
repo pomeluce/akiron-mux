@@ -92,9 +92,10 @@ impl DaemonEngine
                 if need_turns || need_usage || need_model {
                     let scanner = self.scanner.clone();
                     let path_for_load = path.clone();
-                    let bundle = tokio::task::spawn_blocking(move || scanner.load_native_session_bundle(agent, &path_for_load))
+                    let mut bundle = tokio::task::spawn_blocking(move || scanner.load_native_session_bundle(agent, &path_for_load))
                         .await
                         .map_err(map_join_err)?;
+                    crate::storage::scope_native_turns_for_thread(&thread.summary.id, &mut bundle.turns);
 
                     let mut turns_synced_from_native = false;
                     if need_turns && !bundle.turns.is_empty() {

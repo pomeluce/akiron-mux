@@ -94,7 +94,7 @@ impl WorkspaceState
                     if !self.enabled_agents.contains(&active.summary.agent) {
                         self.active_thread = None;
                         self.active_thread_needs_refresh = false;
-                        self.reset_thread_inspector_state();
+                        self.close_active_sidebar_and_reset();
                     } else if !active.summary.is_live && active.summary.native_session_id.is_some() {
                         self.active_thread_needs_refresh = true;
                     }
@@ -120,11 +120,17 @@ impl WorkspaceState
                     if self.active_thread.as_ref().is_some_and(|t| t.summary.id == summary.id) {
                         self.active_thread = None;
                         self.active_thread_needs_refresh = false;
-                        self.reset_thread_inspector_state();
+                        self.close_active_sidebar_and_reset();
                     }
+                    self.cleanup_parked_sidebar_for_thread(&summary.id);
                     if self.side_chat_thread.as_ref().is_some_and(|t| t.summary.id == summary.id) {
                         self.side_chat_thread = None;
                     }
+                    self.for_each_parked_side_chat(|slot| {
+                        if slot.as_ref().is_some_and(|t| t.summary.id == summary.id) {
+                            *slot = None;
+                        }
+                    });
                     return;
                 }
                 self.archived_threads.retain(|t| t.id != summary.id);
@@ -143,9 +149,14 @@ impl WorkspaceState
                 }
                 if let Some(side) = &mut self.side_chat_thread {
                     if side.summary.id == summary.id {
-                        side.summary = summary;
+                        side.summary = summary.clone();
                     }
                 }
+                self.for_each_parked_side_chat(|slot| {
+                    if let Some(side) = slot.as_mut().filter(|t| t.summary.id == summary.id) {
+                        side.summary = summary.clone();
+                    }
+                });
             }
             RpcEvent::ThreadDeleted { thread_id } => {
                 self.threads.retain(|t| t.id != thread_id);
@@ -154,10 +165,17 @@ impl WorkspaceState
                 self.acknowledged_completion_threads.remove(&thread_id);
                 if self.active_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
                     self.active_thread = None;
+                    self.close_active_sidebar_and_reset();
                 }
+                self.cleanup_parked_sidebar_for_thread(&thread_id);
                 if self.side_chat_thread.as_ref().is_some_and(|t| t.summary.id == thread_id) {
                     self.side_chat_thread = None;
                 }
+                self.for_each_parked_side_chat(|slot| {
+                    if slot.as_ref().is_some_and(|t| t.summary.id == thread_id) {
+                        *slot = None;
+                    }
+                });
             }
             RpcEvent::TurnStarted { thread_id, turn } => {
                 self.thread_cache.remove(&thread_id);
@@ -178,10 +196,14 @@ impl WorkspaceState
                 super::thread_slot::apply_turn_started(
                     &mut self.side_chat_thread,
                     &thread_id,
-                    turn,
+                    turn.clone(),
                     &mut self.side_chat_pending_scroll_to_bottom,
                     &mut self.side_chat_timeline_grew,
                 );
+                self.for_each_parked_side_chat(|slot| {
+                    let (mut sc, mut gr) = (false, false);
+                    super::thread_slot::apply_turn_started(slot, &thread_id, turn.clone(), &mut sc, &mut gr);
+                });
             }
             RpcEvent::TimelineItemUpserted { thread_id, turn_id, item } => {
                 let mut notify_question_title: Option<String> = None;
@@ -220,7 +242,11 @@ impl WorkspaceState
                     _ => {}
                 }
                 super::thread_slot::apply_item_upserted(&mut self.active_thread, &thread_id, &turn_id, item.clone(), &mut self.active_timeline_grew);
-                super::thread_slot::apply_item_upserted(&mut self.side_chat_thread, &thread_id, &turn_id, item, &mut self.side_chat_timeline_grew);
+                super::thread_slot::apply_item_upserted(&mut self.side_chat_thread, &thread_id, &turn_id, item.clone(), &mut self.side_chat_timeline_grew);
+                self.for_each_parked_side_chat(|slot| {
+                    let mut gr = false;
+                    super::thread_slot::apply_item_upserted(slot, &thread_id, &turn_id, item.clone(), &mut gr);
+                });
                 if let Some(q_title) = notify_question_title {
                     let msg = match self.language {
                         crate::i18n::Language::ZhCn => format!("智能体有待回答问题：{q_title}"),
@@ -254,6 +280,10 @@ impl WorkspaceState
                     &delta,
                     &mut self.side_chat_timeline_grew,
                 );
+                self.for_each_parked_side_chat(|slot| {
+                    let mut gr = false;
+                    super::thread_slot::apply_text_delta(slot, &thread_id, &turn_id, &item_id, is_reasoning, &delta, &mut gr);
+                });
             }
             RpcEvent::TurnFinished {
                 thread_id,
@@ -267,12 +297,19 @@ impl WorkspaceState
                     t.pending_interaction = None;
                 }
                 super::thread_slot::apply_turn_finished(&mut self.active_thread, &thread_id, &turn_id, status, error.clone(), &mut self.active_timeline_grew);
-                super::thread_slot::apply_turn_finished(&mut self.side_chat_thread, &thread_id, &turn_id, status, error, &mut self.side_chat_timeline_grew);
+                super::thread_slot::apply_turn_finished(&mut self.side_chat_thread, &thread_id, &turn_id, status, error.clone(), &mut self.side_chat_timeline_grew);
+                self.for_each_parked_side_chat(|slot| {
+                    let mut gr = false;
+                    super::thread_slot::apply_turn_finished(slot, &thread_id, &turn_id, status, error.clone(), &mut gr);
+                });
             }
             RpcEvent::ThreadQueueUpdated { thread_id, queued_turns } => {
                 self.thread_cache.remove(&thread_id);
                 super::thread_slot::apply_queue_updated(&mut self.active_thread, &thread_id, queued_turns.clone());
-                super::thread_slot::apply_queue_updated(&mut self.side_chat_thread, &thread_id, queued_turns);
+                super::thread_slot::apply_queue_updated(&mut self.side_chat_thread, &thread_id, queued_turns.clone());
+                self.for_each_parked_side_chat(|slot| {
+                    super::thread_slot::apply_queue_updated(slot, &thread_id, queued_turns.clone());
+                });
             }
             RpcEvent::AttentionChanged { thread_id, mut attention } => {
                 let is_focused = self.shell_mode == super::ShellMode::Workspace && self.active_thread.as_ref().is_some_and(|a| a.summary.id == thread_id);
@@ -295,6 +332,9 @@ impl WorkspaceState
                 }
                 super::thread_slot::apply_attention_changed(&mut self.active_thread, &thread_id, attention);
                 super::thread_slot::apply_attention_changed(&mut self.side_chat_thread, &thread_id, attention);
+                self.for_each_parked_side_chat(|slot| {
+                    super::thread_slot::apply_attention_changed(slot, &thread_id, attention);
+                });
             }
             RpcEvent::AutomationInboxUpdated { items } => {
                 self.automation_inbox = items;
@@ -310,9 +350,14 @@ impl WorkspaceState
                 }
                 if let Some(side) = &mut self.side_chat_thread {
                     if side.summary.id == thread_id {
-                        super::thread_slot::merge_live_context_usage(&mut side.context_usage, usage);
+                        super::thread_slot::merge_live_context_usage(&mut side.context_usage, usage.clone());
                     }
                 }
+                self.for_each_parked_side_chat(|slot| {
+                    if let Some(side) = slot.as_mut().filter(|t| t.summary.id == thread_id) {
+                        super::thread_slot::merge_live_context_usage(&mut side.context_usage, usage.clone());
+                    }
+                });
             }
             RpcEvent::AntigravityModelConfigUpdated { config } => {
                 self.apply_agy_global_model_config(config);
@@ -340,6 +385,8 @@ impl WorkspaceState
                         .map(|t| t.id.clone());
                     if let Some(tid) = tab_id {
                         let _ = self.close_right_tab(&tid);
+                    } else {
+                        self.remove_exited_parked_terminal_tab(&pty_id);
                     }
                 }
             }

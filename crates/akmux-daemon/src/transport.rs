@@ -264,6 +264,65 @@ pub async fn serve_bridge_stdio(engine: Arc<DaemonEngine>) -> std::io::Result<()
     serve_framed_connection(duplex, engine).await
 }
 
+/// Candidate local Unix socket paths checked by `akmuxd bridge-stdio` when attaching
+/// to an already-running `akmuxd serve` daemon (covering both sessions with `XDG_RUNTIME_DIR`
+/// set and non-login `wsl.exe` / `ssh` invocations where `XDG_RUNTIME_DIR` may be unset).
+#[cfg(unix)]
+pub fn candidate_unix_ipc_endpoints(data_dir: &Path) -> Vec<PathBuf>
+{
+    let mut out = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    push_unique(default_ipc_endpoint(data_dir));
+    // SAFETY: `geteuid` is an always-safe POSIX syscall with no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    push_unique(PathBuf::from(format!("/run/user/{uid}/akmux/akmuxd.sock")));
+    push_unique(data_dir.join("akmuxd.sock"));
+    out
+}
+
+/// If a local `akmuxd serve` daemon is already accepting connections on its Unix socket,
+/// emits `BRIDGE_MAGIC` on stdout and bidirectionally relays stdin/stdout to that socket.
+/// Returns `Ok(true)` if proxied to an existing daemon, or `Ok(false)` if none was reachable.
+#[cfg(unix)]
+pub async fn try_proxy_bridge_stdio_to_existing_unix_ipc(data_dir: &Path) -> std::io::Result<bool>
+{
+    for endpoint in candidate_unix_ipc_endpoints(data_dir) {
+        if !endpoint.exists() {
+            continue;
+        }
+        if let Ok(stream) = tokio::net::UnixStream::connect(&endpoint).await {
+            proxy_bridge_stream_to_unix_stream(tokio::io::stdin(), tokio::io::stdout(), stream).await?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Emits `BRIDGE_MAGIC` on `writer` and bidirectionally relays `(reader, writer)` to `stream`.
+#[cfg(unix)]
+pub async fn proxy_bridge_stream_to_unix_stream<R, W>(mut reader: R, mut writer: W, stream: tokio::net::UnixStream) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    writer.write_all(BRIDGE_MAGIC).await?;
+    writer.flush().await?;
+
+    let (mut sock_r, mut sock_w) = stream.into_split();
+    let c2s = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut reader, &mut sock_w).await;
+        let _ = sock_w.shutdown().await;
+    });
+    let s2c = tokio::io::copy(&mut sock_r, &mut writer).await;
+    let _ = writer.flush().await;
+    c2s.abort();
+    s2c.map(|_| ())
+}
+
 struct StdioDuplex
 {
     stdin: tokio::io::Stdin,

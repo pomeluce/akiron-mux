@@ -325,23 +325,58 @@ impl StdioBridgeHostAdapter
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to launch {program}: {e}")))?;
 
         let mut stdout = child.stdout.take().ok_or_else(|| RpcError::new(RpcErrorCode::Internal, "missing bridge stdout"))?;
         let stdin = child.stdin.take().ok_or_else(|| RpcError::new(RpcErrorCode::Internal, "missing bridge stdin"))?;
+        let stderr_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut stderr_join = child.stderr.take().map(|mut stderr_pipe| {
+            let buf_bg = stderr_buf.clone();
+            std::thread::Builder::new().name("akmux-bridge-stderr".into()).spawn(move || {
+                let mut tmp = [0u8; 1024];
+                while let Ok(n) = stderr_pipe.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Ok(mut guard) = buf_bg.lock() {
+                        let remaining = 4096usize.saturating_sub(guard.len());
+                        if remaining > 0 {
+                            guard.extend_from_slice(&tmp[..n.min(remaining)]);
+                        }
+                    }
+                }
+            })
+        });
+
+        let mut collect_stderr = |child: &mut Child| -> String {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(Ok(handle)) = stderr_join.take() {
+                let _ = handle.join();
+            }
+            stderr_buf.lock().ok().map(|b| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default()
+        };
 
         let mut magic = [0u8; 8];
         if let Err(e) = stdout.read_exact(&mut magic) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(RpcError::new(RpcErrorCode::Internal, format!("bridge handshake failed: {e}")));
+            let stderr_msg = collect_stderr(&mut child);
+            let detail = if stderr_msg.is_empty() {
+                format!("bridge handshake failed: {e}")
+            } else {
+                format!("bridge handshake failed: {e} ({stderr_msg})")
+            };
+            return Err(RpcError::new(RpcErrorCode::Internal, detail));
         }
         if &magic != BRIDGE_MAGIC {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(RpcError::new(RpcErrorCode::Internal, "invalid bridge magic header"));
+            let stderr_msg = collect_stderr(&mut child);
+            let detail = if stderr_msg.is_empty() {
+                "invalid bridge magic header".to_owned()
+            } else {
+                format!("invalid bridge magic header ({stderr_msg})")
+            };
+            return Err(RpcError::new(RpcErrorCode::Internal, detail));
         }
 
         let conn = FramedRpcConnection::new(stdout, stdin);

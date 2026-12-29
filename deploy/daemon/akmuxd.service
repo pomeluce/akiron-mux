@@ -1,0 +1,12 @@
+[Unit]
+Description=AkironMux v3 Host Daemon (akmuxd)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/akmuxd serve --no-tray
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

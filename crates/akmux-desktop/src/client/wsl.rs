@@ -144,6 +144,114 @@ pub struct WslHostAdapter
     wsl_info: HostInfo,
 }
 
+/// Standard POSIX + Linux user/system PATH bootstrap for non-login `wsl.exe -- sh -c`
+/// invocations, ensuring core utilities and user-installed binaries are discoverable across distros.
+const WSL_PATH_BOOTSTRAP: &str = concat!(
+    "PATH=\"$HOME/.local/share/akmux/bin:$HOME/.local/bin:$HOME/.cargo/bin:",
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:",
+    "/run/wrappers/bin:/run/current-system/sw/bin:$HOME/.nix-profile/bin:${PATH:-}\"; export PATH; ",
+    "_akmux_u=\"${USER:-$(id -un 2>/dev/null)}\"; ",
+    "[ -n \"$_akmux_u\" ] && PATH=\"/etc/profiles/per-user/$_akmux_u/bin:$PATH\" && export PATH; ",
+);
+
+/// Builds the non-login `sh -c` launch script for WSL bridge connections:
+/// 1. If a local `akmuxd` Unix socket (`$XDG_RUNTIME_DIR/akmux/akmuxd.sock`,
+///    `/run/user/<uid>/akmux/akmuxd.sock`, or `$HOME/.local/share/akmux/akmuxd.sock`) is already
+///    listening (e.g. systemd service or manual `akmuxd serve`), attach directly to it via a
+///    binary stdio-to-socket relay or the running daemon's own executable (`/proc/<pid>/exe`).
+/// 2. Otherwise search runnable `akmuxd` binaries (verifying `--version` so a binary whose libc/ABI
+///    does not match the target distro is skipped cleanly in favor of a native installation).
+pub(crate) fn build_wsl_launch_script(deployed_bin: Option<&str>) -> String
+{
+    let mut script = String::from(WSL_PATH_BOOTSTRAP);
+
+    // 1a. If an `akmuxd` Unix socket is already listening and `python3` is available,
+    // bridge stdio directly to the running socket to reuse the active daemon instance.
+    script.push_str(concat!(
+        "_akmux_uid=\"$(id -u 2>/dev/null)\"; ",
+        "_akmux_socks=\"\"; ",
+        "[ -n \"${XDG_RUNTIME_DIR:-}\" ] && _akmux_socks=\"$_akmux_socks ${XDG_RUNTIME_DIR}/akmux/akmuxd.sock\"; ",
+        "[ -n \"$_akmux_uid\" ] && _akmux_socks=\"$_akmux_socks /run/user/${_akmux_uid}/akmux/akmuxd.sock\"; ",
+        "_akmux_socks=\"$_akmux_socks $HOME/.local/share/akmux/akmuxd.sock\"; ",
+        "if command -v python3 >/dev/null 2>&1; then ",
+        "for _s in $_akmux_socks; do ",
+        "[ -S \"$_s\" ] || continue; ",
+        "python3 -u -c '",
+        "import os,socket,sys,threading\n",
+        "s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n",
+        "try:\n",
+        " s.connect(sys.argv[1])\n",
+        "except Exception:\n",
+        " sys.exit(1)\n",
+        "def wa(fd,d):\n",
+        " mv=memoryview(d)\n",
+        " while mv:\n",
+        "  n=os.write(fd,mv)\n",
+        "  mv=mv[n:]\n",
+        "wa(1,b\"AKMXBRG1\")\n",
+        "def up():\n",
+        " try:\n",
+        "  while True:\n",
+        "   b=os.read(0,65536)\n",
+        "   if not b: break\n",
+        "   s.sendall(b)\n",
+        " except Exception: pass\n",
+        " finally:\n",
+        "  try: s.shutdown(socket.SHUT_WR)\n",
+        "  except Exception: pass\n",
+        "threading.Thread(target=up,daemon=True).start()\n",
+        "try:\n",
+        " while True:\n",
+        "  b=s.recv(65536)\n",
+        "  if not b: break\n",
+        "  wa(1,b)\n",
+        "except Exception: pass\n",
+        "' \"$_s\" && exit 0; ",
+        "done; ",
+        "fi; ",
+    ));
+
+    // 1b. If an `akmuxd` process owned by the current user is already running,
+    // invoke its executable from `/proc/<pid>/exe` in `bridge-stdio` mode (which auto-proxies to the live socket).
+    script.push_str(
+        "for _p in /proc/[0-9]*; do \
+           [ -O \"$_p\" ] || continue; \
+           [ \"$(cat \"$_p/comm\" 2>/dev/null)\" = \"akmuxd\" ] || continue; \
+           _exe=\"$(readlink -f \"$_p/exe\" 2>/dev/null)\"; \
+           if [ -n \"$_exe\" ] && [ -x \"$_exe\" ] && \"$_exe\" --version >/dev/null 2>&1; then \
+             exec \"$_exe\" bridge-stdio; \
+           fi; \
+         done; ",
+    );
+
+    // 2. Fall back to runnable installed/deployed `akmuxd` binaries (testing `--version` first so
+    // an ABI-incompatible bundled binary does not shadow a natively installed `akmuxd`).
+    let mut candidates = Vec::<String>::new();
+    if let Some(remote_path) = deployed_bin {
+        candidates.push(format!("\"{remote_path}\""));
+    }
+    candidates.extend([
+        "\"$HOME/.local/share/akmux/bin/akmuxd\"".to_owned(),
+        "\"$HOME/.cargo/bin/akmuxd\"".to_owned(),
+        "\"/run/current-system/sw/bin/akmuxd\"".to_owned(),
+        "\"/etc/profiles/per-user/$_akmux_u/bin/akmuxd\"".to_owned(),
+        "\"$HOME/.nix-profile/bin/akmuxd\"".to_owned(),
+        "\"/usr/local/bin/akmuxd\"".to_owned(),
+        "\"/usr/bin/akmuxd\"".to_owned(),
+        "\"$(command -v akmuxd 2>/dev/null)\"".to_owned(),
+    ]);
+    script.push_str("for _b in ");
+    script.push_str(&candidates.join(" "));
+    script.push_str(
+        "; do \
+           [ -n \"$_b\" ] && [ -x \"$_b\" ] && \"$_b\" --version >/dev/null 2>&1 && exec \"$_b\" bridge-stdio; \
+         done; \
+         echo 'wsl_akmuxd_not_found: no runnable akmuxd binary or active akmuxd.sock found in WSL' >&2; \
+         exit 127",
+    );
+    script
+}
+
 impl WslHostAdapter
 {
     pub fn connect(distro: &str) -> Result<Self, RpcError>
@@ -154,16 +262,10 @@ impl WslHostAdapter
         }
 
         let started = Instant::now();
-        let deployed_bin = ensure_wsl_binaries_deployed(clean)?;
-        let path_prefix = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}\"; export PATH; ";
-        let launch_script = match deployed_bin {
-            Some(remote_path) => format!("{path_prefix}exec \"{remote_path}\" bridge-stdio"),
-            None => format!(
-                "{path_prefix}for b in \"$HOME/.local/share/akmux/bin/akmuxd\" \"$HOME/.cargo/bin/akmuxd\" \
-                 /run/current-system/sw/bin/akmuxd /usr/local/bin/akmuxd /usr/bin/akmuxd \"$(command -v akmuxd 2>/dev/null)\"; \
-                 do [ -x \"$b\" ] && exec \"$b\" bridge-stdio; done; exit 127"
-            ),
-        };
+        // Best-effort deploy: if deployment fails or the bundled binary's libc/ABI is incompatible
+        // with the target distro, fall back cleanly to attaching to an active `akmuxd.sock` or native `akmuxd`.
+        let deployed_bin = ensure_wsl_binaries_deployed(clean).ok().flatten();
+        let launch_script = build_wsl_launch_script(deployed_bin.as_deref());
 
         let host_id = wsl_host_id_for_distro(clean);
         let placeholder = HostInfo {
@@ -262,7 +364,7 @@ fn deploy_single_wsl_binary(distro: &str, local_path: &Path, remote_path: &str) 
     let bytes = std::fs::read(local_path).map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to read {}: {e}", local_path.display())))?;
     let expected = sha256_hex(&bytes);
     let check_script = format!(
-        "if [ -x \"{remote_path}\" ]; then actual=$(sha256sum \"{remote_path}\" 2>/dev/null | awk '{{print $1}}'); [ \"$actual\" = \"{expected}\" ] && echo MATCH && exit 0; fi; echo MISMATCH"
+        "{WSL_PATH_BOOTSTRAP}if [ -x \"{remote_path}\" ]; then actual=$(sha256sum \"{remote_path}\" 2>/dev/null | awk '{{print $1}}'); [ \"$actual\" = \"{expected}\" ] && echo MATCH && exit 0; fi; echo MISMATCH"
     );
 
     let mut check_cmd = Command::new("wsl.exe");
@@ -278,8 +380,9 @@ fn deploy_single_wsl_binary(distro: &str, local_path: &Path, remote_path: &str) 
         return Ok(());
     }
 
-    let install_script =
-        format!("mkdir -p \"$HOME/.local/share/akmux/bin\" && cat > \"{remote_path}.tmp\" && chmod 755 \"{remote_path}.tmp\" && mv -f \"{remote_path}.tmp\" \"{remote_path}\"");
+    let install_script = format!(
+        "{WSL_PATH_BOOTSTRAP}mkdir -p \"$HOME/.local/share/akmux/bin\" && cat > \"{remote_path}.tmp\" && chmod 755 \"{remote_path}.tmp\" && mv -f \"{remote_path}.tmp\" \"{remote_path}\""
+    );
     let mut push_cmd = Command::new("wsl.exe");
     configure_background_command(&mut push_cmd);
     let mut child = push_cmd
@@ -325,5 +428,71 @@ mod tests
         assert_eq!(parsed[0].version, Some(2));
         assert_eq!(parsed[1].name, "NixOS");
         assert!(!parsed[1].is_running);
+    }
+
+    #[test]
+    fn wsl_launch_script_bootstraps_standard_paths_and_probes_running_socket_and_proc()
+    {
+        let script = build_wsl_launch_script(Some("$HOME/.local/share/akmux/bin/akmuxd"));
+        assert!(script.contains("/run/current-system/sw/bin"));
+        assert!(script.contains("/etc/profiles/per-user/"));
+        assert!(script.contains("/run/user/${_akmux_uid}/akmux/akmuxd.sock"));
+        assert!(script.contains("/proc/[0-9]*"));
+        assert!(script.contains("--version >/dev/null 2>&1"));
+        assert!(script.contains("wsl_akmuxd_not_found"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_launch_script_attaches_directly_to_live_unix_socket_and_relays_frames()
+    {
+        use std::io::Read;
+        use std::os::unix::net::UnixListener;
+
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_dir = dir.path().join("run");
+        let sock_dir = runtime_dir.join("akmux");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+        let sock_path = sock_dir.join("akmuxd.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4];
+            conn.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"PING");
+            conn.write_all(b"PONG").unwrap();
+        });
+
+        let script = build_wsl_launch_script(None);
+        let mut child = Command::new("sh")
+            .args(["-c", &script])
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("HOME", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut magic = [0u8; 8];
+        stdout.read_exact(&mut magic).unwrap();
+        assert_eq!(&magic, BRIDGE_MAGIC);
+
+        stdin.write_all(b"PING").unwrap();
+        stdin.flush().unwrap();
+        drop(stdin);
+
+        let mut reply = [0u8; 4];
+        stdout.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"PONG");
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        server.join().unwrap();
     }
 }

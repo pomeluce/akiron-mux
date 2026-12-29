@@ -86,6 +86,10 @@ async fn main() -> anyhow::Result<()>
             eprintln!("Created 0600 Host Vault key file at {}", key_file.display());
         }
         Commands::BridgeStdio => {
+            #[cfg(unix)]
+            if transport::try_proxy_bridge_stdio_to_existing_unix_ipc(&cfg.data_dir).await? {
+                return Ok(());
+            }
             let engine = DaemonEngine::open(cfg).map_err(|e| anyhow::anyhow!(e.message))?;
             engine.spawn_scheduler_ticker();
             engine.spawn_background_startup_tasks();

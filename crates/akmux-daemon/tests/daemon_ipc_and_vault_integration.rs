@@ -214,3 +214,68 @@ async fn unknown_rpc_method_preserves_request_id_in_error_envelope()
     drop(client_side);
     let _ = srv.await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bridge_stdio_proxies_transparently_to_running_unix_ipc_daemon()
+{
+    use tokio::io::AsyncReadExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("akmuxd.sock");
+    let engine = DaemonEngine::with_drivers_for_test(
+        "wsl-proxy-test",
+        dir.path().join("sessions"),
+        NativeHistoryRoots {
+            codex_home: dir.path().join("codex"),
+            agy_home: dir.path().join("agy"),
+            pi_home: dir.path().join("pi"),
+        },
+        None,
+        HashMap::new(),
+    );
+    let eng_shutdown = engine.clone();
+    let sock_srv = sock_path.clone();
+    let srv = tokio::spawn(async move {
+        let _ = transport::serve_unix_ipc(&sock_srv, engine).await;
+    });
+
+    for _ in 0..40 {
+        if sock_path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let unix_stream = tokio::net::UnixStream::connect(&sock_path).await.unwrap();
+    let (mut client_side, bridge_side) = tokio::io::duplex(8192);
+    let (bridge_r, bridge_w) = tokio::io::split(bridge_side);
+    let proxy = tokio::spawn(async move {
+        let _ = transport::proxy_bridge_stream_to_unix_stream(bridge_r, bridge_w, unix_stream).await;
+    });
+
+    let mut magic = [0u8; 8];
+    client_side.read_exact(&mut magic).await.unwrap();
+    assert_eq!(&magic, BRIDGE_MAGIC);
+
+    let req = serde_json::to_vec(&RpcRequestEnvelope {
+        protocol_version: PROTOCOL_VERSION,
+        id: RpcId::Number(7),
+        request: RpcRequest::HostGetInfo,
+    })
+    .unwrap();
+    transport::write_frame(&mut client_side, &BridgeFrame::control(req)).await.unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(2), transport::read_frame(&mut client_side))
+        .await
+        .expect("timed out waiting for proxied HostGetInfo")
+        .unwrap()
+        .expect("expected control frame");
+    let resp: RpcResponseEnvelope = serde_json::from_slice(&frame.payload).unwrap();
+    assert_eq!(resp.id, RpcId::Number(7));
+    assert!(matches!(resp.result, Some(RpcResponse::HostInfo(info)) if info.host_id == "wsl-proxy-test"));
+
+    drop(client_side);
+    eng_shutdown.request_shutdown();
+    let _ = proxy.await;
+    let _ = srv.await;
+}

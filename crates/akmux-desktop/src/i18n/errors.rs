@@ -145,6 +145,24 @@ fn classify_known_error_text(raw: &str, lang: Language) -> Option<String>
             "Running akmuxd daemon is outdated; restart akmuxd and retry.",
         );
     }
+    if lower.contains("wsl_akmuxd_not_found") {
+        return hit(
+            "WSL 中未找到可执行的 akmuxd 或正在运行的 akmuxd.sock，请先在 WSL 中安装或启动 akmuxd。",
+            "No runnable akmuxd binary or active akmuxd.sock found in WSL. Install or start akmuxd inside WSL and try again.",
+        );
+    }
+    if lower.contains("wsl deploy error") || lower.contains("failed to deploy akmuxd to wsl") {
+        return hit(
+            "向 WSL 部署 akmuxd 失败，请检查 WSL 发行版状态与权限。",
+            "Failed to deploy akmuxd into WSL. Check WSL distribution status and permissions.",
+        );
+    }
+    if lower.contains("bridge handshake failed") || lower.contains("invalid bridge magic header") {
+        return hit(
+            "WSL / SSH 桥接握手失败，请确认目标环境中 akmuxd 可正常运行且启动脚本无额外输出。",
+            "WSL / SSH bridge handshake failed. Verify akmuxd runs cleanly in the target environment.",
+        );
+    }
     if lower.contains("built-in browser runtime is disabled") {
         return hit(
             "内置浏览器运行时未启用，请前往「设置 → 浏览器」开启并下载 Chromium。",

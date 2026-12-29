@@ -150,6 +150,8 @@ jobs:
             'Maintainer: AkironMux Contributors <https://github.com/pomeluce/akiron-mux>' \
             'Homepage: https://github.com/pomeluce/akiron-mux' \
             'Depends: libc6, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcb1, libasound2t64 | libasound2, libvulkan1, libgl1' \
+            'Conflicts: akmuxd' \
+            'Replaces: akmuxd' \
             'Description: Cross-host multi-agent workspace for Codex, Antigravity, and Pi Agent' \
             ' AkironMux v3 is a cross-host desktop workspace, persistent daemon (akmuxd),' \
             ' standalone CEF browser host (akmux-cef-host), and E2EE relay for Codex CLI,' \
@@ -157,6 +159,36 @@ jobs:
             > deb-pkg/DEBIAN/control
           DEB_PATH="release-assets/${PRODUCT_NAME}-${VERSION}-linux-${{ matrix.deb_arch }}.deb"
           dpkg-deb --build --root-owner-group deb-pkg "${DEB_PATH}"
+
+          # Standalone headless daemon packages (`akmuxd` + `akmux-cef-host` + systemd user unit, zero GUI deps)
+          mkdir -p daemon-dist
+          cp target/release/akmuxd target/release/akmux-cef-host deploy/daemon/akmuxd.service README.md LICENSE daemon-dist/
+          tar -C daemon-dist -czf "release-assets/akmuxd-${VERSION}-linux-${{ matrix.arch }}.tar.gz" .
+
+          mkdir -p daemon-deb/DEBIAN
+          install -Dm755 target/release/akmuxd daemon-deb/usr/bin/akmuxd
+          install -Dm755 target/release/akmux-cef-host daemon-deb/usr/bin/akmux-cef-host
+          install -Dm644 deploy/daemon/akmuxd.service daemon-deb/usr/lib/systemd/user/akmuxd.service
+          install -Dm644 README.md daemon-deb/usr/share/doc/akmuxd/README.md
+          install -Dm644 LICENSE daemon-deb/usr/share/doc/akmuxd/copyright
+          printf '%s\n' \
+            'Package: akmuxd' \
+            "Version: ${DEB_VERSION}" \
+            'Section: devel' \
+            'Priority: optional' \
+            "Architecture: ${{ matrix.deb_arch }}" \
+            'Maintainer: AkironMux Contributors <https://github.com/pomeluce/akiron-mux>' \
+            'Homepage: https://github.com/pomeluce/akiron-mux' \
+            'Depends: libc6' \
+            'Conflicts: akiron-mux' \
+            'Replaces: akiron-mux' \
+            'Description: AkironMux v3 headless Host Daemon (akmuxd)' \
+            ' Standalone headless host daemon and optional CEF browser host for' \
+            ' connecting Linux servers, containers, and WSL2 distributions to' \
+            ' AkironMux Desktop and Mobile clients without GUI dependencies.' \
+            > daemon-deb/DEBIAN/control
+          DAEMON_DEB_PATH="release-assets/akmuxd-${VERSION}-linux-${{ matrix.deb_arch }}.deb"
+          dpkg-deb --build --root-owner-group daemon-deb "${DAEMON_DEB_PATH}"
       - uses: actions/upload-artifact@v4
         with:
           name: AkironMux-linux-${{ matrix.arch }}

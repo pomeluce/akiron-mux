@@ -64,6 +64,7 @@ Mobile (Expo RN + TS)  ──┘        (Noise_IK_25519_ChaChaPoly_SHA256)      
 | `crates/akmux-desktop`  | GPUI 跨平台桌面客户端 (`akmux`)                                                       |
 | `crates/akmux-relay`    | 无状态零知识 E2EE 盲中继 (`akmux-relay`)                                              |
 | `mobile/`               | Expo（React Native + TypeScript）iOS/Android 移动端客户端与 E2EE SDK                  |
+| `deploy/daemon/`        | 独立无头守护进程 `akmuxd` 的 `systemd --user` 服务单元模板                            |
 | `deploy/relay/`         | 自托管 `akmux-relay` Dockerfile 与 systemd 服务单元                                   |
 | `docs/adr/`             | 架构决策记录（ADR）                                                                   |
 
@@ -71,13 +72,90 @@ Mobile (Expo RN + TS)  ──┘        (Noise_IK_25519_ChaChaPoly_SHA256)      
 
 ### 1. 下载预编译版本
 
-前往 [GitHub Releases](https://github.com/pomeluce/akiron-mux/releases) 下载对应平台产物（均已内置 `akmux`、`akmuxd` 与 `akmux-cef-host`）：
+前往 [GitHub Releases](https://github.com/pomeluce/akiron-mux/releases) 下载对应平台产物：
 
-- **Linux (`x86_64` / `aarch64`)**：`.deb` 安装包或 `.tar.gz` 便携包（同时包含 `akmux-relay`）
+- **Linux 完整桌面套件 (`x86_64` / `aarch64`)**：`AkironMux-<ver>-linux-<arch>.{deb,tar.gz}`（包含 `akmux`、`akmuxd`、`akmux-cef-host` 与 `akmux-relay`）
+- **Linux 无头守护进程独立包 (`x86_64` / `aarch64`)**：`akmuxd-<ver>-linux-<arch>.{deb,tar.gz}`（仅含 `akmuxd`、`akmux-cef-host` 与 `systemd --user` 服务单元，无 GUI/Wayland/X11 依赖，适合远程服务器与 WSL2 安装）
 - **macOS (`arm64` / `x86_64`)**：`.dmg` 镜像或 `.tar.gz` 压缩包（`AkironMux.app`）
 - **Windows (`x86_64`)**：`-setup.exe` 安装向导或 `.zip` 便携包（内含 Linux `wsl-bin/` 守护进程二进制）
 
-### 2. 使用 Nix（推荐）
+### 2. 主机接入指南（NixOS 与非 NixOS）
+
+AkironMux 采用「客户端 (`akmux` / Mobile) ↔ 主机守护进程 (`akmuxd`)」架构，目标主机可以是本机、WSL2 发行版或任意远程 Linux 主机。
+
+#### 2.1 NixOS 接入方式（本机 / NixOS WSL2 / 远程 NixOS）
+
+1. 在你的 `flake.nix` 中引入 AkironMux Flake：
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    akmux.url = "github:pomeluce/akiron-mux";
+  };
+}
+```
+
+2. **方式 A：NixOS 系统级模块**（推荐用于本机、NixOS WSL2 或远程 NixOS 主机）：
+
+```nix
+{ inputs, pkgs, ... }:
+{
+  imports = [ inputs.akmux.nixosModules.akmuxd ];
+
+  # 将 akmuxd 加入 PATH（便于 CLI 查询状态及 WSL/SSH 桥接探测）；
+  # 若同时需要桌面端可改为 inputs.akmux.packages.${pkgs.stdenv.hostPlatform.system}.akmux
+  environment.systemPackages = [
+    inputs.akmux.packages.${pkgs.stdenv.hostPlatform.system}.akmuxd
+  ];
+
+  services.akmuxd = {
+    enable = true;
+    # 以下网络选项均可选；仅用于本地 / WSL2 / SSH 隧道接入时全部留空即可
+    listenE2ee = "0.0.0.0:48291";
+    advertiseEndpoints = [ "ws://100.64.0.10:48291" ];
+    # relayUrl = "wss://relay.example.com";
+    # pushBridgeUrl = "http://127.0.0.1:48292/push";
+  };
+}
+```
+
+3. **方式 B：Home Manager 用户级模块**：
+
+```nix
+{ inputs, pkgs, ... }:
+{
+  imports = [ inputs.akmux.homeManagerModules.akmuxd ];
+
+  home.packages = [
+    inputs.akmux.packages.${pkgs.stdenv.hostPlatform.system}.akmuxd
+  ];
+
+  services.akmuxd = {
+    enable = true;
+    # listenE2ee = "0.0.0.0:48291";
+    # advertiseEndpoints = [ "ws://100.64.0.10:48291" ];
+    # relayUrl = "wss://relay.example.com";
+    # pushBridgeUrl = "http://127.0.0.1:48292/push";
+  };
+}
+```
+
+4. **`services.akmuxd` 配置项说明**（`nixosModules.akmuxd` 与 `homeManagerModules.akmuxd` 选项一致）：
+
+| 选项 | 类型 | 默认值 | 作用说明 |
+| --- | --- | --- | --- |
+| `enable` | `bool` | `false` | 启用 `akmuxd` 的 `systemd --user` 常驻服务（随 `default.target` 启动，异常退出 3 秒后自动重启；可通过 `systemctl --user status akmuxd` 查看状态）。 |
+| `package` | `package` | `akmux.packages.<system>.akmuxd` | 指定运行的 `akmuxd` 软件包。默认包内置 `akmuxd` 与 `akmux-cef-host`，并自动包装 `patchelf`、`AKMUX_ELF_INTERPRETER` 与 `AKMUX_CHROMIUM_RPATH`，使内置浏览器在 NixOS 上无需 `steam-run` 即可运行。 |
+| `listenE2ee` | `nullOr str` | `null` | 可选，对应 CLI `--listen-e2ee`。指定 Direct E2EE WebSocket 监听地址（例如 `"0.0.0.0:48291"`），用于局域网、Tailscale/WireGuard 直连或移动端接入；为 `null` 时仅监听本机 Unix Socket（适合本机、WSL2 与 SSH 隧道）。 |
+| `advertiseEndpoints` | `listOf str` | `[ ]` | 可选，对应 CLI `--advertise-endpoint`（可多条）。声明对外可达的 Direct E2EE 地址列表（例如 `[ "ws://100.64.0.10:48291" ]`），生成配对码/二维码时会写入 Pairing Offer，供客户端自动直连。 |
+| `relayUrl` | `nullOr str` | `null` | 可选，对应 CLI `--relay-url`。指定自托管零知识中继 `akmux-relay` 的 WebSocket 地址（例如 `"wss://relay.example.com"`），在无法直连（NAT/公网穿透）时作为端到端加密转发通道。 |
+| `pushBridgeUrl` | `nullOr str` | `null` | 可选，对应 CLI `--push-bridge-url`。指定无状态零明文 HTTP 推送桥接地址（例如 `"http://127.0.0.1:48292/push"`），用于向移动端发送不暴露明文的加密推送通知。 |
+
+5. **NixOS 接入客户端与开发调试说明**：
+   - **NixOS WSL2 接入**：启用上述 `services.akmuxd`（或在 `nix develop` 开发环境中运行 `cargo run -p akmux-daemon -- serve --no-tray`）后，在 Windows 桌面端 **设置 → 连接 → WSL** 打开对应发行版开关即可自动复用已监听的 `akmuxd.sock` 或本机 `akmuxd`。
+   - **SSH 隧道 / Direct E2EE 接入**：配置 `environment.systemPackages` / `home.packages` 后可通过 SSH 隧道（`akmuxd bridge-stdio`）直连；开启 `listenE2ee` 并放行对应防火墙端口（`networking.firewall.allowedTCPPorts = [ 48291 ];`）后即可通过配对码或二维码连接。
+   - **手动 Nix 构建 / 开发环境**：
 
 ```bash
 # 进入开发环境（含 Nightly Rust、pnpm 及 Linux/NixOS 图形与浏览器运行时库）
@@ -89,19 +167,44 @@ nix build .#akmuxd
 nix build .#akmux-relay
 ```
 
-在 NixOS / Home Manager 中启用 `akmuxd` 用户守护进程服务：
+#### 2.2 非 NixOS Linux 接入方式（Ubuntu / Debian / Arch / Fedora / WSL2 等）
 
-```nix
-{ inputs, ... }: {
-  imports = [ inputs.akmux.homeManagerModules.akmuxd ];
-  services.akmuxd = {
-    enable = true;
-    listenE2ee = "0.0.0.0:48291";
-    advertiseEndpoints = [ "ws://100.64.0.10:48291" ];
-    # relayUrl = "wss://relay.example.com"; # 可选零知识中继
-  };
-}
+1. **安装无头守护进程 `akmuxd`**：
+   - **Debian / Ubuntu（`.deb` 安装包，无 GUI 依赖）**：
+
+```bash
+sudo apt install ./akmuxd-<version>-linux-amd64.deb   # ARM64 请使用 arm64.deb
+systemctl --user enable --now akmuxd
+akmuxd status
 ```
+
+   - **其他 Linux 发行版（`.tar.gz` 便携包）**：
+
+```bash
+mkdir -p ~/.local/share/akmux/bin
+tar -xzf akmuxd-<version>-linux-x86_64.tar.gz -C ~/.local/share/akmux/bin
+# 可选：加入 PATH（例如 ~/.local/bin）或安装 systemd 用户服务
+ln -sf ~/.local/share/akmux/bin/akmuxd ~/.local/bin/akmuxd
+mkdir -p ~/.config/systemd/user
+sed "s|/usr/bin/akmuxd|$HOME/.local/share/akmux/bin/akmuxd|g" \
+  ~/.local/share/akmux/bin/akmuxd.service > ~/.config/systemd/user/akmuxd.service
+systemctl --user daemon-reload && systemctl --user enable --now akmuxd
+```
+
+   - **自定义启动参数**（如开启 Direct E2EE 或中继）：使用 `systemctl --user edit akmuxd` 覆盖 `ExecStart`，例如：
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/akmuxd serve --no-tray --listen-e2ee 0.0.0.0:48291 --advertise-endpoint ws://100.64.0.10:48291
+```
+
+   - **从源码安装**：`cargo install --path crates/akmux-daemon`。
+
+2. **客户端连接方式**：
+   - **WSL2 一键接入（Windows 桌面端）**：在 **设置 → 连接 → WSL** 开启目标发行版开关。桌面端会优先复用 WSL 中已运行的 `akmuxd.sock` 或本机已安装的 `akmuxd`；若尚未安装且系统 ABI 兼容，会自动部署随 Windows 发行版附带的 `wsl-bin/akmuxd`。
+   - **SSH 隧道接入（Linux / macOS / Windows 桌面端）**：在远程主机安装 `akmuxd` 并确保在 `PATH` 中，于桌面端 **设置 → 连接 → SSH** 填入 `~/.ssh/config` 主机别名或 `user@host` 即可连接（无需开放额外端口；远程已有运行中的 `akmuxd serve` 时会自动复用）。
+   - **Direct E2EE / 中继接入（桌面端与移动端）**：通过 `--listen-e2ee`（及可选 `--advertise-endpoint` / `--relay-url`）启动 `akmuxd`，在已连接客户端生成 60 秒配对二维码或配对链接即可安全接入。
 
 ### 3. 使用 Cargo（Rust Nightly）
 

@@ -306,9 +306,9 @@ jobs:
           cache: 'pnpm'
           cache-dependency-path: mobile/pnpm-lock.yaml
       - uses: gradle/actions/setup-gradle@v4
-      - name: Install mobile dependencies (hoisted for Gradle autolinking)
+      - name: Install mobile dependencies (hoisted via mobile/pnpm-workspace.yaml for Metro & Gradle autolinking)
         working-directory: mobile
-        run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+        run: pnpm install --frozen-lockfile
       - name: Generate Android project via Expo Prebuild
         working-directory: mobile
         env:

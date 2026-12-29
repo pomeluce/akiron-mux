@@ -1,11 +1,11 @@
 {
   "name": "akmux-mobile",
-  "version": "3.0.8",
+  "version": "3.0.9",
   "private": true,
   "engines": {
     "pnpm": ">=10"
   },
-  "main": "node_modules/expo/AppEntry.js",
+  "main": "index.ts",
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
@@ -19,6 +19,7 @@
     "@noble/curves": "^1.8.1",
     "@noble/hashes": "^1.7.1",
     "expo": "~52.0.0",
+    "expo-asset": "~11.0.5",
     "expo-camera": "~16.0.0",
     "expo-notifications": "~0.29.0",
     "expo-secure-store": "~14.0.0",

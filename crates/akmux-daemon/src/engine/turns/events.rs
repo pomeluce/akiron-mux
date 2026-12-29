@@ -25,10 +25,17 @@ impl DaemonEngine
     {
         match event {
             DriverEvent::NativeSessionBound { native_session_id } => {
-                if let Ok(Some(mut thread)) = self.storage.get_thread(thread_id) {
-                    thread.summary.native_session_id = Some(native_session_id);
-                    thread.summary.read_only_history = false;
-                    let _ = self.storage.upsert_thread(&thread.summary, thread.model.as_deref(), thread.reasoning_effort.as_deref());
+                let branch_id = self
+                    .live_threads
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(thread_id).and_then(|st| st.active_branch_id.clone()))
+                    .or_else(|| self.storage.active_branch_id(thread_id).ok().flatten())
+                    .unwrap_or_else(|| crate::storage::MAIN_BRANCH_ID.to_owned());
+                if let Ok(phantoms) = self.storage.bind_thread_native_session(thread_id, &branch_id, &native_session_id) {
+                    for pid in phantoms {
+                        self.events.publish(RpcEvent::ThreadDeleted { thread_id: pid });
+                    }
                 }
             }
             DriverEvent::TitleUpdated { title } => {

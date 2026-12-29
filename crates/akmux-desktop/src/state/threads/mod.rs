@@ -1,6 +1,7 @@
 //! Thread lifecycle, metadata, and turn query controllers.
 
 mod actions;
+mod branches;
 mod catalogs;
 mod composer;
 mod groups_projects;

@@ -85,6 +85,8 @@ impl AkironMuxApp
         self.last_language = lang;
         self.composer_input
             .update(cx, |i, cx| i.set_placeholder(i18n::text(lang, "composer.placeholder"), window, cx));
+        self.message_edit_input
+            .update(cx, |i, cx| i.set_placeholder(i18n::text(lang, "timeline.edit_placeholder"), window, cx));
         self.search_input
             .update(cx, |i, cx| i.set_placeholder(i18n::text(lang, "nav.search_placeholder"), window, cx));
         self.model_search_input
@@ -312,6 +314,16 @@ fn compute_turns_signature(turns: &[Turn]) -> u64
     turns.len().hash(&mut h);
     for turn in turns {
         turn.id.hash(&mut h);
+        turn.parent_turn_id.hash(&mut h);
+        if let Some(ref bi) = turn.branch_info {
+            1u8.hash(&mut h);
+            bi.sibling_index.hash(&mut h);
+            bi.sibling_count.hash(&mut h);
+            bi.prev_turn_id.hash(&mut h);
+            bi.next_turn_id.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
         (turn.status as u8).hash(&mut h);
         turn.error.hash(&mut h);
         turn.items.len().hash(&mut h);

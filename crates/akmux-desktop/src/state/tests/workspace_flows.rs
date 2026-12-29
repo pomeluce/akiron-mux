@@ -94,6 +94,8 @@ fn incremental_timeline_events_merge_and_deduplicate_by_seq()
             thread_id: "thr-welcome".into(),
             turn: Turn {
                 id: "t-live".into(),
+                parent_turn_id: None,
+                branch_info: None,
                 status: TurnStatus::Running,
                 started_at: "2026-12-25T15:00:00Z".into(),
                 completed_at: None,
@@ -389,6 +391,8 @@ fn phase4_audit_regressions_draft_isolation_attention_clearing_and_live_turn_sta
             thread_id: "thr-welcome".into(),
             turn: Turn {
                 id: "t-run".into(),
+                parent_turn_id: None,
+                branch_info: None,
                 status: TurnStatus::Running,
                 started_at: "2026-12-26T00:00:00Z".into(),
                 completed_at: None,

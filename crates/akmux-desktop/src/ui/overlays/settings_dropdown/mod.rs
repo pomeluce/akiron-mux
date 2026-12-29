@@ -4,6 +4,7 @@
 mod apply;
 mod diff_scope;
 mod options;
+mod right_menus;
 mod workspace_menus;
 
 use akmux_protocol::*;

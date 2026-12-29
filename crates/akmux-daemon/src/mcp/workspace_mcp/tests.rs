@@ -51,6 +51,8 @@ async fn workspace_mcp_enforces_opt_in_scope_redaction_and_token_budget()
             "t-ok",
             &Turn {
                 id: "turn-1".into(),
+                parent_turn_id: None,
+                branch_info: None,
                 status: TurnStatus::Completed,
                 started_at: now.clone(),
                 completed_at: Some(now.clone()),

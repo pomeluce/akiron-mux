@@ -20,7 +20,15 @@ pub(in crate::state) fn apply_turn_started(slot: &mut Option<Thread>, thread_id:
     thr.summary.pending_interaction = None;
     thr.queued_turns.retain(|q| q.turn_id != turn.id);
     thr.queued_turn_count = thr.queued_turns.len() as u32;
-    if !thr.turns.iter().any(|t| t.id == turn.id) {
+    if let Some(existing) = thr.turns.iter_mut().find(|t| t.id == turn.id) {
+        if existing.parent_turn_id.is_none() {
+            existing.parent_turn_id = turn.parent_turn_id;
+        }
+        if existing.branch_info.is_none() {
+            existing.branch_info = turn.branch_info;
+        }
+        existing.status = turn.status;
+    } else {
         thr.turns.push(turn);
         *pending_scroll = true;
         *timeline_grew = true;
@@ -251,6 +259,8 @@ mod tests
             "thr-side",
             Turn {
                 id: "t1".into(),
+                parent_turn_id: None,
+                branch_info: None,
                 status: TurnStatus::Running,
                 started_at: "2026-12-28T00:00:00Z".into(),
                 completed_at: None,

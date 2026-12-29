@@ -10,6 +10,8 @@ pub(super) struct InMemoryHostData
     pub(super) groups: Vec<SessionGroup>,
     pub(super) projects: Vec<Project>,
     pub(super) threads: Vec<Thread>,
+    pub(super) turn_trees: HashMap<ThreadId, Vec<Turn>>,
+    pub(super) branch_selections: HashMap<(ThreadId, String), TurnId>,
     pub(super) providers: Vec<AgentProviderSnapshot>,
     pub(super) skills: Vec<SkillEntryDto>,
     pub(super) workspace_settings: HostWorkspaceSettings,
@@ -90,6 +92,8 @@ pub(super) fn build_seeded_data(host_id: &str, display_name: &str, kind: HostKin
         permission_mode: ApprovalPermissionMode::AutoEdit,
         turns: vec![Turn {
             id: "turn-1".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Completed,
             started_at: now.clone(),
             completed_at: Some(now.clone()),
@@ -253,6 +257,8 @@ pub(super) fn build_seeded_data(host_id: &str, display_name: &str, kind: HostKin
         groups: vec![g1, g2],
         projects: vec![p1],
         threads: vec![t1, t2],
+        turn_trees: HashMap::new(),
+        branch_selections: HashMap::new(),
         providers,
         skills,
         workspace_settings: HostWorkspaceSettings {

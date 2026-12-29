@@ -3,7 +3,7 @@
 //! - Mainstream collapsible long-prompt preview with expand/collapse toggle (`#3`)
 //! - Localized styled built-in slash command capsule matching Skill pills (`#2`).
 
-use akmux_protocol::{AttachmentRef, BrowserAnnotation};
+use akmux_protocol::{AttachmentRef, BrowserAnnotation, TurnBranchInfo};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -133,16 +133,27 @@ impl AkironMuxApp
         &self,
         thread_id: &str,
         id: &str,
+        turn_id: &str,
         text: &str,
         attachments: &[AttachmentRef],
         browser_annotations: &[BrowserAnnotation],
+        branch_info: Option<&TurnBranchInfo>,
         copied_msg: &'static str,
         p: NeutralPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement
     {
         let lang = self.state.language;
+        let is_editing = self.editing_message_target.as_ref().is_some_and(|(tid, tnid)| tid == thread_id && tnid == turn_id);
+        if is_editing {
+            return self.render_user_message_inline_editor(id, p, cx);
+        }
+
         let text_for_copy = text.to_owned();
+        let text_for_edit = text.to_owned();
+        let thread_id_edit = thread_id.to_owned();
+        let turn_id_edit = turn_id.to_owned();
+        let can_edit = !turn_id.is_empty() && !self.state.active_thread.as_ref().is_some_and(|t| t.locked_in_other_app);
         let leading_cmd = extract_leading_builtin_command(lang, text);
         let body_text = leading_cmd.as_ref().map(|(_, _, tail)| *tail).unwrap_or(text);
 
@@ -283,16 +294,44 @@ impl AkironMuxApp
             )
             .child(
                 div()
-                    .id(SharedString::from(format!("copy-user-{id}")))
-                    .px_1p5()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(rgb(p.text_secondary))
-                    .hover(|s| s.text_color(rgb(p.text_primary)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_to_clipboard(text_for_copy.clone(), copied_msg, cx);
-                    }))
-                    .child(i18n::text(lang, "timeline.copy")),
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .when_some(branch_info.filter(|bi| bi.sibling_count >= 2), |el, bi| {
+                        el.child(self.render_turn_branch_switcher(thread_id, id, bi, p, cx))
+                    })
+                    .when(can_edit, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("edit-user-{id}")))
+                                .px_1()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(rgb(p.text_secondary))
+                                .hover(|s| s.text_color(rgb(p.text_primary)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_editing_user_message(&thread_id_edit, &turn_id_edit, &text_for_edit, window, cx);
+                                }))
+                                .child(lucide(IconName::Pencil, 11., p.text_secondary))
+                                .child(i18n::text(lang, "timeline.edit")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("copy-user-{id}")))
+                            .px_1()
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(rgb(p.text_secondary))
+                            .hover(|s| s.text_color(rgb(p.text_primary)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_to_clipboard(text_for_copy.clone(), copied_msg, cx);
+                            }))
+                            .child(i18n::text(lang, "timeline.copy")),
+                    ),
             )
             .into_any_element()
     }

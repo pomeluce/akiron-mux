@@ -4,6 +4,7 @@ mod activity;
 mod edited_files;
 mod status_cards;
 mod user_message;
+mod user_message_editor;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
@@ -27,10 +28,12 @@ impl AkironMuxApp
         match block {
             TimelineDisplayBlock::UserMessage {
                 id,
+                turn_id,
                 text,
                 attachments,
                 browser_annotations,
-            } => self.render_user_message_block(thread_id, id, text, attachments, browser_annotations, copied_msg, p, cx),
+                branch_info,
+            } => self.render_user_message_block(thread_id, id, turn_id, text, attachments, browser_annotations, branch_info.as_ref(), copied_msg, p, cx),
             TimelineDisplayBlock::CompactDivider {
                 id,
                 status,

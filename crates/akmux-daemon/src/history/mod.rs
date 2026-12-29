@@ -271,8 +271,19 @@ impl NativeHistoryScanner
                 }
                 continue;
             }
+            let candidate_id = format!("nat-{}-{}", row.key.agent.key(), row.key.native_session_id);
+            // Never clobber an existing thread row with the same ID (e.g. a native session that was
+            // moved into a Session Group or branched and temporarily has a different/NULL native_session_id).
+            if storage.get_thread(&candidate_id)?.is_some() {
+                continue;
+            }
+            // Never create a phantom ungrouped Session duplicate while an AkironMux Session thread
+            // for this isolated working directory is awaiting its initial/branched `NativeSessionBound`.
+            if space == ThreadSpace::Session && storage.has_pending_session_thread_for_cwd(&self.host_id, row.key.agent, &row.cwd)? {
+                continue;
+            }
             let summary = ThreadSummary {
-                id: format!("nat-{}-{}", row.key.agent.key(), row.key.native_session_id),
+                id: candidate_id,
                 host_id: self.host_id.clone(),
                 agent: row.key.agent,
                 native_session_id: Some(row.key.native_session_id),

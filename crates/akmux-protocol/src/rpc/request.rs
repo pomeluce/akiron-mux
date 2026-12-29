@@ -64,6 +64,8 @@ pub enum RpcRequest
 
     // ---- Turns, Approvals & Attachments ----
     SendTurn(Box<SendTurnParams>),
+    EditAndResendTurn(Box<EditAndResendTurnParams>),
+    SwitchTurnBranch(SwitchTurnBranchParams),
     RecallQueuedTurn
     {
         thread_id: ThreadId,

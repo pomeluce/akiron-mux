@@ -48,6 +48,10 @@ impl AkironMuxApp
         };
 
         if k == "escape" {
+            if self.editing_message_target.is_some() {
+                self.cancel_editing_user_message(cx);
+                return;
+            }
             if self.inline_rename_target.is_some() {
                 self.cancel_inline_rename(cx);
                 return;
@@ -89,6 +93,7 @@ impl AkironMuxApp
             let composer_focused = self.composer_input.focus_handle(cx).is_focused(window);
             let other_input_focused = self.browser_focus_handle.is_focused(window)
                 || self.terminal_focus_handle.is_focused(window)
+                || self.message_edit_input.focus_handle(cx).is_focused(window)
                 || self.question_other_input.focus_handle(cx).is_focused(window)
                 || self.side_chat_input.focus_handle(cx).is_focused(window)
                 || self.right_search_input.focus_handle(cx).is_focused(window)

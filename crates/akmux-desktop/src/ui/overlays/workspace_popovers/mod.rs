@@ -10,6 +10,7 @@ mod composer_pickers;
 mod host_search;
 mod menus;
 mod model_picker;
+mod thread_menus;
 
 use akmux_protocol::*;
 use gpui_kit::assets::IconName;

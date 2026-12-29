@@ -151,7 +151,7 @@ impl AkironMuxApp
                         self.dropdown_trigger("dd-default-perm", "default_permission_mode", default_perm_val.to_owned(), None, false, p, cx),
                         p,
                     ))
-                    .when(self.tray_handle.is_active(), |el| {
+                    .when(cfg!(target_os = "windows") || self.tray_handle.is_active(), |el| {
                         el.child(self.setting_divider(p)).child(self.setting_row(
                             match lang {
                                 Language::ZhCn => "关闭窗口时",

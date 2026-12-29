@@ -1,4 +1,4 @@
-//! SQLite WAL configuration and idempotent schema migrations (versions 1..=8).
+//! SQLite WAL configuration and idempotent schema migrations (versions 1..=9).
 
 use super::{DaemonStorage, StorageResult};
 
@@ -235,6 +235,30 @@ impl DaemonStorage
                 "BEGIN IMMEDIATE;
                 ALTER TABLE native_history_index ADD COLUMN native_archived INTEGER;
                 INSERT INTO schema_migrations (version, applied_at) VALUES (8, datetime('now'));
+                COMMIT;",
+            )?;
+        }
+
+        if current_version < 9 {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                ALTER TABLE thread_turns ADD COLUMN parent_turn_id TEXT;
+                ALTER TABLE thread_turns ADD COLUMN branch_id TEXT;
+                CREATE INDEX IF NOT EXISTS idx_thread_turns_parent ON thread_turns(thread_id, parent_turn_id, seq_order);
+                CREATE TABLE IF NOT EXISTS thread_branch_selections (
+                    thread_id TEXT NOT NULL REFERENCES thread_metadata(id) ON DELETE CASCADE,
+                    parent_key TEXT NOT NULL,
+                    selected_turn_id TEXT NOT NULL,
+                    PRIMARY KEY (thread_id, parent_key)
+                );
+                CREATE TABLE IF NOT EXISTS thread_branches (
+                    thread_id TEXT NOT NULL REFERENCES thread_metadata(id) ON DELETE CASCADE,
+                    branch_id TEXT NOT NULL,
+                    native_session_id TEXT,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (thread_id, branch_id)
+                );
+                INSERT INTO schema_migrations (version, applied_at) VALUES (9, datetime('now'));
                 COMMIT;",
             )?;
         }

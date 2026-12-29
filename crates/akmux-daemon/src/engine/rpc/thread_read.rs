@@ -83,7 +83,9 @@ impl DaemonEngine
                 // (both `read_only_history` and previously resumed threads): startup/watcher scans
                 // advance `native_history_index.(mtime_ns, size_bytes)` without syncing `thread_turns`,
                 // so `fp == indexed_fp` does NOT mean `thread_turns` is up to date.
-                let need_turns = !owned_live_session;
+                // Never overwrite a branched thread's stored turn tree with flat native turns.
+                let is_branched = self.storage.is_thread_branched(&thread_id).unwrap_or(false);
+                let need_turns = !owned_live_session && !is_branched;
                 let need_usage = thread.context_usage.is_none();
                 let need_model = (thread.model.is_none() || thread.reasoning_effort.is_none()) && matches!(agent, AgentKind::Codex | AgentKind::Pi);
 
@@ -173,8 +175,14 @@ impl DaemonEngine
             }
         }
 
-        if let Some(active) = active_turn_snapshot {
+        if let Some(mut active) = active_turn_snapshot {
             if let Some(slot) = thread.turns.iter_mut().find(|t| t.id == active.id) {
+                if active.parent_turn_id.is_none() {
+                    active.parent_turn_id = slot.parent_turn_id.clone();
+                }
+                if active.branch_info.is_none() {
+                    active.branch_info = slot.branch_info.clone();
+                }
                 *slot = active;
             } else {
                 thread.turns.push(active);

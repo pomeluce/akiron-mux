@@ -292,6 +292,8 @@ fn all_rpc_event_variants_roundtrip_json()
             thread_id: "t1".into(),
             turn: Turn {
                 id: "turn-1".into(),
+                parent_turn_id: None,
+                branch_info: None,
                 status: TurnStatus::Running,
                 started_at: now.clone(),
                 completed_at: None,

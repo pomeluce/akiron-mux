@@ -55,6 +55,12 @@ pub struct DriverTurnInput
 {
     pub turn_id: TurnId,
     pub text: String,
+    /// Optional clean user-authored text stored in the Timeline when `text` carries a hidden branch context preamble.
+    pub display_text: Option<String>,
+    /// Optional explicit parent turn ID when creating a sibling branch via `EditAndResendTurn`.
+    pub parent_turn_id: Option<TurnId>,
+    /// Optional explicit branch ID for persisting this turn & its native session binding.
+    pub branch_id: Option<String>,
     pub attachments: Vec<AttachmentRef>,
     pub browser_annotations: Vec<BrowserAnnotation>,
     pub model: Option<String>,

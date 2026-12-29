@@ -1,6 +1,7 @@
 //! Core RPC router and shared helpers for `DaemonEngine`.
 
 mod automations;
+mod branches_rpc;
 mod git_worktrees;
 mod projects;
 mod providers;
@@ -59,6 +60,8 @@ impl DaemonEngine
             | RpcRequest::ScanNativeHistory => self.handle_threads_rpc(req).await,
 
             // ---- Turns, Approvals, Questions & Attachments ----
+            RpcRequest::EditAndResendTurn(params) => self.handle_edit_and_resend_turn(*params).await,
+            RpcRequest::SwitchTurnBranch(params) => self.handle_switch_turn_branch(params).await,
             RpcRequest::SendTurn(_)
             | RpcRequest::RecallQueuedTurn { .. }
             | RpcRequest::CancelTurn { .. }

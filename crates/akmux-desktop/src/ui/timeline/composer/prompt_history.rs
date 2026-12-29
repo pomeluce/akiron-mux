@@ -165,6 +165,8 @@ mod tests
     {
         Turn {
             id: id.into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Completed,
             started_at: "2026-12-29T00:00:00Z".into(),
             completed_at: Some("2026-12-29T00:00:01Z".into()),

@@ -1,7 +1,9 @@
 //! Deterministic in-memory `HostClient` adapter for headless Desktop tests & offline fallback.
 
+mod branches;
 mod browser_plugins;
 mod seed;
+mod turns;
 mod workspace;
 
 use std::path::Path;
@@ -256,146 +258,12 @@ impl HostClient for InMemoryHostAdapter
                 data.threads.retain(|t| t.summary.id != thread_id);
                 Ok(RpcResponse::Ok)
             }
-            RpcRequest::SendTurn(p) => {
-                let SendTurnParams {
-                    thread_id,
-                    text,
-                    browser_annotations,
-                    ..
-                } = *p;
-                let t = data
-                    .threads
-                    .iter_mut()
-                    .find(|t| t.summary.id == thread_id)
-                    .ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, thread_id.clone()))?;
-                let turn_id = format!("turn-{}", t.turns.len() + t.queued_turns.len() + 1);
-                if matches!(t.summary.active_turn_status, Some(TurnStatus::Running | TurnStatus::WaitingApproval)) {
-                    t.queued_turns.push(QueuedTurnPreview {
-                        turn_id: turn_id.clone(),
-                        text,
-                        attachments: vec![],
-                        browser_annotations,
-                    });
-                    t.queued_turn_count = t.queued_turns.len() as u32;
-                    return Ok(RpcResponse::TurnQueued {
-                        thread_id,
-                        turn_id,
-                        queued_position: t.queued_turn_count,
-                    });
-                }
-                let items = if akmux_protocol::extract_compact_instructions(&text).is_some() {
-                    vec![CanonicalTimelineItem::ContextCompaction {
-                        id: format!("cmp-{turn_id}"),
-                        status: ToolCallStatus::Completed,
-                        tokens_before: None,
-                        tokens_after: None,
-                        error: None,
-                    }]
-                } else {
-                    vec![
-                        CanonicalTimelineItem::UserMessage {
-                            id: format!("u-{turn_id}"),
-                            text: text.clone(),
-                            attachments: vec![],
-                            browser_annotations: vec![],
-                        },
-                        CanonicalTimelineItem::AssistantMarkdown {
-                            id: format!("a-{turn_id}"),
-                            markdown: format!("Received on `{}`: {text}", t.summary.agent.display_name()),
-                        },
-                    ]
-                };
-                t.turns.push(Turn {
-                    id: turn_id.clone(),
-                    status: TurnStatus::Completed,
-                    started_at: now.clone(),
-                    completed_at: Some(now),
-                    items,
-                    error: None,
-                });
-                Ok(RpcResponse::TurnQueued {
-                    thread_id,
-                    turn_id,
-                    queued_position: 0,
-                })
-            }
-            RpcRequest::RecallQueuedTurn { thread_id, turn_id } => {
-                let t = data
-                    .threads
-                    .iter_mut()
-                    .find(|t| t.summary.id == thread_id)
-                    .ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, thread_id.clone()))?;
-                let recalled = match turn_id.as_deref() {
-                    Some(tid) => t.queued_turns.iter().position(|q| q.turn_id == tid).map(|i| t.queued_turns.remove(i)),
-                    None => t.queued_turns.pop(),
-                };
-                t.queued_turn_count = t.queued_turns.len() as u32;
-                Ok(RpcResponse::QueuedTurnRecalled {
-                    thread_id,
-                    recalled,
-                    queued_turns: t.queued_turns.clone(),
-                })
-            }
-            RpcRequest::RespondApproval(RespondApprovalParams { thread_id, approval_id, decision }) => {
-                let t = data
-                    .threads
-                    .iter_mut()
-                    .find(|t| t.summary.id == thread_id)
-                    .ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, thread_id))?;
-                for turn in &mut t.turns {
-                    for item in &mut turn.items {
-                        if let CanonicalTimelineItem::ApprovalRequest { approval_id: aid, resolution, .. } = item {
-                            if aid == &approval_id {
-                                *resolution = Some(ApprovalResolution {
-                                    option_id: decision.option_id.clone(),
-                                    resolved_at: now.clone(),
-                                    resolved_by: Some("user".into()),
-                                    note: decision.note.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
-                t.summary.attention = AttentionState::None;
-                t.summary.pending_interaction = None;
-                Ok(RpcResponse::Ok)
-            }
-            RpcRequest::RespondQuestion(RespondQuestionParams {
-                thread_id,
-                question_request_id,
-                response,
-            }) => {
-                let t = data
-                    .threads
-                    .iter_mut()
-                    .find(|t| t.summary.id == thread_id)
-                    .ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, thread_id))?;
-                for turn in &mut t.turns {
-                    for item in &mut turn.items {
-                        if let CanonicalTimelineItem::UserQuestionRequest {
-                            question_request_id: qid,
-                            resolution,
-                            ..
-                        } = item
-                        {
-                            if qid == &question_request_id {
-                                *resolution = Some(QuestionResolution {
-                                    answers: response.answers.clone(),
-                                    cancelled: response.cancelled,
-                                    resolved_at: now.clone(),
-                                    resolved_by: Some("user".into()),
-                                });
-                            }
-                        }
-                    }
-                    if turn.status == TurnStatus::WaitingApproval {
-                        turn.status = TurnStatus::Running;
-                    }
-                }
-                t.summary.attention = AttentionState::None;
-                t.summary.pending_interaction = None;
-                Ok(RpcResponse::Ok)
-            }
+            RpcRequest::SendTurn(p) => data.handle_send_turn(*p, now),
+            RpcRequest::EditAndResendTurn(params) => data.handle_edit_and_resend(*params, now),
+            RpcRequest::SwitchTurnBranch(params) => data.handle_switch_branch(params),
+            RpcRequest::RecallQueuedTurn { thread_id, turn_id } => data.handle_recall_queued_turn(thread_id, turn_id),
+            RpcRequest::RespondApproval(params) => data.handle_respond_approval(params, now),
+            RpcRequest::RespondQuestion(params) => data.handle_respond_question(params, now),
             RpcRequest::GetHostVaultStatus => Ok(RpcResponse::HostVaultStatus(data.vault.clone())),
             RpcRequest::ListProviderSnapshots { .. } => Ok(RpcResponse::ProviderSnapshots(data.providers.clone())),
             RpcRequest::SaveProviderProfile(p) => {

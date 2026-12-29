@@ -29,17 +29,87 @@ pub(in crate::ui) fn uses_custom_window_controls(style: WindowTitlebarStyle) -> 
 }
 
 /// Computes the left sidebar backdrop fill.
-/// When `translucent_sidebar` is enabled, uses an intentionally lighter frosted tint (`0x5E` dark / `0x72` light)
-/// so OS acrylic/vibrancy/compositor blur is visibly distinct against the opaque main content canvas (`#6`).
+/// - Windows: native DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`) already supplies real blur + luminosity
+///   frosting, so only a whisper of theme tint (`0x18` dark / `0x20` light) is overlaid to avoid
+///   double-tinting the glass surface while preserving palette harmony.
+/// - macOS / Linux: uses a lighter frosted tint (`0x5E` dark / `0x72` light) over vibrancy/compositor blur.
 pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool) -> Rgba
 {
     if translucent {
-        let alpha = if p.is_dark { 0x5E } else { 0x72 };
+        let alpha = if cfg!(target_os = "windows") {
+            if p.is_dark {
+                0x18
+            } else {
+                0x20
+            }
+        } else if p.is_dark {
+            0x5E
+        } else {
+            0x72
+        };
         rgba((p.sidebar_bg << 8) | alpha)
     } else {
         rgb(p.sidebar_bg)
     }
 }
+
+/// Synchronizes Windows native DWM backdrop blur (`DWMSBT_TRANSIENTWINDOW` Acrylic),
+/// `DwmExtendFrameIntoClientArea` glass sheet margins, and `DWMWA_USE_IMMERSIVE_DARK_MODE`
+/// with the active AkironMux theme and translucent-sidebar setting.
+#[cfg(target_os = "windows")]
+pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: bool, is_dark: bool)
+{
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+    use windows_sys::Win32::UI::Controls::MARGINS;
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+
+    let dark_mode: i32 = if is_dark { 1 } else { 0 };
+    let margins = if translucent {
+        MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        }
+    } else {
+        MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
+        }
+    };
+    let backdrop = if translucent { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+
+    // SAFETY: `hwnd` is a live top-level Win32 window owned by this GPUI thread; all DWM pointers match `size_of`.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_mode as *const i32).cast::<c_void>(),
+            size_of::<i32>() as u32,
+        );
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32, (&backdrop as *const i32).cast::<c_void>(), size_of::<i32>() as u32);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(in crate::ui) fn sync_windows_native_backdrop(_window: &Window, _translucent: bool, _is_dark: bool) {}
 
 /// Captures current window geometry & maximized state for persistence across restarts (`#2`).
 pub(in crate::ui) fn capture_window_bounds(window: &Window) -> SavedWindowBounds

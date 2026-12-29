@@ -3,9 +3,9 @@
 use akmux_protocol::*;
 use rusqlite::{params, OptionalExtension};
 
+use super::branches::{resolve_active_branch_turns_conn, MAIN_BRANCH_ID};
 use super::{
-    now_rfc3339, permission_mode_to_str, space_to_str, str_to_permission_mode, str_to_space, str_to_turn_status, try_str_to_agent, turn_status_to_str, DaemonStorage, StorageError,
-    StorageResult,
+    now_rfc3339, permission_mode_to_str, space_to_str, str_to_permission_mode, str_to_space, try_str_to_agent, turn_status_to_str, DaemonStorage, StorageError, StorageResult,
 };
 
 impl DaemonStorage
@@ -103,25 +103,7 @@ impl DaemonStorage
         let Some((summary, model, reasoning_effort, permission_mode, context_usage)) = row else {
             return Ok(None);
         };
-        let mut stmt = conn.prepare(
-            "SELECT turn_id, status, started_at, completed_at, items_json, error
-             FROM thread_turns WHERE thread_id = ?1 ORDER BY seq_order ASC",
-        )?;
-        let turns = stmt
-            .query_map(params![thread_id], |row| {
-                let status_str: String = row.get(1)?;
-                let items_json: String = row.get(4)?;
-                let items: Vec<CanonicalTimelineItem> = serde_json::from_str(&items_json).unwrap_or_default();
-                Ok(Turn {
-                    id: row.get(0)?,
-                    status: str_to_turn_status(&status_str),
-                    started_at: row.get(2)?,
-                    completed_at: row.get(3)?,
-                    items,
-                    error: row.get(5)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let (turns, _) = resolve_active_branch_turns_conn(&conn, thread_id)?;
         Ok(Some(Thread {
             summary,
             model,
@@ -203,10 +185,12 @@ impl DaemonStorage
         let conn = self.lock()?;
         Ok(conn
             .query_row(
-                "SELECT id, host_id, agent, native_session_id, title, cwd, space, group_id, project_id,
-                        worktree_id, pinned, archived, read_only_history, updated_at
-                 FROM thread_metadata
-                 WHERE host_id = ?1 AND agent = ?2 AND native_session_id = ?3",
+                "SELECT tm.id, tm.host_id, tm.agent, tm.native_session_id, tm.title, tm.cwd, tm.space, tm.group_id, tm.project_id,
+                        tm.worktree_id, tm.pinned, tm.archived, tm.read_only_history, tm.updated_at
+                 FROM thread_metadata tm
+                 WHERE tm.host_id = ?1 AND tm.agent = ?2
+                   AND (tm.native_session_id = ?3
+                        OR EXISTS (SELECT 1 FROM thread_branches tb WHERE tb.thread_id = tm.id AND tb.native_session_id = ?3))",
                 params![key.host_id, key.agent.key(), key.native_session_id],
                 map_thread_summary_row,
             )
@@ -221,18 +205,24 @@ impl DaemonStorage
         let existing_seq: Option<i64> = tx
             .query_row("SELECT seq_order FROM thread_turns WHERE turn_id = ?1", params![turn.id], |r| r.get(0))
             .optional()?;
-        let seq = match existing_seq {
-            Some(s) => s,
-            None => tx
-                .query_row("SELECT COALESCE(MAX(seq_order), -1) + 1 FROM thread_turns WHERE thread_id = ?1", params![thread_id], |r| {
-                    r.get(0)
-                })
-                .unwrap_or(0),
+        let (seq, parent_key, branch_id) = match existing_seq {
+            Some(s) => (s, None, None),
+            None => {
+                let (active_turns, active_bid) = resolve_active_branch_turns_conn(&tx, thread_id)?;
+                let next_seq = tx
+                    .query_row("SELECT COALESCE(MAX(seq_order), -1) + 1 FROM thread_turns WHERE thread_id = ?1", params![thread_id], |r| {
+                        r.get(0)
+                    })
+                    .unwrap_or(0);
+                let pkey = turn.parent_turn_id.clone().or_else(|| active_turns.last().map(|t| t.id.clone())).unwrap_or_default();
+                let bid = active_bid.unwrap_or_else(|| MAIN_BRANCH_ID.to_owned());
+                (next_seq, Some(pkey), Some(bid))
+            }
         };
         let items_json = serde_json::to_string(&turn.items)?;
         tx.execute(
-            "INSERT INTO thread_turns (turn_id, thread_id, seq_order, status, started_at, completed_at, items_json, error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO thread_turns (turn_id, thread_id, seq_order, status, started_at, completed_at, items_json, error, parent_turn_id, branch_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(turn_id) DO UPDATE SET
                 status = excluded.status,
                 completed_at = excluded.completed_at,
@@ -246,9 +236,19 @@ impl DaemonStorage
                 turn.started_at,
                 turn.completed_at,
                 items_json,
-                turn.error
+                turn.error,
+                parent_key,
+                branch_id,
             ],
         )?;
+        if let Some(ref pkey) = parent_key {
+            tx.execute(
+                "INSERT INTO thread_branch_selections (thread_id, parent_key, selected_turn_id)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(thread_id, parent_key) DO UPDATE SET selected_turn_id = excluded.selected_turn_id",
+                params![thread_id, pkey, turn.id],
+            )?;
+        }
         tx.execute("UPDATE thread_metadata SET updated_at = ?2 WHERE id = ?1", params![thread_id, now_rfc3339()])?;
         tx.commit()?;
         Ok(())
@@ -261,11 +261,13 @@ impl DaemonStorage
         let conn = self.lock()?;
         let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM thread_turns WHERE thread_id = ?1", params![thread_id])?;
+        tx.execute("DELETE FROM thread_branch_selections WHERE thread_id = ?1", params![thread_id])?;
+        let mut prev_id = String::new();
         for (idx, turn) in turns.iter().enumerate() {
             let items_json = serde_json::to_string(&turn.items)?;
             tx.execute(
-                "INSERT INTO thread_turns (turn_id, thread_id, seq_order, status, started_at, completed_at, items_json, error)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO thread_turns (turn_id, thread_id, seq_order, status, started_at, completed_at, items_json, error, parent_turn_id, branch_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     turn.id,
                     thread_id,
@@ -274,9 +276,12 @@ impl DaemonStorage
                     turn.started_at,
                     turn.completed_at,
                     items_json,
-                    turn.error
+                    turn.error,
+                    prev_id,
+                    super::MAIN_BRANCH_ID,
                 ],
             )?;
+            prev_id = turn.id.clone();
         }
         let ts = updated_at.map(ToOwned::to_owned).unwrap_or_else(now_rfc3339);
         tx.execute("UPDATE thread_metadata SET updated_at = ?2 WHERE id = ?1", params![thread_id, ts])?;
@@ -330,11 +335,20 @@ impl DaemonStorage
     }
 
     /// Updates title from automatic agent driver events without locking out future explicit renames
-    /// and without overwriting a title already locked by explicit user rename (`#5`).
+    /// and without overwriting a title already locked by explicit user rename (`#5`) or branching.
     pub fn update_thread_title_from_driver(&self, thread_id: &str, title: String) -> StorageResult<Option<ThreadSummary>>
     {
         if self.is_thread_title_locked(thread_id)? {
             return Ok(None);
+        }
+        if self.is_thread_branched(thread_id).unwrap_or(false) {
+            let cur_title: Option<String> = self
+                .lock()?
+                .query_row("SELECT title FROM thread_metadata WHERE id = ?1", params![thread_id], |r| r.get(0))
+                .optional()?;
+            if cur_title.as_deref().is_some_and(super::branches::is_meaningful_thread_title) {
+                return Ok(None);
+            }
         }
         self.update_thread_meta_inner(thread_id, Some(title), None, None, false).map(Some)
     }
@@ -404,25 +418,28 @@ impl DaemonStorage
         Ok(())
     }
 
-    /// Deletes thread metadata from AkironMux and writes a tombstone for native history
-    /// so subsequent incremental scans never resurrect it. Never deletes native CLI files.
+    /// Deletes thread metadata from AkironMux and writes tombstones for ALL native CLI sessions
+    /// belonging to this thread (active branch + every sibling/historical branch) so subsequent
+    /// incremental scans never resurrect any branch. Never deletes native CLI files.
     pub fn delete_thread_with_tombstone(&self, thread_id: &str) -> StorageResult<()>
     {
         let conn = self.lock()?;
         let tx = conn.unchecked_transaction()?;
-        let row: Option<(String, String, Option<String>)> = tx
-            .query_row("SELECT host_id, agent, native_session_id FROM thread_metadata WHERE id = ?1", params![thread_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        let row: Option<(String, String)> = tx
+            .query_row("SELECT host_id, agent FROM thread_metadata WHERE id = ?1", params![thread_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
-        let Some((host_id, agent, native_session_id)) = row else {
+        let Some((host_id, agent)) = row else {
             return Err(StorageError::NotFound(format!("thread {thread_id}")));
         };
-        if let Some(native_id) = native_session_id {
+        let all_native_ids = super::branches::list_thread_native_session_ids_conn(&tx, thread_id)?;
+        let ts = now_rfc3339();
+        for native_id in all_native_ids {
             tx.execute(
                 "INSERT OR REPLACE INTO hidden_native_sessions (host_id, agent, native_session_id, hidden_at)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![host_id, agent, native_id, now_rfc3339()],
+                params![host_id, agent, native_id, ts],
             )?;
         }
         tx.execute("DELETE FROM thread_metadata WHERE id = ?1", params![thread_id])?;

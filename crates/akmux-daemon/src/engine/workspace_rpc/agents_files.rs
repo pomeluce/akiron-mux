@@ -185,6 +185,7 @@ impl DaemonEngine
                 self.storage
                     .upsert_thread(&forked_summary, source.model.as_deref(), source.reasoning_effort.as_deref())
                     .map_err(map_storage_err)?;
+                let _ = self.storage.lock_thread_title(&new_id);
                 let mut forked_turns = Vec::with_capacity(hydrated_turns.len());
                 for mut turn in hydrated_turns {
                     turn.id = format!("fork-{}", uuid::Uuid::new_v4());

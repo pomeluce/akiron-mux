@@ -5,10 +5,28 @@ use super::{
     TurnStatus, WorktreeId,
 };
 
+/// ChatGPT-style sibling branch metadata attached to a `Turn` at a fork point.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnBranchInfo
+{
+    /// 1-based ordinal of this turn among its sibling branches (e.g. `2` in `2 / 3`).
+    pub sibling_index: usize,
+    /// Total number of sibling branches at this fork point (`>= 2`).
+    pub sibling_count: usize,
+    #[serde(default)]
+    pub prev_turn_id: Option<TurnId>,
+    #[serde(default)]
+    pub next_turn_id: Option<TurnId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Turn
 {
     pub id: TurnId,
+    #[serde(default)]
+    pub parent_turn_id: Option<TurnId>,
+    #[serde(default)]
+    pub branch_info: Option<TurnBranchInfo>,
     #[serde(default)]
     pub status: TurnStatus,
     pub started_at: String,

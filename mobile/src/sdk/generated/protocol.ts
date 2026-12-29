@@ -188,8 +188,17 @@ export type CanonicalTimelineItem =
   | { kind: "context_compaction"; id: string; status: ToolCallStatus; tokens_before?: number | null; tokens_after?: number | null; error?: string | null }
   | { kind: "user_question_request"; id: string; question_request_id: string; title: string; questions: UserQuestionItem[]; resolution?: QuestionResolution | null };
 
+export interface TurnBranchInfo {
+  sibling_index: number;
+  sibling_count: number;
+  prev_turn_id?: string | null;
+  next_turn_id?: string | null;
+}
+
 export interface Turn {
   id: string;
+  parent_turn_id?: string | null;
+  branch_info?: TurnBranchInfo | null;
   status: TurnStatus;
   started_at: string;
   completed_at?: string | null;

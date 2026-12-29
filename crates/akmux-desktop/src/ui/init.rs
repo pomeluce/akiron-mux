@@ -34,6 +34,11 @@ impl AkironMuxApp
             s.set_auto_grow(2, 8, cx);
             s
         });
+        let message_edit_input = cx.new(|cx| {
+            let mut s = TextareaState::new(window, cx).placeholder(i18n::text(lang, "timeline.edit_placeholder"));
+            s.set_auto_grow(2, 8, cx);
+            s
+        });
         let question_other_input = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::pick(lang, "输入自定义回答…", "Type your answer…")));
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text(lang, "nav.search_placeholder")));
         let inline_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text(lang, "menu.rename")));
@@ -131,6 +136,7 @@ impl AkironMuxApp
             terminal_focus_handle,
             active_overlay: ActiveOverlay::None,
             inline_rename_target: None,
+            editing_message_target: None,
             _subscriptions: Vec::new(),
             last_theme_state: None,
             last_translucent_sidebar: None,
@@ -186,6 +192,7 @@ impl AkironMuxApp
             composer_history: ComposerHistoryNavigator::default(),
             next_pty_seq: 1,
             composer_input,
+            message_edit_input,
             question_other_input,
             approval_card_draft: ApprovalCardDraft::default(),
             question_card_draft: QuestionCardDraft::default(),

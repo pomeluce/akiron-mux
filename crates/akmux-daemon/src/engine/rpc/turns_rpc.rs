@@ -47,6 +47,9 @@ impl DaemonEngine
                 let input = DriverTurnInput {
                     turn_id: turn_id.clone(),
                     text,
+                    display_text: None,
+                    parent_turn_id: None,
+                    branch_id: None,
                     attachments,
                     browser_annotations,
                     model: resolved_model,

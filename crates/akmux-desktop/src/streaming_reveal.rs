@@ -223,6 +223,8 @@ mod tests
         let mut reveal = StreamingRevealState::default();
         let mut turn = Turn {
             id: "t1".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Running,
             started_at: "2026-12-28T11:00:00Z".into(),
             completed_at: None,
@@ -275,6 +277,8 @@ mod tests
         let initial_len = initial.len();
         let mut turn = Turn {
             id: "t-apr".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Running,
             started_at: "2026-12-29T00:00:00Z".into(),
             completed_at: None,

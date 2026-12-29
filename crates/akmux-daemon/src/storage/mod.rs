@@ -1,6 +1,7 @@
 //! SQLite WAL persistence layer for `akmuxd` metadata, threads, projects, worktrees,
 //! schedules, native history indexing, browser state, and authorized devices.
 
+mod branches;
 mod browser;
 mod history;
 mod paths;
@@ -10,6 +11,8 @@ mod schema;
 #[cfg(test)]
 mod tests;
 mod threads;
+
+pub use branches::{EditBranchContext, MAIN_BRANCH_ID};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

@@ -278,6 +278,7 @@ impl AkironMuxApp
         self.minimap_hovered_idx = None;
         self.minimap_hover_pos = None;
         self.minimap_anim_intensity = 0.0;
+        self.editing_message_target = None;
         self.restore_composer_draft(window, cx);
     }
 
@@ -290,6 +291,7 @@ impl AkironMuxApp
         self.minimap_hovered_idx = None;
         self.minimap_hover_pos = None;
         self.minimap_anim_intensity = 0.0;
+        self.editing_message_target = None;
         self.restore_composer_draft(window, cx);
     }
 

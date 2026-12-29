@@ -160,9 +160,11 @@ pub fn group_turn_items(turn: &Turn, mode: ActivityDisplayMode, lang: Language) 
                 }
                 blocks.push(TimelineDisplayBlock::UserMessage {
                     id: id.clone(),
+                    turn_id: turn.id.clone(),
                     text: cleaned,
                     attachments: attachments.clone(),
                     browser_annotations: browser_annotations.clone(),
+                    branch_info: turn.branch_info.clone(),
                 });
             }
             CanonicalTimelineItem::AssistantMarkdown { id, markdown } => {

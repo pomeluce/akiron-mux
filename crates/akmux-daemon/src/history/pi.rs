@@ -277,6 +277,8 @@ pub fn parse_pi_session_bundle(path: &Path) -> Option<super::NativeSessionBundle
                     if !current_items.is_empty() {
                         turns.push(Turn {
                             id: format!("pi-turn-{}", turns.len() + 1),
+                            parent_turn_id: None,
+                            branch_info: None,
                             status: TurnStatus::Completed,
                             started_at: current_start.clone(),
                             completed_at: None,
@@ -323,6 +325,8 @@ pub fn parse_pi_session_bundle(path: &Path) -> Option<super::NativeSessionBundle
                 if !current_items.is_empty() {
                     turns.push(Turn {
                         id: format!("pi-turn-{}", turns.len() + 1),
+                        parent_turn_id: None,
+                        branch_info: None,
                         status: TurnStatus::Completed,
                         started_at: current_start.clone(),
                         completed_at: None,
@@ -440,6 +444,8 @@ pub fn parse_pi_session_bundle(path: &Path) -> Option<super::NativeSessionBundle
     if !current_items.is_empty() {
         turns.push(Turn {
             id: format!("pi-turn-{}", turns.len() + 1),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Completed,
             started_at: if current_start.is_empty() { now_rfc3339() } else { current_start },
             completed_at: None,

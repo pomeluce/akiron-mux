@@ -71,6 +71,8 @@ pub fn parse_codex_rollout_bundle(path: &Path) -> Option<NativeSessionBundle>
                     turn_idx += 1;
                     turns.push(Turn {
                         id: format!("hist-turn-{turn_idx}"),
+                        parent_turn_id: None,
+                        branch_info: None,
                         status: TurnStatus::Completed,
                         started_at: val["timestamp"].as_str().unwrap_or("").to_owned(),
                         completed_at: None,
@@ -107,6 +109,8 @@ pub fn parse_codex_rollout_bundle(path: &Path) -> Option<NativeSessionBundle>
                     turn_idx += 1;
                     turns.push(Turn {
                         id: format!("hist-turn-{turn_idx}"),
+                        parent_turn_id: None,
+                        branch_info: None,
                         status: TurnStatus::Completed,
                         started_at: val["timestamp"].as_str().unwrap_or("").to_owned(),
                         completed_at: None,
@@ -143,6 +147,8 @@ pub fn parse_codex_rollout_bundle(path: &Path) -> Option<NativeSessionBundle>
                         turn_idx += 1;
                         turns.push(Turn {
                             id: format!("hist-turn-{turn_idx}"),
+                            parent_turn_id: None,
+                            branch_info: None,
                             status: TurnStatus::Completed,
                             started_at: val["timestamp"].as_str().unwrap_or("").to_owned(),
                             completed_at: None,
@@ -216,6 +222,8 @@ pub fn parse_codex_rollout_bundle(path: &Path) -> Option<NativeSessionBundle>
         turn_idx += 1;
         turns.push(Turn {
             id: format!("hist-turn-{turn_idx}"),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Completed,
             started_at: now_rfc3339(),
             completed_at: None,

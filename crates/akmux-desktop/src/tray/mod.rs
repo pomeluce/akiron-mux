@@ -17,7 +17,11 @@
 mod linux_sni;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "windows")]
+mod windows_tray;
 
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -192,6 +196,31 @@ pub fn build_tray_menu_model(snapshot: &TrayMenuSnapshot) -> Vec<TrayMenuEntry>
     entries
 }
 
+/// Resolves a numeric tray menu command ID back into a `DesktopTrayEvent`.
+/// Shared by native Win32 popup menus and unit tests.
+pub fn resolve_tray_command_event(entries: &[TrayMenuEntry], cmd_id: i32) -> Option<DesktopTrayEvent>
+{
+    match cmd_id {
+        11 => return Some(DesktopTrayEvent::NewChat),
+        12 => return Some(DesktopTrayEvent::ShowWindow),
+        14 => return Some(DesktopTrayEvent::QuitApp),
+        _ => {}
+    }
+    for entry in entries {
+        if entry.id == cmd_id {
+            if let Some(tid) = &entry.thread_id {
+                return Some(DesktopTrayEvent::OpenThread(tid.clone()));
+            }
+        }
+        if !entry.children.is_empty() {
+            if let Some(ev) = resolve_tray_command_event(&entry.children, cmd_id) {
+                return Some(ev);
+            }
+        }
+    }
+    None
+}
+
 pub(super) struct SharedTrayMenuState
 {
     pub(super) revision: u32,
@@ -207,6 +236,8 @@ pub struct DesktopTrayHandle
     shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
     #[cfg(target_os = "linux")]
     update_tx: Option<tokio::sync::watch::Sender<u32>>,
+    #[cfg(target_os = "windows")]
+    hwnd_slot: Arc<AtomicIsize>,
 }
 
 impl Default for DesktopTrayHandle
@@ -223,6 +254,8 @@ impl Default for DesktopTrayHandle
             shutdown_tx: None,
             #[cfg(target_os = "linux")]
             update_tx: None,
+            #[cfg(target_os = "windows")]
+            hwnd_slot: Arc::new(AtomicIsize::new(0)),
         }
     }
 }
@@ -262,6 +295,8 @@ impl DesktopTrayHandle
         if let Some(tx) = &self.shutdown_tx {
             let _ = tx.send(true);
         }
+        #[cfg(target_os = "windows")]
+        windows_tray::post_shutdown_to_hwnd(&self.hwnd_slot);
     }
 }
 
@@ -315,7 +350,19 @@ pub fn spawn_desktop_tray(initial_snapshot: TrayMenuSnapshot) -> (mpsc::Receiver
         )
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd_slot = Arc::new(AtomicIsize::new(0));
+        let active_bg = active.clone();
+        let menu_bg = menu_state.clone();
+        let hwnd_bg = hwnd_slot.clone();
+        let _ = std::thread::Builder::new().name("akmux-desktop-tray".into()).spawn(move || {
+            windows_tray::run_windows_tray_loop(ev_tx, menu_bg, active_bg, hwnd_bg);
+        });
+        (ev_rx, DesktopTrayHandle { active, menu_state, hwnd_slot })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = ev_tx;
         (ev_rx, DesktopTrayHandle { active, menu_state })

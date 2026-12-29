@@ -89,6 +89,7 @@ impl DaemonConfig
 pub(crate) struct LiveThreadState
 {
     pub(crate) session: Option<Arc<dyn DriverSession>>,
+    pub(crate) active_branch_id: Option<String>,
     pub(crate) queue: ThreadTurnQueue,
     pub(crate) attention: AttentionTracker,
     pub(crate) active_turn: Option<Turn>,

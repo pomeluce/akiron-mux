@@ -171,6 +171,8 @@ impl DaemonEngine
                         if let RpcResponse::Thread(new_thr) = created {
                             let seed_turn = Turn {
                                 id: format!("seed-{}", uuid::Uuid::new_v4()),
+                                parent_turn_id: None,
+                                branch_info: None,
                                 status: TurnStatus::Completed,
                                 started_at: now_str.clone(),
                                 completed_at: Some(now_str.clone()),

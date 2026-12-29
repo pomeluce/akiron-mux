@@ -8,6 +8,8 @@ fn groups_consecutive_reasoning_and_tool_calls_and_hides_ephemeral_commands()
     let turns = vec![
         Turn {
             id: "t0".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Completed,
             started_at: "2026-12-26T00:00:00Z".into(),
             completed_at: None,
@@ -29,6 +31,8 @@ fn groups_consecutive_reasoning_and_tool_calls_and_hides_ephemeral_commands()
         },
         Turn {
             id: "t1".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Completed,
             started_at: "2026-12-26T00:01:00Z".into(),
             completed_at: None,
@@ -106,6 +110,8 @@ fn aggregates_turn_file_diffs_into_chatgpt_edited_files_card()
 {
     let turn = Turn {
         id: "turn-edit-1".into(),
+        parent_turn_id: None,
+        branch_info: None,
         status: TurnStatus::Completed,
         started_at: "2026-12-26T00:00:00Z".into(),
         completed_at: None,
@@ -155,6 +161,8 @@ fn compact_divider_tracks_dynamic_running_completed_cancelled_and_failed_states(
     let turns = vec![
         Turn {
             id: "t-run".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Running,
             started_at: "2026-12-28T00:00:00Z".into(),
             completed_at: None,
@@ -169,6 +177,8 @@ fn compact_divider_tracks_dynamic_running_completed_cancelled_and_failed_states(
         },
         Turn {
             id: "t-done".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Completed,
             started_at: "2026-12-28T00:01:00Z".into(),
             completed_at: None,
@@ -183,6 +193,8 @@ fn compact_divider_tracks_dynamic_running_completed_cancelled_and_failed_states(
         },
         Turn {
             id: "t-cancel".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Cancelled,
             started_at: "2026-12-28T00:02:00Z".into(),
             completed_at: None,
@@ -196,6 +208,8 @@ fn compact_divider_tracks_dynamic_running_completed_cancelled_and_failed_states(
         },
         Turn {
             id: "t-fail".into(),
+            parent_turn_id: None,
+            branch_info: None,
             status: TurnStatus::Failed,
             started_at: "2026-12-28T00:03:00Z".into(),
             completed_at: None,
@@ -258,6 +272,8 @@ fn streaming_reasoning_shows_thinking_while_in_progress_and_thought_once_finishe
 {
     let mut turn = Turn {
         id: "t-think".into(),
+        parent_turn_id: None,
+        branch_info: None,
         status: TurnStatus::Running,
         started_at: "2026-12-28T00:00:00Z".into(),
         completed_at: None,
@@ -337,6 +353,8 @@ fn pending_question_floats_outside_timeline_and_resolved_question_renders_summar
     };
     let mut turns = vec![Turn {
         id: "t-q".into(),
+        parent_turn_id: None,
+        branch_info: None,
         status: TurnStatus::WaitingApproval,
         started_at: "2026-12-28T00:00:00Z".into(),
         completed_at: None,
@@ -377,6 +395,8 @@ fn pending_approval_floats_above_composer_even_during_reasoning_and_wraps_long_t
 {
     let mut turns = vec![Turn {
         id: "t-apr".into(),
+        parent_turn_id: None,
+        branch_info: None,
         status: TurnStatus::WaitingApproval,
         started_at: "2026-12-28T00:00:00Z".into(),
         completed_at: None,

@@ -349,6 +349,9 @@ mod tests
         let make = |id: &str| DriverTurnInput {
             turn_id: id.into(),
             text: id.into(),
+            display_text: None,
+            parent_turn_id: None,
+            branch_id: None,
             attachments: vec![],
             browser_annotations: vec![],
             model: None,
@@ -377,6 +380,9 @@ mod tests
         let make = |id: &str, text: &str| DriverTurnInput {
             turn_id: id.into(),
             text: text.into(),
+            display_text: None,
+            parent_turn_id: None,
+            branch_id: None,
             attachments: vec![],
             browser_annotations: vec![],
             model: None,

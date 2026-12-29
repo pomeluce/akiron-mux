@@ -299,7 +299,8 @@ impl DaemonEngine
                         self.cleanup_thread_mcp_servers(&thread_id);
                         self.pause_orphan_schedules_for_thread(&thread_id, "Bound thread was archived");
                     }
-                    if let Some(native_id) = summary.native_session_id.clone() {
+                    let all_native_ids = self.storage.list_thread_native_session_ids(&thread_id).unwrap_or_default();
+                    for native_id in all_native_ids {
                         let key = NativeSessionKey {
                             host_id: self.host_info.host_id.clone(),
                             agent: summary.agent,
@@ -342,19 +343,26 @@ impl DaemonEngine
             }
             RpcRequest::DeleteThread(DeleteThreadParams { thread_id, delete_native }) => {
                 let thread_snapshot = self.storage.get_thread(&thread_id).ok().flatten();
-                let mut native_key_to_drop: Option<NativeSessionKey> = None;
+                let mut native_keys_to_drop: Vec<NativeSessionKey> = Vec::new();
                 if delete_native {
                     if let Some(thr) = &thread_snapshot {
-                        if let Some(native_id) = thr.summary.native_session_id.clone() {
-                            let agent = thr.summary.agent;
+                        let agent = thr.summary.agent;
+                        let all_native_ids = self.storage.list_thread_native_session_ids(&thread_id).unwrap_or_default();
+                        for native_id in all_native_ids {
                             let key = NativeSessionKey {
                                 host_id: self.host_info.host_id.clone(),
                                 agent,
                                 native_session_id: native_id.clone(),
                             };
-                            let source_path = self.storage.get_native_history_row(&key).ok().flatten().map(|r| r.source_path);
+                            let source_path = self
+                                .storage
+                                .get_native_history_row(&key)
+                                .ok()
+                                .flatten()
+                                .map(|r| r.source_path)
+                                .or_else(|| self.scanner.resolve_native_source_path(agent, &native_id).map(|p| p.to_string_lossy().into_owned()));
                             if let Some(adapter) = self.agents.get(agent) {
-                                // Run native deletion BEFORE tearing down live sessions/schedules so failure leaves state intact (`P1-5`).
+                                // Run native deletion across every branch BEFORE tearing down live sessions/schedules (`P1-5`).
                                 tokio::task::spawn_blocking(move || match adapter.history() {
                                     Some(hist) => hist.delete_session(&native_id, source_path.as_deref()),
                                     None => Ok(()),
@@ -362,7 +370,7 @@ impl DaemonEngine
                                 .await
                                 .map_err(map_join_err)??;
                             }
-                            native_key_to_drop = Some(key);
+                            native_keys_to_drop.push(key);
                         }
                     }
                 }
@@ -375,7 +383,7 @@ impl DaemonEngine
                 }
                 self.pause_orphan_schedules_for_thread(&thread_id, "Bound thread was deleted");
                 if delete_native {
-                    if let Some(key) = native_key_to_drop {
+                    for key in native_keys_to_drop {
                         let _ = self.storage.delete_native_history_row(&key);
                     }
                     self.storage.delete_thread_permanently(&thread_id).map_err(map_storage_err)?;

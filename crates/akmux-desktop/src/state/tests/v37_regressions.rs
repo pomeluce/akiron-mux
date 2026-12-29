@@ -91,6 +91,8 @@ fn background_thread_refresh_syncs_external_lock_and_new_cli_turns_respecting_sc
     let mut with_turn = locked.clone();
     with_turn.turns.push(Turn {
         id: "cli-t-new".into(),
+        parent_turn_id: None,
+        branch_info: None,
         status: TurnStatus::Completed,
         started_at: "2026-12-28T02:00:00Z".into(),
         completed_at: None,
@@ -108,6 +110,8 @@ fn background_thread_refresh_syncs_external_lock_and_new_cli_turns_respecting_sc
     let mut with_turn_2 = with_turn;
     with_turn_2.turns.push(Turn {
         id: "cli-t-new-2".into(),
+        parent_turn_id: None,
+        branch_info: None,
         status: TurnStatus::Completed,
         started_at: "2026-12-28T02:01:00Z".into(),
         completed_at: None,
@@ -212,6 +216,8 @@ fn slash_rename_post_compact_usage_window_preservation_and_optimistic_approval_w
     // 3. Optimistic approval response clears floating pending approval immediately.
     state.active_thread.as_mut().unwrap().turns.push(Turn {
         id: "t-apr".into(),
+        parent_turn_id: None,
+        branch_info: None,
         status: TurnStatus::WaitingApproval,
         started_at: "2026-12-28T03:01:00Z".into(),
         completed_at: None,
@@ -294,6 +300,8 @@ fn queued_turn_recall_restores_raw_prompt_and_clears_on_consumption()
             thread_id: tid,
             turn: Turn {
                 id: "turn-q1".into(),
+                parent_turn_id: None,
+                branch_info: None,
                 status: TurnStatus::Running,
                 started_at: "2026-12-28T10:50:02Z".into(),
                 completed_at: None,

@@ -1,0 +1,190 @@
+use std::sync::Arc;
+
+use akmux_protocol::*;
+
+use crate::client::InMemoryHostAdapter;
+use crate::i18n::Language;
+use crate::preferences::ActivityDisplayMode;
+use crate::state::*;
+use crate::timeline_model::{build_thread_display_blocks, TimelineDisplayBlock};
+
+#[test]
+fn project_alias_and_worktree_hook_update_and_clear_independently()
+{
+    let client = Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local));
+    let mut state = WorkspaceState::new(client);
+    let pid = state.projects[0].id.clone();
+
+    state.update_project(&pid, Some("My App".into()), None, None).unwrap();
+    assert_eq!(state.projects[0].alias.as_deref(), Some("My App"));
+    assert_eq!(state.projects[0].setup_hook, None);
+    assert_eq!(state.projects[0].current_branch.as_deref(), Some("main"));
+
+    state.update_project(&pid, None, None, Some("pnpm install".into())).unwrap();
+    assert_eq!(state.projects[0].alias.as_deref(), Some("My App"));
+    assert_eq!(state.projects[0].setup_hook.as_deref(), Some("pnpm install"));
+
+    state.projects[0].is_dirty = true;
+    let mut stripped = state.projects[0].clone();
+    stripped.current_branch = None;
+    stripped.is_dirty = false;
+    state.apply_event(RpcEventEnvelope {
+        host_id: state.active_host_id.clone(),
+        event_seq: state.last_event_seq + 1,
+        timestamp: String::new(),
+        event: RpcEvent::ProjectsUpdated { projects: vec![stripped] },
+    });
+    assert_eq!(state.projects[0].current_branch.as_deref(), Some("main"));
+    assert!(state.projects[0].is_dirty);
+
+    state.update_project(&pid, Some(String::new()), None, None).unwrap();
+    assert_eq!(state.projects[0].alias, None);
+    assert_eq!(state.projects[0].setup_hook.as_deref(), Some("pnpm install"));
+
+    state.update_project(&pid, None, None, Some(String::new())).unwrap();
+    assert_eq!(state.projects[0].setup_hook, None);
+}
+
+#[test]
+fn archived_chats_lifecycle_event_sync_and_batch_operations()
+{
+    let client = Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local));
+    let mut state = WorkspaceState::new(client);
+
+    let t1 = state.create_thread(AgentKind::Codex, ThreadSpace::Session, None, None, false).unwrap();
+    let t2 = state.create_thread(AgentKind::Antigravity, ThreadSpace::Session, None, None, false).unwrap();
+    let id1 = t1.summary.id.clone();
+    let id2 = t2.summary.id.clone();
+
+    state.update_thread_meta(&id1, None, None, Some(true)).unwrap();
+    assert!(!state.threads.iter().any(|t| t.id == id1));
+    assert!(state.archived_threads.iter().any(|t| t.id == id1));
+
+    let mut archived_ev = t1.summary.clone();
+    archived_ev.archived = true;
+    state.apply_event(RpcEventEnvelope {
+        host_id: state.active_host_id.clone(),
+        event_seq: state.last_event_seq + 1,
+        timestamp: String::new(),
+        event: RpcEvent::ThreadUpdated(archived_ev),
+    });
+    assert!(!state.threads.iter().any(|t| t.id == id1));
+    assert!(state.archived_threads.iter().any(|t| t.id == id1));
+    let proj = state.sidebar_projection();
+    assert!(!proj.ungrouped_sessions.iter().any(|t| t.id == id1));
+
+    state.archived_threads.clear();
+    state.open_settings(Some(SettingsSection::ArchivedChats));
+    assert!(state.archived_threads.iter().any(|t| t.id == id1));
+
+    state.unarchive_thread(&id1).unwrap();
+    assert!(state.threads.iter().any(|t| t.id == id1));
+    assert!(!state.archived_threads.iter().any(|t| t.id == id1));
+
+    let (arch_ok, arch_fail) = state.archive_threads_batch(&[id1.clone(), id2.clone()]);
+    assert_eq!((arch_ok, arch_fail), (2, 0));
+    assert!(!state.threads.iter().any(|t| t.id == id1 || t.id == id2));
+    assert_eq!(state.archived_threads.iter().filter(|t| t.id == id1 || t.id == id2).count(), 2);
+
+    let (rest_ok, rest_fail) = state.unarchive_threads_batch(std::slice::from_ref(&id1));
+    assert_eq!((rest_ok, rest_fail), (1, 0));
+    assert!(state.threads.iter().any(|t| t.id == id1));
+    assert!(!state.archived_threads.iter().any(|t| t.id == id1));
+
+    let (del_ok, del_fail) = state.delete_threads_batch(&[id1.clone(), id2.clone()], true);
+    assert_eq!((del_ok, del_fail), (2, 0));
+    assert!(!state.threads.iter().any(|t| t.id == id1 || t.id == id2));
+    assert!(!state.archived_threads.iter().any(|t| t.id == id1 || t.id == id2));
+}
+
+#[test]
+fn edit_and_resend_creates_sibling_branch_and_switches_preserving_subsequent_turns()
+{
+    let adapter = Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local));
+    let mut state = WorkspaceState::new(adapter.clone());
+    let thr = state.create_thread(AgentKind::Codex, ThreadSpace::Session, None, None, false).unwrap();
+    let tid = thr.summary.id.clone();
+
+    state.send_turn("Question 1".into()).unwrap();
+    state.send_turn("Question 2 - original".into()).unwrap();
+    state.send_turn("Question 3 - original followup".into()).unwrap();
+    let orig_turns = state.active_thread.as_ref().unwrap().turns.clone();
+    assert_eq!(orig_turns.len(), 3);
+    let t2_orig_id = orig_turns[1].id.clone();
+    let t3_orig_id = orig_turns[2].id.clone();
+
+    // Edit turn 2 -> creates sibling branch 2/2 with turn 1 preserved and turn 3 hidden on branch 1/2.
+    let branched = state.edit_and_resend_turn(&tid, &t2_orig_id, "Question 2 - edited".into()).unwrap();
+    assert_eq!(branched.turns.len(), 2);
+    assert_eq!(branched.turns[0].id, orig_turns[0].id);
+    let t2_edited_id = branched.turns[1].id.clone();
+    assert_ne!(t2_edited_id, t2_orig_id);
+    let bi_edited = branched.turns[1].branch_info.as_ref().expect("branch_info on edited turn");
+    assert_eq!(bi_edited.sibling_index, 2);
+    assert_eq!(bi_edited.sibling_count, 2);
+    assert_eq!(bi_edited.prev_turn_id.as_deref(), Some(t2_orig_id.as_str()));
+    assert_eq!(bi_edited.next_turn_id, None);
+
+    // Timeline display blocks expose turn_id and branch_info on UserMessage.
+    let blocks = build_thread_display_blocks(&branched.turns, ActivityDisplayMode::CompactCollapsed, Language::ZhCn);
+    let edited_user = blocks
+        .iter()
+        .find_map(|b| match b {
+            TimelineDisplayBlock::UserMessage { turn_id, text, branch_info, .. } if turn_id == &t2_edited_id => Some((text.clone(), branch_info.clone())),
+            _ => None,
+        })
+        .expect("edited user block present");
+    assert_eq!(edited_user.0, "Question 2 - edited");
+    assert_eq!(edited_user.1.as_ref().map(|b| (b.sibling_index, b.sibling_count)), Some((2, 2)));
+
+    // Follow-up on branch 2/2 extends branch 2/2 independently.
+    state.send_turn("Question 3 - edited followup".into()).unwrap();
+    assert_eq!(state.active_thread.as_ref().unwrap().turns.len(), 3);
+    let t3_edited_id = state.active_thread.as_ref().unwrap().turns[2].id.clone();
+    assert_ne!(t3_edited_id, t3_orig_id);
+
+    // Switch back to branch 1/2 -> restores original turn 2 AND original turn 3!
+    let switched = state.switch_turn_branch(&tid, &t2_orig_id).unwrap();
+    assert_eq!(switched.turns.len(), 3);
+    assert_eq!(switched.turns[1].id, t2_orig_id);
+    assert_eq!(switched.turns[2].id, t3_orig_id);
+    let bi_orig = switched.turns[1].branch_info.as_ref().expect("branch_info on original turn");
+    assert_eq!(bi_orig.sibling_index, 1);
+    assert_eq!(bi_orig.sibling_count, 2);
+    assert_eq!(bi_orig.next_turn_id.as_deref(), Some(t2_edited_id.as_str()));
+
+    // Switch forward to branch 2/2 -> restores edited turn 2 AND edited turn 3!
+    let switched_back = state.switch_turn_branch(&tid, &t2_edited_id).unwrap();
+    assert_eq!(switched_back.turns.len(), 3);
+    assert_eq!(switched_back.turns[1].id, t2_edited_id);
+    assert_eq!(switched_back.turns[2].id, t3_edited_id);
+
+    // Guard: cannot edit or switch while a turn is actively running.
+    adapter.set_thread_active_status(&tid, Some(TurnStatus::Running));
+    state.active_thread.as_mut().unwrap().summary.active_turn_status = Some(TurnStatus::Running);
+    assert!(state.edit_and_resend_turn(&tid, &t2_edited_id, "blocked".into()).is_err());
+    assert!(state.switch_turn_branch(&tid, &t2_orig_id).is_err());
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn tray_command_id_resolution_maps_static_and_nested_recent_threads()
+{
+    use crate::tray::{build_tray_menu_model, resolve_tray_command_event, DesktopTrayEvent, TrayMenuSnapshot, TrayRecentThread};
+    let snapshot = TrayMenuSnapshot {
+        language: Language::ZhCn,
+        recent_threads: (1..=6)
+            .map(|i| TrayRecentThread {
+                id: format!("thr-{i}"),
+                title: format!("Chat {i}"),
+            })
+            .collect(),
+    };
+    let entries = build_tray_menu_model(&snapshot);
+    assert_eq!(resolve_tray_command_event(&entries, 11), Some(DesktopTrayEvent::NewChat));
+    assert_eq!(resolve_tray_command_event(&entries, 12), Some(DesktopTrayEvent::ShowWindow));
+    assert_eq!(resolve_tray_command_event(&entries, 14), Some(DesktopTrayEvent::QuitApp));
+    assert_eq!(resolve_tray_command_event(&entries, 100), Some(DesktopTrayEvent::OpenThread("thr-1".into())));
+    assert_eq!(resolve_tray_command_event(&entries, 201), Some(DesktopTrayEvent::OpenThread("thr-5".into())));
+    assert_eq!(resolve_tray_command_event(&entries, 999), None);
+}

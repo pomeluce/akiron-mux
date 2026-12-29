@@ -77,9 +77,11 @@ pub enum TimelineDisplayBlock
     UserMessage
     {
         id: String,
+        turn_id: String,
         text: String,
         attachments: Vec<AttachmentRef>,
         browser_annotations: Vec<BrowserAnnotation>,
+        branch_info: Option<TurnBranchInfo>,
     },
     CompactDivider
     {

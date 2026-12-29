@@ -30,6 +30,15 @@ impl DaemonEngine
                 .get(thread.summary.agent)
                 .ok_or_else(|| RpcError::new(RpcErrorCode::Unsupported, format!("no adapter for {}", thread.summary.agent)))?;
 
+            let target_branch_id = input
+                .branch_id
+                .clone()
+                .or_else(|| self.storage.active_branch_id(thread_id).ok().flatten())
+                .unwrap_or_else(|| crate::storage::MAIN_BRANCH_ID.to_owned());
+            if let Ok(mut live) = self.live_threads.lock() {
+                live.entry(thread_id.to_owned()).or_default().active_branch_id = Some(target_branch_id.clone());
+            }
+
             let existing_session = self.live_threads.lock().ok().and_then(|m| m.get(thread_id).and_then(|st| st.session.clone()));
 
             let session = match existing_session {
@@ -170,13 +179,18 @@ impl DaemonEngine
                         }
                     }
 
-                    let mut summary = thread.summary.clone();
-                    summary.read_only_history = false;
                     if let Some(nid) = sess.native_session_id() {
-                        summary.native_session_id = Some(nid);
+                        if let Ok(phantoms) = self.storage.bind_thread_native_session(thread_id, &target_branch_id, &nid) {
+                            for pid in phantoms {
+                                self.events.publish(RpcEvent::ThreadDeleted { thread_id: pid });
+                            }
+                        }
+                    } else if thread.summary.read_only_history {
+                        let mut summary = thread.summary.clone();
+                        summary.read_only_history = false;
+                        summary.updated_at = now_rfc3339();
+                        let _ = self.storage.upsert_thread(&summary, thread.model.as_deref(), thread.reasoning_effort.as_deref());
                     }
-                    summary.updated_at = now_rfc3339();
-                    let _ = self.storage.upsert_thread(&summary, thread.model.as_deref(), thread.reasoning_effort.as_deref());
 
                     if let Ok(mut live) = self.live_threads.lock() {
                         live.entry(thread_id.to_owned()).or_default().session = Some(sess.clone());
@@ -189,7 +203,8 @@ impl DaemonEngine
             let undo_store = self.turn_undo.clone();
             let pre_snapshot = tokio::task::spawn_blocking(move || undo_store.capture_pre_turn(&cwd_for_snap)).await.ok().flatten();
 
-            let is_compact_cmd = akmux_protocol::extract_compact_instructions(&input.text).is_some() && input.attachments.is_empty() && input.browser_annotations.is_empty();
+            let user_text = input.display_text.clone().unwrap_or_else(|| input.text.clone());
+            let is_compact_cmd = akmux_protocol::extract_compact_instructions(&user_text).is_some() && input.attachments.is_empty() && input.browser_annotations.is_empty();
             let initial_item = if is_compact_cmd {
                 CanonicalTimelineItem::ContextCompaction {
                     id: format!("cmp-{}", input.turn_id),
@@ -201,26 +216,32 @@ impl DaemonEngine
             } else {
                 CanonicalTimelineItem::UserMessage {
                     id: format!("u-{}", input.turn_id),
-                    text: input.text.clone(),
+                    text: user_text.clone(),
                     attachments: input.attachments.clone(),
                     browser_annotations: input.browser_annotations.clone(),
                 }
             };
             let turn = Turn {
                 id: input.turn_id.clone(),
+                parent_turn_id: input.parent_turn_id.clone(),
+                branch_info: None,
                 status: TurnStatus::Running,
                 started_at: now_rfc3339(),
                 completed_at: None,
                 items: vec![initial_item],
                 error: None,
             };
-            let _ = self.storage.save_turn(thread_id, &turn);
+            if let Some(ref bid) = input.branch_id {
+                let _ = self.storage.save_turn_on_branch(thread_id, &turn, input.parent_turn_id.as_deref(), bid);
+            } else {
+                let _ = self.storage.save_turn(thread_id, &turn);
+            }
             // Auto-title threads that still have a default placeholder title on first real user prompt.
             let is_placeholder_title = thread.summary.title.trim().is_empty()
                 || thread.summary.title.starts_with("New ") && thread.summary.title.ends_with(" Thread")
                 || thread.summary.title == "Untitled";
             if is_placeholder_title && !is_compact_cmd {
-                if let Some(clean_prompt) = akmux_protocol::sanitize_user_message(&input.text) {
+                if let Some(clean_prompt) = akmux_protocol::sanitize_user_message(&user_text) {
                     let first_line = clean_prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or(&clean_prompt).trim();
                     let derived: String = first_line.chars().take(60).collect();
                     if !derived.is_empty() {

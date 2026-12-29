@@ -15,6 +15,7 @@ mod e2ee;
 mod framed_rpc;
 mod in_memory;
 mod offline;
+mod stdio_bridge;
 #[cfg(all(test, unix))]
 mod tests;
 #[cfg(windows)]
@@ -33,9 +34,9 @@ use akmux_protocol::*;
 pub use e2ee::{DirectOrRelayE2eeHostAdapter, E2eeRemoteConnectConfig};
 #[cfg(unix)]
 pub use framed_rpc::LocalIpcHostAdapter;
-pub use framed_rpc::{build_ssh_bridge_args, SshTunnelHostAdapter, StdioBridgeHostAdapter};
 pub use in_memory::InMemoryHostAdapter;
 pub use offline::DisconnectedHostAdapter;
+pub use stdio_bridge::{build_ssh_bridge_args, SshTunnelHostAdapter, StdioBridgeHostAdapter};
 #[cfg(windows)]
 pub use windows_ipc::LocalIpcHostAdapter;
 pub use wsl::{decode_wsl_output, discover_wsl_distros, parse_wsl_list_output, wsl_host_id_for_distro, WslDistroInfo, WslHostAdapter};

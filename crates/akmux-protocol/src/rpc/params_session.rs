@@ -153,6 +153,31 @@ pub struct SendTurnParams
     pub permission_mode: Option<ApprovalPermissionMode>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditAndResendTurnParams
+{
+    pub thread_id: ThreadId,
+    pub target_turn_id: TurnId,
+    pub text: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub browser_annotations: Vec<BrowserAnnotation>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub permission_mode: Option<ApprovalPermissionMode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchTurnBranchParams
+{
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RespondApprovalParams
 {

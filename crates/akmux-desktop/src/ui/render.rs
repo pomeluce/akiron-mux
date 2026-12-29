@@ -86,13 +86,15 @@ impl Render for AkironMuxApp
         let p = self.palette();
         self.sync_gpui_theme(p, cx);
         let want_translucent = self.state.preferences.translucent_sidebar;
-        if self.last_translucent_sidebar != Some(want_translucent) {
-            self.last_translucent_sidebar = Some(want_translucent);
+        let backdrop_key = (want_translucent, p.is_dark);
+        if self.last_translucent_sidebar != Some(backdrop_key) {
+            self.last_translucent_sidebar = Some(backdrop_key);
             window.set_background_appearance(if want_translucent {
                 WindowBackgroundAppearance::Blurred
             } else {
                 WindowBackgroundAppearance::Opaque
             });
+            super::window_chrome::sync_windows_native_backdrop(window, want_translucent, p.is_dark);
         }
         self.is_window_maximized = window.is_maximized();
         // Sync GPUI rem scaling with OS display/font scaling & user UI font size (`8c`, `9b`)

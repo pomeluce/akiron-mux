@@ -51,11 +51,13 @@ pub struct AkironMuxApp
     pub(in crate::ui) active_overlay: ActiveOverlay,
     /// Active in-place inline rename target (sidebar group/thread or top thread header, `#1`).
     pub(in crate::ui) inline_rename_target: Option<InlineRenameTarget>,
+    /// Active inline edit target `(thread_id, turn_id)` for ChatGPT-style edit & resend branching.
+    pub(in crate::ui) editing_message_target: Option<(ThreadId, TurnId)>,
     pub(in crate::ui) _subscriptions: Vec<Subscription>,
 
     // Theme synchronization cache & system font catalog (`D1`, `D11`, `#13`, `#24`)
     pub(in crate::ui) last_theme_state: Option<ThemeSyncKey>,
-    pub(in crate::ui) last_translucent_sidebar: Option<bool>,
+    pub(in crate::ui) last_translucent_sidebar: Option<(bool, bool)>,
     pub(in crate::ui) is_window_maximized: bool,
     pub(in crate::ui) last_language: i18n::Language,
     pub(in crate::ui) installed_fonts: Vec<String>,
@@ -125,6 +127,7 @@ pub struct AkironMuxApp
 
     // Core workspace inputs
     pub(in crate::ui) composer_input: Entity<TextareaState>,
+    pub(in crate::ui) message_edit_input: Entity<TextareaState>,
     pub(in crate::ui) question_other_input: Entity<InputState>,
     pub(in crate::ui) approval_card_draft: ApprovalCardDraft,
     pub(in crate::ui) question_card_draft: QuestionCardDraft,

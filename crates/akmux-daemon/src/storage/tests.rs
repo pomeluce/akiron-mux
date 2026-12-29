@@ -8,10 +8,10 @@ fn migrations_are_idempotent_and_wal_enabled()
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("akmuxd.db");
     let s1 = DaemonStorage::open(&db_path).unwrap();
-    assert_eq!(s1.schema_version().unwrap(), 8);
+    assert_eq!(s1.schema_version().unwrap(), 9);
     drop(s1);
     let s2 = DaemonStorage::open(&db_path).unwrap();
-    assert_eq!(s2.schema_version().unwrap(), 8);
+    assert_eq!(s2.schema_version().unwrap(), 9);
 }
 
 #[test]
@@ -192,4 +192,143 @@ fn migration_v7_drops_abandoned_workflow_tables_and_storage_never_coerces_unknow
         .query_row("SELECT agent FROM thread_metadata WHERE id = 'thr-future'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(raw_agent, "opencode");
+}
+
+#[test]
+fn conversation_branching_tree_resolution_nested_forks_and_native_key_lookup()
+{
+    let storage = DaemonStorage::open_in_memory().unwrap();
+    let summary = ThreadSummary {
+        id: "thr-branch".into(),
+        host_id: "local".into(),
+        agent: AgentKind::Codex,
+        native_session_id: Some("sess-main".into()),
+        title: "Branch Test".into(),
+        cwd: "/tmp".into(),
+        space: ThreadSpace::Session,
+        group_id: None,
+        project_id: None,
+        worktree_id: None,
+        pinned: false,
+        archived: false,
+        read_only_history: false,
+        is_live: false,
+        active_turn_status: None,
+        attention: AttentionState::None,
+        pending_interaction: None,
+        scheduled_task_count: 0,
+        next_schedule_run_at: None,
+        additions: 0,
+        deletions: 0,
+        updated_at: "2026-12-29T00:00:00Z".into(),
+    };
+    storage.upsert_thread(&summary, None, None).unwrap();
+
+    let mk_turn = |id: &str, text: &str| Turn {
+        id: id.into(),
+        parent_turn_id: None,
+        branch_info: None,
+        status: TurnStatus::Completed,
+        started_at: "2026-12-29T00:00:00Z".into(),
+        completed_at: Some("2026-12-29T00:00:01Z".into()),
+        items: vec![
+            CanonicalTimelineItem::UserMessage {
+                id: format!("u-{id}"),
+                text: text.into(),
+                attachments: vec![],
+                browser_annotations: vec![],
+            },
+            CanonicalTimelineItem::AssistantMarkdown {
+                id: format!("a-{id}"),
+                markdown: format!("reply to {text}"),
+            },
+        ],
+        error: None,
+    };
+
+    // Simulate legacy linear turns saved without explicit parent_turn_id.
+    storage.save_turn("thr-branch", &mk_turn("t1", "first")).unwrap();
+    storage.save_turn("thr-branch", &mk_turn("t2", "second-v1")).unwrap();
+    storage.save_turn("thr-branch", &mk_turn("t3", "third-v1")).unwrap();
+    assert!(!storage.is_thread_branched("thr-branch").unwrap());
+
+    // Edit t2 -> creates new branch sibling t2-v2 with parent t1.
+    let ctx = storage.prepare_edit_branch_context("thr-branch", "t2").unwrap();
+    assert_eq!(ctx.parent_turn_id.as_deref(), Some("t1"));
+    assert_eq!(ctx.ancestor_turns.len(), 1);
+    assert_eq!(ctx.ancestor_turns[0].id, "t1");
+    storage
+        .save_turn_on_branch("thr-branch", &mk_turn("t2-v2", "second-v2"), ctx.parent_turn_id.as_deref(), &ctx.new_branch_id)
+        .unwrap();
+    storage.set_branch_native_session_id("thr-branch", &ctx.new_branch_id, Some("sess-branch-2")).unwrap();
+    storage.set_thread_native_session_id("thr-branch", Some("sess-branch-2")).unwrap();
+
+    assert!(storage.is_thread_branched("thr-branch").unwrap());
+    let thr_v2 = storage.get_thread("thr-branch").unwrap().unwrap();
+    assert_eq!(thr_v2.turns.len(), 2);
+    assert_eq!(thr_v2.turns[0].id, "t1");
+    assert_eq!(thr_v2.turns[1].id, "t2-v2");
+    let bi_v2 = thr_v2.turns[1].branch_info.as_ref().unwrap();
+    assert_eq!((bi_v2.sibling_index, bi_v2.sibling_count), (2, 2));
+    assert_eq!(bi_v2.prev_turn_id.as_deref(), Some("t2"));
+
+    // Follow-up turn attaches to active branch tail (t2-v2) on ctx.new_branch_id.
+    storage.save_turn("thr-branch", &mk_turn("t3-v2", "third-v2")).unwrap();
+    let thr_v2_ext = storage.get_thread("thr-branch").unwrap().unwrap();
+    assert_eq!(thr_v2_ext.turns.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t1", "t2-v2", "t3-v2"]);
+
+    // Non-active branch's native_session_id (`sess-main`) must still map to `thr-branch` so scanner never duplicates it!
+    let found_main = storage
+        .find_thread_by_native_key(&NativeSessionKey {
+            host_id: "local".into(),
+            agent: AgentKind::Codex,
+            native_session_id: "sess-main".into(),
+        })
+        .unwrap();
+    assert_eq!(found_main.as_ref().map(|s| s.id.as_str()), Some("thr-branch"));
+    let found_b2 = storage
+        .find_thread_by_native_key(&NativeSessionKey {
+            host_id: "local".into(),
+            agent: AgentKind::Codex,
+            native_session_id: "sess-branch-2".into(),
+        })
+        .unwrap();
+    assert_eq!(found_b2.as_ref().map(|s| s.id.as_str()), Some("thr-branch"));
+
+    // Switch back to t2 -> restores original branch turns [t1, t2, t3] AND main native session ID!
+    let restored_branch = storage.switch_turn_branch("thr-branch", "t2").unwrap();
+    let sw_back = storage.get_thread("thr-branch").unwrap().unwrap();
+    assert_eq!(restored_branch.as_deref(), Some(MAIN_BRANCH_ID));
+    assert_eq!(sw_back.summary.native_session_id.as_deref(), Some("sess-main"));
+    assert_eq!(sw_back.turns.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t1", "t2", "t3"]);
+    let bi_v1 = sw_back.turns[1].branch_info.as_ref().unwrap();
+    assert_eq!((bi_v1.sibling_index, bi_v1.sibling_count), (1, 2));
+    assert_eq!(bi_v1.next_turn_id.as_deref(), Some("t2-v2"));
+
+    // Switch forward to t2-v2 -> restores [t1, t2-v2, t3-v2] AND branch-2 native session ID!
+    let restored_branch2 = storage.switch_turn_branch("thr-branch", "t2-v2").unwrap();
+    let sw_fwd = storage.get_thread("thr-branch").unwrap().unwrap();
+    assert_eq!(restored_branch2.as_deref(), Some(ctx.new_branch_id.as_str()));
+    assert_eq!(sw_fwd.summary.native_session_id.as_deref(), Some("sess-branch-2"));
+    assert_eq!(sw_fwd.turns.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t1", "t2-v2", "t3-v2"]);
+
+    // All branch native session IDs must be returned together and tombstoned together on hide-delete.
+    let all_nids = storage.list_thread_native_session_ids("thr-branch").unwrap();
+    assert!(all_nids.contains(&"sess-main".to_owned()));
+    assert!(all_nids.contains(&"sess-branch-2".to_owned()));
+    storage.delete_thread_with_tombstone("thr-branch").unwrap();
+    assert!(storage
+        .is_native_session_hidden(&NativeSessionKey {
+            host_id: "local".into(),
+            agent: AgentKind::Codex,
+            native_session_id: "sess-main".into(),
+        })
+        .unwrap());
+    assert!(storage
+        .is_native_session_hidden(&NativeSessionKey {
+            host_id: "local".into(),
+            agent: AgentKind::Codex,
+            native_session_id: "sess-branch-2".into(),
+        })
+        .unwrap());
 }

@@ -209,12 +209,29 @@ impl WorkspaceState
         let res = client.call(RpcRequest::RemoveProject { id: id.to_owned() });
         self.record_error(res)?;
         self.projects.retain(|p| p.id != id);
+        for t in &mut self.threads {
+            if t.project_id.as_deref() == Some(id) {
+                t.space = ThreadSpace::Discovered;
+                t.project_id = None;
+                t.worktree_id = None;
+            }
+        }
+        if let Some(active) = self.active_thread.as_mut() {
+            if active.summary.project_id.as_deref() == Some(id) {
+                active.summary.space = ThreadSpace::Discovered;
+                active.summary.project_id = None;
+                active.summary.worktree_id = None;
+            }
+        }
         if self.expanded_projects.remove(id) {
             self.persist_sidebar_collapse_state();
         }
         if self.new_thread_draft.project_id.as_deref() == Some(id) {
             self.new_thread_draft.project_id = None;
             self.new_thread_draft.space = ThreadSpace::Session;
+        }
+        if let Ok(RpcResponse::Threads(threads)) = client.call(RpcRequest::ListThreads { include_archived: false }) {
+            self.threads = threads;
         }
         Ok(())
     }

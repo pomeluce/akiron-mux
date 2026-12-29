@@ -1,7 +1,10 @@
 //! Settings controllers: Enabled Agents gate, MCP servers, Managed Worktrees, Host Workspace & Push Test.
 
+mod local_secrets;
 mod plugins_skills;
 mod providers;
+
+pub(crate) use local_secrets::default_local_credentials;
 
 use std::sync::Arc;
 

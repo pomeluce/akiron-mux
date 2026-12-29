@@ -158,15 +158,31 @@ pub fn spawn_relay_host_connector(relay_ws_url: String, engine: Arc<DaemonEngine
         loop {
             match tokio_tungstenite::connect_async(&endpoint).await {
                 Ok((ws, _)) => {
-                    let _ = serve_e2ee_ws_session(ws, engine.clone()).await;
+                    // Outbound relay standby connections wait indefinitely for a client to send
+                    // Noise msg1 instead of churning every HANDSHAKE_TIMEOUT seconds.
+                    if serve_e2ee_ws_session_with_timeout(ws, engine.clone(), None).await.is_err() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 }
                 Err(_) => {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
+}
+
+async fn read_noise_msg1<S>(ws_read: &mut futures_util::stream::SplitStream<tokio_tungstenite::WebSocketStream<S>>) -> Result<Vec<u8>, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    loop {
+        match ws_read.next().await {
+            Some(Ok(Message::Binary(bytes))) => return Ok(bytes),
+            Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
+            _ => return Err("closed before Noise msg1".to_owned()),
+        }
+    }
 }
 
 /// Serves one full Noise_IK E2EE session over any WebSocket stream (Direct TCP/WS or Relay).
@@ -174,20 +190,23 @@ pub async fn serve_e2ee_ws_session<S>(ws: tokio_tungstenite::WebSocketStream<S>,
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    serve_e2ee_ws_session_with_timeout(ws, engine, Some(HANDSHAKE_TIMEOUT)).await
+}
+
+async fn serve_e2ee_ws_session_with_timeout<S>(ws: tokio_tungstenite::WebSocketStream<S>, engine: Arc<DaemonEngine>, msg1_timeout: Option<Duration>) -> Result<(), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (mut ws_write, mut ws_read) = ws.split();
 
-    // 1. Read Noise_IK Message 1 (binary WebSocket frame) with strict handshake timeout (anti-Slowloris)
-    let msg1 = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        loop {
-            match ws_read.next().await {
-                Some(Ok(Message::Binary(bytes))) => return Ok(bytes),
-                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
-                _ => return Err("closed before Noise msg1".to_owned()),
-            }
-        }
-    })
-    .await
-    .map_err(|_| "Noise msg1 handshake timed out".to_owned())??;
+    // 1. Read Noise_IK Message 1 (binary WebSocket frame); direct inbound connections enforce a
+    // strict handshake timeout (anti-Slowloris), while outbound relay standby waits for a client.
+    let msg1 = match msg1_timeout {
+        Some(timeout) => tokio::time::timeout(timeout, read_noise_msg1(&mut ws_read))
+            .await
+            .map_err(|_| "Noise msg1 handshake timed out".to_owned())??,
+        None => read_noise_msg1(&mut ws_read).await?,
+    };
 
     let (responder, hello_bytes) = NoiseIkResponder::read_message1(engine.host_keypair().clone(), &msg1).map_err(|e| e.to_string())?;
     let hello: NoiseClientHelloPayload = serde_json::from_slice(&hello_bytes).map_err(|e| format!("invalid client hello: {e}"))?;

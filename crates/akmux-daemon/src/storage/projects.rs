@@ -258,14 +258,113 @@ impl DaemonStorage
         Ok(proj)
     }
 
-    pub fn remove_project(&self, id: &str) -> StorageResult<()>
+    pub fn remove_project(&self, id: &str) -> StorageResult<Vec<ThreadSummary>>
     {
         let conn = self.lock()?;
-        let changed = conn.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+        let tx = conn.unchecked_transaction()?;
+        let affected_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM thread_metadata
+                 WHERE project_id = ?1
+                    OR worktree_id IN (SELECT id FROM worktrees WHERE project_id = ?1)",
+            )?;
+            let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !affected_ids.is_empty() {
+            tx.execute(
+                "UPDATE thread_metadata
+                 SET space = 'discovered', project_id = NULL, worktree_id = NULL
+                 WHERE project_id = ?1
+                    OR worktree_id IN (SELECT id FROM worktrees WHERE project_id = ?1)",
+                params![id],
+            )?;
+        }
+        let changed = tx.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
         if changed == 0 {
             return Err(StorageError::NotFound(format!("project {id}")));
         }
-        Ok(())
+        let mut updated = Vec::with_capacity(affected_ids.len());
+        for tid in &affected_ids {
+            if let Some(summary) = tx
+                .query_row(
+                    "SELECT id, host_id, agent, native_session_id, title, cwd, space, group_id, project_id, worktree_id, pinned, archived, read_only_history, updated_at
+                     FROM thread_metadata WHERE id = ?1",
+                    params![tid],
+                    super::map_thread_summary_row,
+                )
+                .optional()?
+                .flatten()
+            {
+                updated.push(summary);
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Reclassifies `discovered` threads and heals orphaned `project` threads (`project_id IS NULL`)
+    /// against the current set of registered projects and worktrees.
+    pub fn reclassify_discovered_and_orphaned_threads(&self, general_root: &str) -> StorageResult<Vec<ThreadSummary>>
+    {
+        let projects = self.list_projects()?;
+        let worktrees = self.list_worktrees(None)?;
+        let conn = self.lock()?;
+        let tx = conn.unchecked_transaction()?;
+        struct ReclassifyCandidate
+        {
+            id: String,
+            cwd: String,
+            space: String,
+            project_id: Option<String>,
+            worktree_id: Option<String>,
+        }
+        let candidates: Vec<ReclassifyCandidate> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, cwd, space, project_id, worktree_id
+                 FROM thread_metadata
+                 WHERE space = 'discovered' OR (space = 'project' AND project_id IS NULL)",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(ReclassifyCandidate {
+                    id: r.get(0)?,
+                    cwd: r.get(1)?,
+                    space: r.get(2)?,
+                    project_id: r.get(3)?,
+                    worktree_id: r.get(4)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut updated_ids = Vec::new();
+        for c in candidates {
+            let (new_space_enum, new_pid, new_wid) = super::classify_cwd(&c.cwd, general_root, &projects, &worktrees);
+            let new_space = super::space_to_str(new_space_enum);
+            if c.space != new_space || c.project_id != new_pid || c.worktree_id != new_wid {
+                tx.execute(
+                    "UPDATE thread_metadata SET space = ?2, project_id = ?3, worktree_id = ?4 WHERE id = ?1",
+                    params![c.id, new_space, new_pid, new_wid],
+                )?;
+                updated_ids.push(c.id);
+            }
+        }
+        let mut updated = Vec::with_capacity(updated_ids.len());
+        for tid in &updated_ids {
+            if let Some(summary) = tx
+                .query_row(
+                    "SELECT id, host_id, agent, native_session_id, title, cwd, space, group_id, project_id, worktree_id, pinned, archived, read_only_history, updated_at
+                     FROM thread_metadata WHERE id = ?1",
+                    params![tid],
+                    super::map_thread_summary_row,
+                )
+                .optional()?
+                .flatten()
+            {
+                updated.push(summary);
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
     }
 
     // ---- Worktrees ----

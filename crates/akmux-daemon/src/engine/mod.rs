@@ -80,9 +80,56 @@ impl DaemonConfig
             config_dir,
             general_root_dir,
             history_roots: NativeHistoryRoots::for_home(&home),
-            use_host_vault: cfg!(target_os = "linux") && std::env::var("DBUS_SESSION_BUS_ADDRESS").is_err(),
+            use_host_vault: detect_use_host_vault(),
         }
     }
+}
+
+/// Decides whether `akmuxd` should use the built-in AES-256-GCM Host Vault instead of the OS
+/// keyring. Explicit `AKMUX_HOST_VAULT` / `AKMUX_VAULT_KEY_FILE` override auto-detection; on
+/// Linux, WSL (even with systemd/WSLg setting `DBUS_SESSION_BUS_ADDRESS`) and headless sessions
+/// without a graphical Secret Service automatically fall back to Host Vault.
+pub(crate) fn detect_use_host_vault() -> bool
+{
+    if let Ok(raw) = std::env::var("AKMUX_HOST_VAULT") {
+        let trimmed = raw.trim();
+        if matches!(trimmed, "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON") {
+            return true;
+        }
+        if matches!(trimmed, "0" | "false" | "FALSE" | "no" | "NO" | "off" | "OFF") {
+            return false;
+        }
+    }
+    if std::env::var("AKMUX_VAULT_KEY_FILE").ok().is_some_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if is_wsl_linux_environment() {
+            return true;
+        }
+        let has_dbus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().is_some_and(|v| !v.trim().is_empty());
+        let has_gui = std::env::var("DISPLAY").ok().is_some_and(|v| !v.trim().is_empty()) || std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty());
+        !has_dbus || !has_gui
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_wsl_linux_environment() -> bool
+{
+    if std::env::var("WSL_DISTRO_NAME").ok().is_some_and(|v| !v.trim().is_empty()) || std::env::var("WSL_INTEROP").ok().is_some_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|s| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains("microsoft") || lower.contains("wsl")
+        })
+        .unwrap_or(false)
 }
 
 #[derive(Default)]

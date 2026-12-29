@@ -69,3 +69,29 @@ fn sqlite_provider_manager_persists_v2_fields_and_clears_secret_without_legacy_j
     assert!(!loaded.has_saved_secret);
     assert!(!dir.path().join("config.json").exists());
 }
+
+#[test]
+fn host_vault_auto_initializes_private_key_file_and_stays_locked_if_vault_exists_without_key()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let storage = crate::storage::DaemonStorage::open_in_memory().unwrap();
+    let mgr = ProviderManager::open_for_host_with_storage("wsl-host", dir.path().to_path_buf(), storage.clone(), true).unwrap();
+    let status = mgr.vault_status();
+    assert_eq!(status.mode, HostVaultMode::HostVault);
+    assert!(status.unlocked, "fresh headless host vault should auto-initialize vault.key and unlock");
+    assert!(dir.path().join("vault.key").exists());
+
+    mgr.save_browser_password_secret("pw-1", "s3cr3t").unwrap();
+    assert!(dir.path().join("vault.enc").exists());
+
+    // Reopening with the same directory reloads vault.key and decrypts stored secrets.
+    let mgr_reopened = ProviderManager::open_for_host_with_storage("wsl-host", dir.path().to_path_buf(), storage.clone(), true).unwrap();
+    assert!(mgr_reopened.vault_status().unlocked);
+    assert_eq!(mgr_reopened.get_browser_password_secret("pw-1").unwrap(), "s3cr3t");
+
+    // Removing vault.key while vault.enc already exists MUST fail closed (never overwrite key).
+    std::fs::remove_file(dir.path().join("vault.key")).unwrap();
+    let mgr_locked = ProviderManager::open_for_host_with_storage("wsl-host", dir.path().to_path_buf(), storage, true).unwrap();
+    assert!(!mgr_locked.vault_status().unlocked);
+    assert!(!dir.path().join("vault.key").exists());
+}

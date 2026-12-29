@@ -230,7 +230,8 @@ impl WorkspaceState
             self.vault_status = v;
         }
         if let Some(s) = snap.provider_snapshots {
-            self.provider_snapshots = s;
+            let host_id = self.settings_provider_host_id.clone();
+            self.set_provider_snapshots_for_host(&host_id, s);
         }
         if let Some(d) = snap.authorized_devices {
             self.authorized_devices = d;

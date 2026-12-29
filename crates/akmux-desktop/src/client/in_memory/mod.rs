@@ -118,10 +118,24 @@ impl HostClient for InMemoryHostAdapter
                     updated_at: now,
                 };
                 data.projects.push(proj.clone());
+                for t in &mut data.threads {
+                    let is_orphaned = t.summary.space == ThreadSpace::Project && t.summary.project_id.is_none();
+                    if (t.summary.space == ThreadSpace::Discovered || is_orphaned) && t.summary.cwd == proj.root_path {
+                        t.summary.space = ThreadSpace::Project;
+                        t.summary.project_id = Some(proj.id.clone());
+                    }
+                }
                 Ok(RpcResponse::Project(proj))
             }
             RpcRequest::RemoveProject { id } => {
                 data.projects.retain(|p| p.id != id);
+                for t in &mut data.threads {
+                    if t.summary.project_id.as_deref() == Some(id.as_str()) {
+                        t.summary.space = ThreadSpace::Discovered;
+                        t.summary.project_id = None;
+                        t.summary.worktree_id = None;
+                    }
+                }
                 Ok(RpcResponse::Ok)
             }
             RpcRequest::UpdateProject(UpdateProjectParams { id, alias, pinned, setup_hook }) => {

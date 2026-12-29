@@ -128,13 +128,15 @@ impl DaemonEngine
                 Ok(RpcResponse::Projects(projects))
             }
             RpcRequest::RegisterProject(RegisterProjectParams { root_path, alias }) => {
-                let proj = self
-                    .storage
-                    .register_project(&root_path, alias, &self.host_info().general_root_dir)
-                    .map_err(map_storage_err)?;
+                let general_root = self.host_info().general_root_dir;
+                let proj = self.storage.register_project(&root_path, alias, &general_root).map_err(map_storage_err)?;
+                let reclassified = self.storage.reclassify_discovered_and_orphaned_threads(&general_root).map_err(map_storage_err)?;
                 self.run_native_history_scan_blocking().await?;
                 let projects = self.storage.list_projects().map_err(map_storage_err)?;
                 self.events.publish(RpcEvent::ProjectsUpdated { projects });
+                for summary in reclassified {
+                    self.events.publish(RpcEvent::ThreadUpdated(summary));
+                }
                 Ok(RpcResponse::Project(proj))
             }
             RpcRequest::UpdateProject(UpdateProjectParams { id, alias, pinned, setup_hook }) => {
@@ -144,7 +146,7 @@ impl DaemonEngine
                 Ok(RpcResponse::Project(proj))
             }
             RpcRequest::RemoveProject { id } => {
-                self.storage.remove_project(&id).map_err(map_storage_err)?;
+                let demoted_threads = self.storage.remove_project(&id).map_err(map_storage_err)?;
                 let mut paused_any = false;
                 if let Ok(tasks) = self.storage.list_scheduled_tasks() {
                     for mut task in tasks {
@@ -166,6 +168,9 @@ impl DaemonEngine
                 }
                 let projects = self.storage.list_projects().map_err(map_storage_err)?;
                 self.events.publish(RpcEvent::ProjectsUpdated { projects });
+                for summary in demoted_threads {
+                    self.events.publish(RpcEvent::ThreadUpdated(summary));
+                }
                 Ok(RpcResponse::Ok)
             }
             _ => unreachable!("routed exclusively from handle_rpc_inner"),

@@ -201,6 +201,7 @@ pub struct WorkspaceState
     pub pending_import_preview: Option<ProviderImportPreview>,
     pub vault_status: HostVaultStatus,
     pub provider_draft_dirty: bool,
+    pub(crate) local_credentials: Arc<dyn akmux_config::core::credentials::CredentialStore>,
 
     // Plugins: Plugins / Skills / MCP & Marketplaces (`#7`, `#8`, `9e`)
     pub plugins_tab: PluginsTab,
@@ -444,6 +445,7 @@ impl WorkspaceState
             pending_import_preview: None,
             vault_status: HostVaultStatus::default(),
             provider_draft_dirty: false,
+            local_credentials: settings::default_local_credentials(),
             plugins_tab: PluginsTab::Plugins,
             plugins_source_tab: PluginsSourceTab::Installed,
             marketplaces: Vec::new(),

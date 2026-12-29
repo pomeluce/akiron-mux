@@ -70,10 +70,7 @@ impl ProviderManager
         let host_id = host_id.into();
         let store = ConfigStore::new_without_config_file(&backup_dir);
         let (credentials, vault, vault_mode): (Arc<dyn CredentialStore>, Option<HostVaultCredentialStore>, HostVaultMode) = if use_host_vault {
-            let v = HostVaultCredentialStore::new(backup_dir.join("vault.enc"));
-            if let Ok(key_file) = std::env::var("AKMUX_VAULT_KEY_FILE") {
-                let _ = v.unlock_from_key_file(std::path::Path::new(&key_file));
-            }
+            let v = init_host_vault(&backup_dir);
             (Arc::new(v.clone()), Some(v), HostVaultMode::HostVault)
         } else {
             (Arc::new(OsCredentialStore::new()), None, HostVaultMode::OsKeyring)
@@ -109,10 +106,7 @@ impl ProviderManager
         let host_id = host_id.into();
         let store = ConfigStore::new(&config_dir);
         let (credentials, vault, vault_mode): (Arc<dyn CredentialStore>, Option<HostVaultCredentialStore>, HostVaultMode) = if use_host_vault {
-            let v = HostVaultCredentialStore::new(config_dir.join("vault.enc"));
-            if let Ok(key_file) = std::env::var("AKMUX_VAULT_KEY_FILE") {
-                let _ = v.unlock_from_key_file(std::path::Path::new(&key_file));
-            }
+            let v = init_host_vault(&config_dir);
             (Arc::new(v.clone()), Some(v), HostVaultMode::HostVault)
         } else {
             (Arc::new(OsCredentialStore::new()), None, HostVaultMode::OsKeyring)
@@ -343,6 +337,37 @@ impl ProviderManager
             Ok(ServiceHandle::Borrowed(&self.service))
         }
     }
+}
+
+fn init_host_vault(dir: &std::path::Path) -> HostVaultCredentialStore
+{
+    let vault_path = dir.join("vault.enc");
+    let v = HostVaultCredentialStore::new(&vault_path);
+    if let Ok(key_file) = std::env::var("AKMUX_VAULT_KEY_FILE") {
+        let trimmed = key_file.trim();
+        if !trimmed.is_empty() {
+            let _ = v.unlock_from_key_file(std::path::Path::new(trimmed));
+            return v;
+        }
+    }
+    let require_manual = std::env::var("AKMUX_VAULT_REQUIRE_MANUAL_UNLOCK")
+        .ok()
+        .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
+    if require_manual {
+        return v;
+    }
+    let default_key_file = dir.join("vault.key");
+    if default_key_file.exists() {
+        let _ = v.unlock_from_key_file(&default_key_file);
+    } else if !vault_path.exists() {
+        if let Ok(key) = akmux_config::core::credentials::random_key() {
+            let encoded = akmux_config::core::credentials::encode_key(&key);
+            if akmux_config::core::files::write_atomic_internal(&default_key_file, encoded.as_bytes(), true).is_ok() {
+                let _ = v.unlock_from_base64(&encoded);
+            }
+        }
+    }
+    v
 }
 
 fn ensure_local_target(config: &mut AppConfig) -> String

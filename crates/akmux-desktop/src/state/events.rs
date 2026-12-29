@@ -52,7 +52,8 @@ impl WorkspaceState
             }
             RpcEvent::ProviderSnapshotsUpdated { snapshots } => {
                 if env.host_id == self.settings_provider_host_id {
-                    self.provider_snapshots = snapshots;
+                    let host_id = self.settings_provider_host_id.clone();
+                    self.set_provider_snapshots_for_host(&host_id, snapshots);
                 }
             }
             RpcEvent::HostStatusChanged { status, reason } => {

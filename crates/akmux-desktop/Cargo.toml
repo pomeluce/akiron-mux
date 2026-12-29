@@ -19,6 +19,7 @@ default = ["gui"]
 gui = ["dep:flate2", "dep:gpui-kit", "dep:image", "dep:smallvec"]
 
 [dependencies]
+akmux-config.workspace = true
 akmux-protocol.workspace = true
 base64.workspace = true
 chrono.workspace = true

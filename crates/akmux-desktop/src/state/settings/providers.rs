@@ -21,9 +21,10 @@ impl WorkspaceState
     pub fn refresh_provider_snapshots(&mut self, refresh_detection: bool) -> Result<(), RpcError>
     {
         let client = self.provider_client()?;
+        let host_id = self.settings_provider_host_id.clone();
         let res = client.call(RpcRequest::ListProviderSnapshots { refresh_detection });
         if let RpcResponse::ProviderSnapshots(snaps) = self.record_error(res)? {
-            self.provider_snapshots = snaps;
+            self.set_provider_snapshots_for_host(&host_id, snaps);
         }
         if let Ok(RpcResponse::HostVaultStatus(v)) = client.call(RpcRequest::GetHostVaultStatus) {
             self.vault_status = v;
@@ -46,12 +47,56 @@ impl WorkspaceState
     pub fn save_provider_profile(&mut self, agent: AgentKind, profile: ProviderProfileDto, secret: Option<TransientSecretPayload>, make_active: bool) -> Result<(), RpcError>
     {
         let client = self.provider_client()?;
-        self.record_error(client.call(RpcRequest::SaveProviderProfile(Box::new(SaveProviderProfileParams {
+        let host_id = self.settings_provider_host_id.clone();
+        let profile_id = profile.id.clone();
+        let valid_secret = secret.filter(|s| !s.value.trim().is_empty());
+
+        let stored_locally = if let Some(sec) = &valid_secret {
+            if self.should_store_provider_secret_locally(&host_id) {
+                self.store_local_provider_secret(&host_id, agent, &profile_id, &sec.value)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let send_secret_to_host = match &valid_secret {
+            Some(_) if stored_locally => self.vault_status.unlocked && self.vault_status.mode != HostVaultMode::Unavailable,
+            Some(_) => true,
+            None => false,
+        };
+
+        let initial_res = client.call(RpcRequest::SaveProviderProfile(Box::new(SaveProviderProfileParams {
             agent,
-            profile,
-            secret,
+            profile: profile.clone(),
+            secret: if send_secret_to_host { valid_secret.clone() } else { None },
             make_active,
-        }))))?;
+        })));
+
+        match initial_res {
+            Ok(_) => {}
+            Err(err) if Self::is_host_credential_error(&err) => {
+                let fallback_local = stored_locally
+                    || valid_secret
+                        .as_ref()
+                        .is_some_and(|sec| self.store_local_provider_secret(&host_id, agent, &profile_id, &sec.value));
+                if fallback_local {
+                    self.record_error(client.call(RpcRequest::SaveProviderProfile(Box::new(SaveProviderProfileParams {
+                        agent,
+                        profile,
+                        secret: None,
+                        make_active,
+                    }))))?;
+                } else {
+                    return Err(self.record_error::<RpcResponse>(Err(err)).unwrap_err());
+                }
+            }
+            Err(err) => {
+                return Err(self.record_error::<RpcResponse>(Err(err)).unwrap_err());
+            }
+        }
+
         self.provider_draft_dirty = false;
         let _ = self.refresh_provider_snapshots(false);
         Ok(())
@@ -60,10 +105,16 @@ impl WorkspaceState
     pub fn clear_provider_secret(&mut self, agent: AgentKind, profile_id: &str) -> Result<(), RpcError>
     {
         let client = self.provider_client()?;
-        self.record_error(client.call(RpcRequest::ClearProviderSecret(ProviderProfileKeyParams {
+        let host_id = self.settings_provider_host_id.clone();
+        let removed_local = self.delete_local_provider_secret(&host_id, agent, profile_id);
+        match client.call(RpcRequest::ClearProviderSecret(ProviderProfileKeyParams {
             agent,
             profile_id: profile_id.to_owned(),
-        })))?;
+        })) {
+            Ok(_) => {}
+            Err(err) if removed_local && Self::is_host_credential_error(&err) => {}
+            Err(err) => return Err(self.record_error::<RpcResponse>(Err(err)).unwrap_err()),
+        }
         let _ = self.refresh_provider_snapshots(false);
         Ok(())
     }
@@ -71,6 +122,8 @@ impl WorkspaceState
     pub fn delete_provider_profile(&mut self, agent: AgentKind, profile_id: &str) -> Result<(), RpcError>
     {
         let client = self.provider_client()?;
+        let host_id = self.settings_provider_host_id.clone();
+        let _ = self.delete_local_provider_secret(&host_id, agent, profile_id);
         self.record_error(client.call(RpcRequest::DeleteProviderProfile(ProviderProfileKeyParams {
             agent,
             profile_id: profile_id.to_owned(),
@@ -82,10 +135,12 @@ impl WorkspaceState
     pub fn preview_provider_apply(&mut self, agent: AgentKind, profile_id: &str, transient_secret: Option<TransientSecretPayload>) -> Result<ProviderApplyPreview, RpcError>
     {
         let client = self.provider_client()?;
+        let host_id = self.settings_provider_host_id.clone();
+        let resolved_secret = self.resolve_provider_transient_secret(&host_id, agent, profile_id, transient_secret);
         match self.record_error(client.call(RpcRequest::PreviewProviderApply(PreviewProviderApplyParams {
             agent,
             profile_id: profile_id.to_owned(),
-            transient_secret,
+            transient_secret: resolved_secret,
         })))? {
             RpcResponse::ProviderApplyPreview(preview) => {
                 self.pending_apply_preview = Some(preview.clone());
@@ -104,11 +159,13 @@ impl WorkspaceState
     ) -> Result<ProviderApplyOutcome, RpcError>
     {
         let client = self.provider_client()?;
+        let host_id = self.settings_provider_host_id.clone();
+        let resolved_secret = self.resolve_provider_transient_secret(&host_id, agent, profile_id, transient_secret);
         match self.record_error(client.call(RpcRequest::ApplyProviderProfile(ApplyProviderProfileParams {
             agent,
             profile_id: profile_id.to_owned(),
             options: ProviderApplyOptions { force_override },
-            transient_secret,
+            transient_secret: resolved_secret,
         })))? {
             RpcResponse::ProviderApplyOutcome(outcome) => {
                 self.pending_apply_preview = None;
@@ -201,7 +258,7 @@ impl WorkspaceState
         self.settings_provider_host_id = host_id.to_owned();
         self.provider_draft_dirty = false;
         self.vault_status = vault;
-        self.provider_snapshots = snaps;
+        self.set_provider_snapshots_for_host(host_id, snaps);
         self.pending_apply_preview = None;
         self.pending_import_preview = None;
         let agent = self.settings_provider_agent;

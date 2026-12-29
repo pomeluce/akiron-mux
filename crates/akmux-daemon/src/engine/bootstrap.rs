@@ -53,6 +53,7 @@ impl DaemonEngine
                 }
             };
         let general_root = normalize_path(&cfg.general_root_dir.to_string_lossy());
+        let _ = storage.reclassify_discovered_and_orphaned_threads(&general_root);
         let scanner = NativeHistoryScanner::new(effective_host_id.clone(), general_root.clone(), cfg.history_roots.clone());
 
         let home_pb = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));

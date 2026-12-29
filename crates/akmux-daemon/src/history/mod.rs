@@ -236,7 +236,10 @@ impl NativeHistoryScanner
             let (space, project_id, worktree_id) = classify_cwd(&row.cwd, &self.general_root, &projects, &worktrees);
             if let Some(mut existing) = storage.find_thread_by_native_key(&row.key)? {
                 let mut dirty = false;
-                if existing.space == ThreadSpace::Discovered && space != ThreadSpace::Discovered {
+                let is_orphaned_project = existing.space == ThreadSpace::Project && existing.project_id.is_none();
+                if (existing.space == ThreadSpace::Discovered || is_orphaned_project)
+                    && (existing.space != space || existing.project_id != project_id || existing.worktree_id != worktree_id)
+                {
                     existing.space = space;
                     existing.project_id = project_id;
                     existing.worktree_id = worktree_id;

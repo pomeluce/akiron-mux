@@ -412,3 +412,67 @@ fn native_turn_ids_never_collide_across_threads_on_save_or_replace()
     assert!(matches!(&a_after.turns[0].items[0], CanonicalTimelineItem::UserMessage { text, .. } if text == "A-1"));
     assert!(matches!(&b_after.turns[2].items[0], CanonicalTimelineItem::UserMessage { text, .. } if text == "B-3"));
 }
+
+#[test]
+fn removing_and_re_adding_project_demotes_and_reattaches_threads_and_heals_orphans()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = DaemonStorage::open(&tmp.path().join("akmux.db")).unwrap();
+    let general = "/home/user/.local/share/akmux/sessions";
+    let proj_root = "/work/demo-repo";
+
+    let proj1 = storage.register_project(proj_root, None, general).unwrap();
+    let mut t1 = ThreadSummary {
+        id: "nat-codex-1".into(),
+        host_id: "local".into(),
+        agent: AgentKind::Codex,
+        native_session_id: Some("sid-1".into()),
+        title: "Repo history".into(),
+        cwd: proj_root.into(),
+        space: ThreadSpace::Project,
+        group_id: None,
+        project_id: Some(proj1.id.clone()),
+        worktree_id: None,
+        pinned: false,
+        archived: false,
+        read_only_history: true,
+        is_live: false,
+        active_turn_status: None,
+        attention: AttentionState::None,
+        pending_interaction: None,
+        scheduled_task_count: 0,
+        next_schedule_run_at: None,
+        additions: 0,
+        deletions: 0,
+        updated_at: "2026-12-29T00:00:00Z".into(),
+    };
+    storage.upsert_thread(&t1, None, None).unwrap();
+
+    // Also insert a legacy zombie row (`space = 'project', project_id = NULL`) to verify startup self-heal.
+    t1.id = "nat-codex-zombie".into();
+    t1.native_session_id = Some("sid-zombie".into());
+    t1.project_id = None;
+    storage.upsert_thread(&t1, None, None).unwrap();
+
+    // Removing proj1 MUST demote its threads to Discovered instead of leaving them hidden in limbo.
+    let demoted = storage.remove_project(&proj1.id).unwrap();
+    assert_eq!(demoted.len(), 1);
+    assert_eq!(demoted[0].space, ThreadSpace::Discovered);
+    assert_eq!(demoted[0].project_id, None);
+
+    // Self-heal recovers the legacy zombie row to Discovered while no project matches.
+    let healed = storage.reclassify_discovered_and_orphaned_threads(general).unwrap();
+    assert_eq!(healed.len(), 1);
+    assert_eq!(healed[0].id, "nat-codex-zombie");
+    assert_eq!(healed[0].space, ThreadSpace::Discovered);
+
+    // Re-adding the same folder re-attaches both threads under the new project ID.
+    let proj2 = storage.register_project(proj_root, None, general).unwrap();
+    assert_ne!(proj1.id, proj2.id);
+    let reattached = storage.reclassify_discovered_and_orphaned_threads(general).unwrap();
+    assert_eq!(reattached.len(), 2);
+    for thr in reattached {
+        assert_eq!(thr.space, ThreadSpace::Project);
+        assert_eq!(thr.project_id.as_deref(), Some(proj2.id.as_str()));
+    }
+}

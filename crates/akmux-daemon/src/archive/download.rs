@@ -22,7 +22,7 @@ pub fn download_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>, 
             return Err(RpcError::new(RpcErrorCode::Unauthorized, format!("unsupported download scheme `{other}`")));
         }
     };
-    let mut cmd = std::process::Command::new("curl");
+    let mut cmd = crate::process_util::std_background_command("curl");
     if is_localhost_http {
         cmd.args(["-fsS", "--max-time", "30", "--max-filesize", &max_bytes.to_string(), "--proto", "=http,https", "--"]);
     } else {

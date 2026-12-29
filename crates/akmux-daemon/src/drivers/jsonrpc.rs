@@ -17,7 +17,7 @@ use akmux_protocol::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 use super::{redact_driver_error, DriverError, DriverEvent, DriverTurnInput};
@@ -58,7 +58,7 @@ impl JsonRpcStdioProcess
         F: Fn(JsonRpcIncomingLine, &PendingRpcMap, &mpsc::UnboundedSender<DriverEvent>) + Send + Sync + 'static,
     {
         let label = label.into();
-        let mut cmd = Command::new(executable);
+        let mut cmd = crate::process_util::tokio_background_command(executable);
         cmd.args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())

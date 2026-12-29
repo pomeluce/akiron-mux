@@ -2,7 +2,7 @@
 
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -77,7 +77,7 @@ pub(crate) fn download_and_install_cef_runtime(
     }
 
     let archive_path = runtime_root.join(format!(".cef-{}.tar.bz2", uuid::Uuid::new_v4().simple()));
-    let mut child = Command::new("curl")
+    let mut child = crate::process_util::std_background_command("curl")
         .args([
             "-fsSL",
             "--connect-timeout",

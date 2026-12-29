@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "akmux-cef-host"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "cef-dll-sys",
  "clap",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "akmux-config"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "aes-gcm",
  "akmux-protocol",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "akmux-daemon"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "akmux-config",
  "akmux-protocol",
@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "akmux-desktop"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "akmux-protocol",
  "base64 0.22.1",
@@ -319,6 +319,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "smallvec",
  "tempfile",
  "tokio",
@@ -329,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "akmux-protocol"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -346,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "akmux-relay"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "akmux-protocol",
  "anyhow",

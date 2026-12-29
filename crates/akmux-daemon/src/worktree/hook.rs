@@ -12,7 +12,7 @@ impl GitWorktreeManager
     pub(super) fn run_setup_hook(&self, hook: &str, wt_path: &Path, project_root: &Path, branch: &str, allocated_port: Option<u16>) -> WorktreeResult<()>
     {
         let mut cmd = if cfg!(windows) {
-            let mut c = Command::new("cmd");
+            let mut c = crate::process_util::std_background_command("cmd");
             c.args(["/C", hook]);
             c
         } else {
@@ -107,7 +107,7 @@ fn kill_child_tree(child: &mut std::process::Child)
     #[cfg(windows)]
     {
         let pid = child.id().to_string();
-        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid]).status();
+        let _ = crate::process_util::std_background_command("taskkill").args(["/F", "/T", "/PID", &pid]).status();
     }
     let _ = child.kill();
     let _ = child.wait();

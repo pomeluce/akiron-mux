@@ -22,7 +22,7 @@ impl WorkspaceState
             self.new_thread_draft.worktree_branch.clear();
         }
         self.prune_session_disallowed_right_tabs();
-        self.reconcile_draft_agent_and_model();
+        self.reset_new_thread_draft_to_default_agent();
         if let Some(agent) = self.new_thread_draft.agent {
             if !self.agent_models.contains_key(&agent) {
                 let _ = self.refresh_agent_models(agent);

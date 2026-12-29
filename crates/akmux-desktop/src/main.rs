@@ -1,22 +1,16 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::sync::Arc;
 
-use akmux_desktop::client::{default_local_socket_path, HostClient, InMemoryHostAdapter};
-use akmux_protocol::HostKind;
+use akmux_desktop::client::{default_local_socket_path, DisconnectedHostAdapter, HostClient, LocalIpcHostAdapter};
 
 fn main()
 {
-    let client: Arc<dyn HostClient> = {
-        #[cfg(unix)]
-        {
-            match akmux_desktop::client::LocalIpcHostAdapter::connect_or_spawn(default_local_socket_path()) {
-                Ok(adapter) => Arc::new(adapter),
-                Err(_) => Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local)),
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = default_local_socket_path();
-            Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local))
+    let client: Arc<dyn HostClient> = match LocalIpcHostAdapter::connect_or_spawn(default_local_socket_path()) {
+        Ok(adapter) => Arc::new(adapter),
+        Err(err) => {
+            eprintln!("akmux: local akmuxd unavailable ({}), starting offline", err.message);
+            Arc::new(DisconnectedHostAdapter::local_offline(err.message))
         }
     };
     akmux_desktop::ui::run_desktop(client);

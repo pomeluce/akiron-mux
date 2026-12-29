@@ -51,6 +51,9 @@ pub struct WorkspaceState
     pub hosts: Vec<HostInfo>,
     pub active_host_id: HostId,
     pub clients: HashMap<HostId, Arc<dyn HostClient>>,
+    pub wsl_distros: Vec<crate::client::WslDistroInfo>,
+    pub wsl_discovery_loading: bool,
+    pub wsl_connecting_distros: HashSet<String>,
 
     pub enabled_agents: Vec<AgentKind>,
     pub session_groups: Vec<SessionGroup>,
@@ -313,13 +316,16 @@ impl WorkspaceState
             hosts: vec![info],
             active_host_id: host_id.clone(),
             clients,
+            wsl_distros: Vec::new(),
+            wsl_discovery_loading: false,
+            wsl_connecting_distros: HashSet::new(),
             enabled_agents: initial_enabled,
             session_groups: Vec::new(),
             projects: Vec::new(),
             threads: Vec::new(),
             active_thread: None,
             new_thread_draft: NewThreadDraft {
-                agent: default_agent,
+                agent: None,
                 ..Default::default()
             },
             drafts: HashMap::new(),

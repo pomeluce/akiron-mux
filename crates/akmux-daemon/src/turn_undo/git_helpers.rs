@@ -1,5 +1,4 @@
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use akmux_protocol::{RpcError, RpcErrorCode};
@@ -73,7 +72,7 @@ pub(super) fn file_mtime_ns(meta: &std::fs::Metadata) -> Option<i128>
 
 pub(super) fn resolve_git_toplevel(cwd: &Path) -> Option<PathBuf>
 {
-    let out = Command::new("git")
+    let out = crate::process_util::std_background_command("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -91,7 +90,7 @@ pub(super) fn resolve_git_toplevel(cwd: &Path) -> Option<PathBuf>
 
 pub(super) fn list_porcelain_entries(repo_root: &Path) -> Option<Vec<(String, bool)>>
 {
-    let out = Command::new("git")
+    let out = crate::process_util::std_background_command("git")
         .args(["status", "--porcelain", "-uall", "-z"])
         .current_dir(repo_root)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -121,7 +120,7 @@ pub(super) fn list_porcelain_entries(repo_root: &Path) -> Option<Vec<(String, bo
 
 pub(super) fn git_head_exists(repo_root: &Path) -> bool
 {
-    Command::new("git")
+    crate::process_util::std_background_command("git")
         .args(["rev-parse", "--verify", "--quiet", "HEAD"])
         .current_dir(repo_root)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -132,7 +131,7 @@ pub(super) fn git_head_exists(repo_root: &Path) -> bool
 pub(super) fn git_read_head_file(repo_root: &Path, rel: &str) -> HeadFileState
 {
     let spec = format!("HEAD:{rel}");
-    let Ok(size_out) = Command::new("git")
+    let Ok(size_out) = crate::process_util::std_background_command("git")
         .args(["cat-file", "-s", &spec])
         .current_dir(repo_root)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -153,7 +152,12 @@ pub(super) fn git_read_head_file(repo_root: &Path, rel: &str) -> HeadFileState
     if byte_len > MAX_SNAPSHOT_FILE_BYTES {
         return HeadFileState::TooLarge;
     }
-    let Ok(out) = Command::new("git").args(["show", &spec]).current_dir(repo_root).env("GIT_TERMINAL_PROMPT", "0").output() else {
+    let Ok(out) = crate::process_util::std_background_command("git")
+        .args(["show", &spec])
+        .current_dir(repo_root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+    else {
         return HeadFileState::Error;
     };
     if !out.status.success() {

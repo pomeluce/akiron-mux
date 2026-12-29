@@ -14,8 +14,12 @@
 mod e2ee;
 mod framed_rpc;
 mod in_memory;
+mod offline;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(windows)]
+mod windows_ipc;
+mod wsl;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -31,6 +35,10 @@ pub use e2ee::{DirectOrRelayE2eeHostAdapter, E2eeRemoteConnectConfig};
 pub use framed_rpc::LocalIpcHostAdapter;
 pub use framed_rpc::{build_ssh_bridge_args, SshTunnelHostAdapter, StdioBridgeHostAdapter};
 pub use in_memory::InMemoryHostAdapter;
+pub use offline::DisconnectedHostAdapter;
+#[cfg(windows)]
+pub use windows_ipc::LocalIpcHostAdapter;
+pub use wsl::{decode_wsl_output, discover_wsl_distros, parse_wsl_list_output, wsl_host_id_for_distro, WslDistroInfo, WslHostAdapter};
 
 pub(super) const MAX_BUFFERED_EVENTS: usize = 4096;
 pub(super) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -107,7 +115,25 @@ pub fn default_local_socket_path() -> PathBuf
     }
     #[cfg(windows)]
     {
-        PathBuf::from(r"\\.\pipe\akmuxd-local")
+        let user_raw = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+        let user_clean: String = user_raw.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(32).collect();
+        let suffix = if user_clean.is_empty() { "user" } else { user_clean.as_str() };
+        PathBuf::from(format!(r"\\.\pipe\akmuxd-local-{suffix}"))
+    }
+}
+
+/// Suppresses console window creation for background subprocesses on Windows (`CREATE_NO_WINDOW`).
+pub(crate) fn configure_background_command(cmd: &mut Command)
+{
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
     }
 }
 
@@ -121,6 +147,7 @@ pub fn spawn_local_daemon_detached(socket_path: &Path) -> Result<(), RpcError>
         .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "akmuxd.exe" } else { "akmuxd" }));
 
     let mut cmd = Command::new(&daemon_bin);
+    configure_background_command(&mut cmd);
     cmd.args(["serve", "--no-tray", "--socket"])
         .arg(socket_path)
         .stdin(Stdio::null())

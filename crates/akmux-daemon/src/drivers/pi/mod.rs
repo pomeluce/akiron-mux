@@ -20,7 +20,6 @@ use std::sync::{Arc, Mutex};
 use akmux_protocol::*;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 use super::jsonrpc::DEFAULT_RPC_TIMEOUT;
@@ -63,7 +62,7 @@ impl PiRpcDriver
 
     async fn spawn_process(&self, args: &[String], cwd: &str, is_plan_mode: bool, events: mpsc::UnboundedSender<DriverEvent>) -> Result<Arc<PiSession>, DriverError>
     {
-        let mut cmd = Command::new(&self.executable);
+        let mut cmd = crate::process_util::tokio_background_command(&self.executable);
         cmd.args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())

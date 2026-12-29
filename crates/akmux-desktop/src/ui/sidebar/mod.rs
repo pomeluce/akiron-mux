@@ -16,6 +16,7 @@ use crate::i18n;
 use crate::state::{SettingsSection, ShellMode};
 use crate::theme::{redact_for_streamer, NeutralPalette};
 use crate::ui::icons::lucide;
+use crate::ui::window_chrome::{translucent_sidebar_bg, MACOS_TRAFFIC_LIGHT_INSET_PX};
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
 impl AkironMuxApp
@@ -35,8 +36,19 @@ impl AkironMuxApp
             HostStatus::Offline | HostStatus::OfflinePaused => p.status_error,
         };
 
-        // Top fixed header: Collapse button + Host Switcher Pill
+        let translucent = self.state.preferences.translucent_sidebar;
+        let host_pill_bg = if translucent {
+            let a = if p.is_dark { 0x8C } else { 0xA8 };
+            rgba((p.card_bg << 8) | a)
+        } else {
+            rgb(p.card_bg)
+        };
+
+        // Top fixed header: draggable region + Collapse button + Host Switcher Pill (`#7`)
         let top_bar = div()
+            .h(px(36.))
+            .when(cfg!(target_os = "macos"), |el| el.pl(px(MACOS_TRAFFIC_LIGHT_INSET_PX)))
+            .window_control_area(WindowControlArea::Drag)
             .flex()
             .items_center()
             .justify_between()
@@ -70,7 +82,7 @@ impl AkironMuxApp
                     .cursor_pointer()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .bg(rgb(p.card_bg))
+                    .bg(host_pill_bg)
                     .hover(|s| s.bg(rgb(p.hover_bg)))
                     .flex()
                     .items_center()
@@ -212,12 +224,7 @@ impl AkironMuxApp
         let project_section = self.render_sidebar_projects(&proj, active_tid.as_deref(), p, cx);
         let discovered_section = self.render_sidebar_discovered(&proj, active_tid.as_deref(), p, cx);
 
-        let sidebar_bg = if self.state.preferences.translucent_sidebar {
-            let alpha = if p.is_dark { 0xB8 } else { 0xCC };
-            rgba((p.sidebar_bg << 8) | alpha)
-        } else {
-            rgb(p.sidebar_bg)
-        };
+        let sidebar_bg = translucent_sidebar_bg(p, translucent);
 
         div()
             .w(px(264.))

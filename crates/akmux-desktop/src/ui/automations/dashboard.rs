@@ -11,6 +11,7 @@ use super::{schedule_meta_pill, schedule_meta_pill_with_leading};
 use crate::i18n;
 use crate::theme::NeutralPalette;
 use crate::ui::icons::{agent_icon, lucide};
+use crate::ui::window_chrome::{render_window_controls, uses_custom_window_controls, window_drag_spacer, MACOS_TRAFFIC_LIGHT_INSET_PX};
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
 impl AkironMuxApp
@@ -270,28 +271,36 @@ impl AkironMuxApp
 
         let inbox_col = self.render_automation_history_list(filtered_inbox, p, cx);
 
+        let show_win_controls = uses_custom_window_controls();
+        let auto_pl = if cfg!(target_os = "macos") && self.state.sidebar_collapsed {
+            px(MACOS_TRAFFIC_LIGHT_INSET_PX + 8.0)
+        } else {
+            px(20.)
+        };
+
         div()
             .flex_1()
             .h_full()
             .flex()
             .flex_col()
             .bg(rgb(p.canvas_bg))
-            // Header
+            // Header (`#7` custom client titlebar + native controls)
             .child(
                 div()
-                    .h(px(52.))
-                    .px_5()
+                    .h(px(48.))
+                    .pl(auto_pl)
+                    .when(!show_win_controls, |el| el.pr_5())
                     .border_b_1()
                     .border_color(rgb(p.border))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_3()
+                    .gap_2()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
+                            .flex_shrink_0()
                             .when(self.state.sidebar_collapsed, |el| {
                                 el.child(
                                     div()
@@ -319,11 +328,14 @@ impl AkironMuxApp
                                     .child(i18n::pick(lang, "定时任务", "Scheduled Tasks")),
                             ),
                     )
+                    .child(window_drag_spacer())
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
+                            .flex_shrink_0()
+                            .when(show_win_controls, |el| el.pr_1p5())
                             .child(div().w(px(220.)).child(Input::new(&self.automations_search_input)))
                             .child(
                                 div()
@@ -382,7 +394,8 @@ impl AkironMuxApp
                                     .child(lucide(IconName::ArrowLeft, 13., p.secondary_btn_fg))
                                     .child(i18n::text(lang, "settings.back")),
                             ),
-                    ),
+                    )
+                    .when(show_win_controls, |el| el.child(render_window_controls(self.is_window_maximized, p, cx))),
             )
             // Body
             .child(

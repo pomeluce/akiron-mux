@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Command;
 
 use akmux_config::core::redaction::redact_text;
 use akmux_protocol::*;
@@ -243,7 +242,7 @@ fn recent_git_commits(repo_dir: &Path, since_hours: u64) -> Vec<String>
         return Vec::new();
     }
     let since_arg = format!("--since={since_hours} hours ago");
-    let Ok(out) = Command::new("git")
+    let Ok(out) = crate::process_util::std_background_command("git")
         .args(["log", &since_arg, "-n", "15", "--pretty=format:%h %s"])
         .current_dir(repo_dir)
         .env("GIT_TERMINAL_PROMPT", "0")

@@ -19,6 +19,7 @@ use crate::state::SettingsSection;
 use crate::theme::NeutralPalette;
 use crate::timeline_model::TimelineUserAnchor;
 use crate::ui::icons::{agent_icon, lucide};
+use crate::ui::window_chrome::{render_window_controls, uses_custom_window_controls, window_drag_spacer, MACOS_TRAFFIC_LIGHT_INSET_PX};
 use crate::ui::{ActiveOverlay, AkironMuxApp, InlineRenameTarget};
 
 impl AkironMuxApp
@@ -56,16 +57,23 @@ impl AkironMuxApp
             None => (None, None),
         };
 
-        // Top 48px Context Bar (`#9` single right sidebar button, `#17` no readonly history badge)
+        let show_center_win_controls = !self.state.inspector_open && uses_custom_window_controls();
+        let header_pl = if cfg!(target_os = "macos") && self.state.sidebar_collapsed {
+            px(MACOS_TRAFFIC_LIGHT_INSET_PX + 8.0)
+        } else {
+            px(16.)
+        };
+
+        // Top 48px Custom Titlebar & Context Bar (`#7`, `#9` right-sidebar shifted left of native controls)
         let header = div()
             .h(px(48.))
-            .px_4()
+            .pl(header_pl)
+            .when(!show_center_win_controls, |el| el.pr_4())
             .border_b_1()
             .border_color(rgb(p.border))
             .flex()
             .items_center()
-            .justify_between()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
                     .flex()
@@ -212,11 +220,15 @@ impl AkironMuxApp
                         )
                     }),
             )
+            .child(window_drag_spacer())
             .child(
                 div()
+                    .h_full()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_1()
+                    .when(show_center_win_controls, |el| el.pr_1p5())
                     .when(active.is_some(), |el| {
                         el.child(
                             div()
@@ -255,7 +267,8 @@ impl AkironMuxApp
                             }))
                             .child(lucide(IconName::PanelRight, 15., if self.state.inspector_open { p.text_primary } else { p.text_secondary })),
                     ),
-            );
+            )
+            .when(show_center_win_controls, |el| el.child(render_window_controls(self.is_window_maximized, p, cx)));
 
         // Main Reading Column (`max-w: 780px`, direct 1:1 scroll children for exact `scroll_to_top_of_item`)
         let font_px = self.state.preferences.reading_density.base_font_px();

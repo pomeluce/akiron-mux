@@ -13,6 +13,17 @@ use crate::theme::ThemeMode;
 
 pub use enums::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWindowBounds
+{
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopPreferences
 {
@@ -126,6 +137,12 @@ pub struct DesktopPreferences
     /// Discovered Native History folder keys expanded in the left sidebar (collapsed by default).
     #[serde(default)]
     pub sidebar_expanded_discovered_groups: Vec<String>,
+    /// Persisted main desktop window size, position, and maximized state.
+    #[serde(default)]
+    pub window_bounds: Option<SavedWindowBounds>,
+    /// WSL2 distributions enabled by the user in Settings → Connections → WSL.
+    #[serde(default)]
+    pub enabled_wsl_distros: Vec<String>,
 }
 
 fn default_true() -> bool
@@ -217,6 +234,8 @@ impl Default for DesktopPreferences
             sidebar_expanded_projects: Vec::new(),
             sidebar_discovered_expanded: false,
             sidebar_expanded_discovered_groups: Vec::new(),
+            window_bounds: None,
+            enabled_wsl_distros: Vec::new(),
         }
     }
 }

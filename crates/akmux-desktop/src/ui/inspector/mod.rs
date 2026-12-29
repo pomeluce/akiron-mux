@@ -22,6 +22,7 @@ use gpui_kit::*;
 use crate::state::{RightSidebarTab, RightTabKind};
 use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
+use crate::ui::window_chrome::{render_window_controls, uses_custom_window_controls, window_drag_spacer};
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
 fn icon_for_right_tab(kind: &RightTabKind) -> IconName
@@ -70,7 +71,7 @@ impl AkironMuxApp
 
         // Top Multi-Tab Strip (`2a`, `#6` right-click tab context menu)
         let active_id = self.state.active_right_tab_id.as_deref();
-        let mut tab_strip = div().id("right-tab-strip").flex_1().min_w_0().overflow_x_scroll().flex().items_center().gap_1();
+        let mut tab_strip = div().id("right-tab-strip").min_w_0().overflow_x_scroll().flex().items_center().gap_1();
 
         for tab in &self.state.right_tabs {
             let is_active = active_id == Some(tab.id.as_str());
@@ -179,23 +180,26 @@ impl AkironMuxApp
                 .child(lucide(IconName::Plus, 14., p.text_secondary)),
         );
 
+        let show_win_controls = uses_custom_window_controls();
         let active_tab_id_for_menu = self.state.active_right_tab_id.clone().or_else(|| self.state.right_tabs.first().map(|t| t.id.clone()));
         let top_bar = div()
             .h(px(48.))
-            .px_2p5()
+            .pl_2p5()
+            .when(!show_win_controls, |el| el.pr_2p5())
             .border_b_1()
             .border_color(rgb(p.border))
             .flex()
             .items_center()
-            .justify_between()
             .gap_1p5()
             .child(tab_strip)
+            .child(window_drag_spacer())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .flex_shrink_0()
+                    .when(show_win_controls, |el| el.pr_1())
                     .when_some(active_tab_id_for_menu, |el, tid_menu| {
                         el.child(
                             div()
@@ -259,7 +263,8 @@ impl AkironMuxApp
                             }))
                             .child(lucide(IconName::X, 14., p.text_secondary)),
                     ),
-            );
+            )
+            .when(show_win_controls, |el| el.child(render_window_controls(self.is_window_maximized, p, cx)));
 
         let active_tab: Option<RightSidebarTab> = self.state.active_right_tab().cloned();
         let tab_body_raw: AnyElement = match active_tab.as_ref().map(|t| &t.kind) {

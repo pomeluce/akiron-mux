@@ -179,6 +179,7 @@ pub(crate) fn build_cef_host_command(host_bin: &Path, cef_dir: &Path) -> Command
 {
     let release_dir = cef_dir.join("Release");
     let mut cmd = Command::new(host_bin);
+    crate::process_util::configure_std_background(&mut cmd);
     if release_dir.is_dir() {
         cmd.current_dir(&release_dir);
     }

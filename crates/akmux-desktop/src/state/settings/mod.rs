@@ -216,9 +216,23 @@ impl WorkspaceState
 
     pub fn save_host_workspace_settings(&mut self, settings: HostWorkspaceSettings) -> Result<HostWorkspaceSettings, RpcError>
     {
+        let prev_default_agent = self.host_workspace_settings.default_agent;
+        let prev_default_perm = self.host_workspace_settings.default_permission_mode;
         let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
         if let RpcResponse::HostWorkspaceSettings(saved) = self.record_error(client.call(RpcRequest::SaveHostWorkspaceSettings { settings: Box::new(settings) }))? {
             self.host_workspace_settings = (*saved).clone();
+            if self.host_workspace_settings.default_permission_mode != prev_default_perm {
+                self.new_thread_draft.permission_mode = self.host_workspace_settings.default_permission_mode;
+            }
+            if self.host_workspace_settings.default_agent != prev_default_agent && self.new_thread_draft.text.is_empty() {
+                self.reset_new_thread_draft_to_default_agent();
+                if let Some(agent) = self.new_thread_draft.agent {
+                    if !self.agent_models.contains_key(&agent) {
+                        let _ = self.refresh_agent_models(agent);
+                    }
+                    let _ = self.ensure_slash_commands_loaded(agent);
+                }
+            }
             return Ok(*saved);
         }
         Ok(self.host_workspace_settings.clone())

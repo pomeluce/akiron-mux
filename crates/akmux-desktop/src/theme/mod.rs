@@ -72,9 +72,12 @@ pub fn detect_system_dark_mode() -> bool
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
-            .output()
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd.output()
             .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("0x0"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

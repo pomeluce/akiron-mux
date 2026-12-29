@@ -105,7 +105,6 @@ impl AkironMuxApp
                 let mut next = self.state.host_workspace_settings.clone();
                 next.default_permission_mode = mode;
                 let _ = self.state.save_host_workspace_settings(next);
-                self.state.new_thread_draft.permission_mode = mode;
             }
             "theme_preset" => {
                 let tp = match val {

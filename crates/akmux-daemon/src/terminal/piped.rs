@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +20,7 @@ pub(super) fn spawn_piped_shell(
     events: EventLog,
 ) -> Result<Arc<HostTerminalSession>, RpcError>
 {
-    let mut child = Command::new(shell_bin)
+    let mut child = crate::process_util::std_background_command(shell_bin)
         .args(shell_args)
         .current_dir(resolved_cwd)
         .stdin(Stdio::piped())

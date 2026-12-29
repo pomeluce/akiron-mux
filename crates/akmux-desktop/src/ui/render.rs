@@ -85,6 +85,16 @@ impl Render for AkironMuxApp
     {
         let p = self.palette();
         self.sync_gpui_theme(p, cx);
+        let want_translucent = self.state.preferences.translucent_sidebar;
+        if self.last_translucent_sidebar != Some(want_translucent) {
+            self.last_translucent_sidebar = Some(want_translucent);
+            window.set_background_appearance(if want_translucent {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+        }
+        self.is_window_maximized = window.is_maximized();
         // Sync GPUI rem scaling with OS display/font scaling & user UI font size (`8c`, `9b`)
         let desired_rem = theme::system_font_config().effective_rem_px(self.state.preferences.effective_ui_font_px());
         if (f32::from(window.rem_size()) - desired_rem).abs() > 0.25 {

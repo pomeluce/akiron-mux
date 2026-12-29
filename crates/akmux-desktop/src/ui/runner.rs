@@ -9,6 +9,7 @@ use std::time::Duration;
 use akmux_protocol::ThreadSpace;
 use gpui_kit::*;
 
+use super::window_chrome::{capture_window_bounds, persist_window_bounds, restore_window_bounds};
 use super::{ActiveOverlay, AkironMuxApp};
 use crate::client::HostClient;
 use crate::preferences::{DesktopPreferences, WindowCloseAction};
@@ -69,13 +70,20 @@ pub fn run_desktop(client: Arc<dyn HostClient>)
                 let force_quit = force_quit.clone();
                 let tray_close_handle = tray_handle.clone();
                 move |initial_action: Option<DesktopTrayEvent>, cx: &mut App| {
+                    let prefs_now = DesktopPreferences::load_from(&DesktopPreferences::default_path());
                     let options = WindowOptions {
-                        window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx)),
+                        window_bounds: Some(restore_window_bounds(prefs_now.window_bounds, cx)),
                         titlebar: Some(TitlebarOptions {
                             title: Some("AkironMux".into()),
-                            ..Default::default()
+                            appears_transparent: true,
+                            traffic_light_position: Some(point(px(12.), px(16.))),
                         }),
-                        window_background: WindowBackgroundAppearance::Blurred,
+                        window_decorations: Some(WindowDecorations::Client),
+                        window_background: if prefs_now.translucent_sidebar {
+                            WindowBackgroundAppearance::Blurred
+                        } else {
+                            WindowBackgroundAppearance::Opaque
+                        },
                         app_id: Some("akiron-mux".into()),
                         window_min_size: Some(size(px(900.), px(620.))),
                         ..Default::default()
@@ -91,7 +99,8 @@ pub fn run_desktop(client: Arc<dyn HostClient>)
                         let app_close = app_slot.clone();
                         let fq_close = fq.clone();
                         let tray_inner = tray_chk.clone();
-                        window.on_window_should_close(cx, move |_window, cx| {
+                        window.on_window_should_close(cx, move |window, cx| {
+                            persist_window_bounds(capture_window_bounds(window));
                             let prefs = DesktopPreferences::load_from(&DesktopPreferences::default_path());
                             *slot_close.borrow_mut() = None;
                             *app_close.borrow_mut() = None;
@@ -184,7 +193,14 @@ pub fn run_desktop(client: Arc<dyn HostClient>)
                         }
                         Ok(DesktopTrayEvent::QuitApp) => {
                             fq_tray.store(true, Ordering::SeqCst);
-                            cx.update(|cx| cx.quit());
+                            cx.update(|cx| {
+                                if let Some(handle) = *win_slot_tray.borrow() {
+                                    let _ = handle.update(cx, |_, window, _| {
+                                        persist_window_bounds(capture_window_bounds(window));
+                                    });
+                                }
+                                cx.quit();
+                            });
                             return;
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,

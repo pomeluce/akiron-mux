@@ -319,7 +319,9 @@ impl StdioBridgeHostAdapter
 {
     pub fn spawn(program: &str, args: &[String], mut info: HostInfo) -> Result<Self, RpcError>
     {
-        let mut child = Command::new(program)
+        let mut cmd = Command::new(program);
+        super::configure_background_command(&mut cmd);
+        let mut child = cmd
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

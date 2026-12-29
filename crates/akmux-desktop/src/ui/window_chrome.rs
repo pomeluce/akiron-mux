@@ -1,0 +1,173 @@
+//! Custom client-side window chrome, native caption controls, translucent sidebar tint,
+//! and window bounds persistence helpers (`#2`, `#6`, `#7`).
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::preferences::{DesktopPreferences, SavedWindowBounds, WindowCloseAction};
+use crate::theme::NeutralPalette;
+use crate::ui::icons::lucide;
+use crate::ui::AkironMuxApp;
+
+/// Top-left inset reserved for macOS native traffic light buttons.
+pub(in crate::ui) const MACOS_TRAFFIC_LIGHT_INSET_PX: f32 = 76.0;
+
+/// Returns `true` on Windows & Linux where AkironMux draws native-style right-side Min/Max/Close controls.
+pub(in crate::ui) fn uses_custom_window_controls() -> bool
+{
+    !cfg!(target_os = "macos")
+}
+
+/// Computes the left sidebar backdrop fill.
+/// When `translucent_sidebar` is enabled, uses an intentionally lighter frosted tint (`0x5E` dark / `0x72` light)
+/// so OS acrylic/vibrancy/compositor blur is visibly distinct against the opaque main content canvas (`#6`).
+pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool) -> Rgba
+{
+    if translucent {
+        let alpha = if p.is_dark { 0x5E } else { 0x72 };
+        rgba((p.sidebar_bg << 8) | alpha)
+    } else {
+        rgb(p.sidebar_bg)
+    }
+}
+
+/// Captures current window geometry & maximized state for persistence across restarts (`#2`).
+pub(in crate::ui) fn capture_window_bounds(window: &Window) -> SavedWindowBounds
+{
+    let wb = window.window_bounds();
+    let b = wb.get_bounds();
+    let maximized = matches!(wb, WindowBounds::Maximized(_) | WindowBounds::Fullscreen(_)) || window.is_maximized();
+    SavedWindowBounds {
+        x: f32::from(b.origin.x).round() as i32,
+        y: f32::from(b.origin.y).round() as i32,
+        width: (f32::from(b.size.width).round() as u32).clamp(900, 7680),
+        height: (f32::from(b.size.height).round() as u32).clamp(620, 4320),
+        maximized,
+    }
+}
+
+/// Persists `SavedWindowBounds` to the default `DesktopPreferences` file without clobbering other fields.
+pub(in crate::ui) fn persist_window_bounds(saved: SavedWindowBounds)
+{
+    let path = DesktopPreferences::default_path();
+    let mut prefs = DesktopPreferences::load_from(&path);
+    if prefs.window_bounds == Some(saved) {
+        return;
+    }
+    prefs.window_bounds = Some(saved);
+    let _ = prefs.save_to(&path);
+}
+
+/// Restores `WindowBounds` from persisted preferences, falling back to centered `1280×820` if absent or off-screen.
+pub(in crate::ui) fn restore_window_bounds(saved: Option<SavedWindowBounds>, cx: &App) -> WindowBounds
+{
+    let Some(s) = saved else {
+        return WindowBounds::centered(None, size(px(1280.), px(820.)), cx);
+    };
+    if s.width < 900 || s.width > 7680 || s.height < 620 || s.height > 4320 {
+        return WindowBounds::centered(None, size(px(1280.), px(820.)), cx);
+    }
+    let sz = size(px(s.width as f32), px(s.height as f32));
+    let candidate = Bounds::new(point(px(s.x as f32), px(s.y as f32)), sz);
+    let visible_on_display = cx.displays().into_iter().any(|d| {
+        let db = d.bounds();
+        let cx_pt = f32::from(candidate.origin.x) + f32::from(candidate.size.width) * 0.5;
+        let cy_pt = f32::from(candidate.origin.y) + 24.0;
+        let dx0 = f32::from(db.origin.x);
+        let dy0 = f32::from(db.origin.y);
+        let dx1 = dx0 + f32::from(db.size.width);
+        let dy1 = dy0 + f32::from(db.size.height);
+        cx_pt >= dx0 && cx_pt <= dx1 && cy_pt >= dy0 && cy_pt <= dy1
+    });
+    let final_bounds = if visible_on_display { candidate } else { Bounds::centered(None, sz, cx) };
+    if s.maximized {
+        WindowBounds::Maximized(final_bounds)
+    } else {
+        WindowBounds::Windowed(final_bounds)
+    }
+}
+
+/// Flexible draggable spacer inside custom client-side titlebars.
+/// On Windows, `WindowControlArea::Drag` maps to native `HTCAPTION` (drag, double-click maximize, Aero Snap).
+/// On Linux, adds `start_window_move()` and double-click `zoom_window()` fallback.
+pub(in crate::ui) fn window_drag_spacer() -> Stateful<Div>
+{
+    let el = div().id("window-drag-spacer").flex_1().h_full().min_w(px(24.)).window_control_area(WindowControlArea::Drag);
+    #[cfg(not(target_os = "windows"))]
+    let el = el.on_mouse_down(MouseButton::Left, |ev, window, _| {
+        if ev.click_count >= 2 {
+            window.zoom_window();
+        } else {
+            window.start_window_move();
+        }
+    });
+    el
+}
+
+/// Renders native-style Minimize / Maximize-Restore / Close caption buttons flush to the top-right edge (`#7`).
+/// Uses GPUI `WindowControlArea::Min / Max / Close` so Windows gets native Win11 Snap Layouts & `WM_CLOSE`.
+pub(in crate::ui) fn render_window_controls(is_maximized: bool, p: NeutralPalette, cx: &mut Context<AkironMuxApp>) -> impl IntoElement
+{
+    let close_hover_bg = rgb(0xE81123);
+    let close_hover_fg = rgb(0xFFFFFF);
+
+    let min_btn = div()
+        .id("win-ctrl-min")
+        .w(px(42.))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .window_control_area(WindowControlArea::Min)
+        .hover(|s| s.bg(rgb(p.hover_bg)))
+        .child(lucide(IconName::Minus, 13., p.text_secondary));
+    #[cfg(not(target_os = "windows"))]
+    let min_btn = min_btn.on_click(|_, window, _| window.minimize_window());
+
+    let max_icon = if is_maximized { IconName::Copy } else { IconName::Square };
+    let max_btn = div()
+        .id("win-ctrl-max")
+        .w(px(42.))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .window_control_area(WindowControlArea::Max)
+        .hover(|s| s.bg(rgb(p.hover_bg)))
+        .child(lucide(max_icon, 11.5, p.text_secondary));
+    #[cfg(not(target_os = "windows"))]
+    let max_btn = max_btn.on_click(|_, window, _| window.zoom_window());
+
+    let close_btn = div()
+        .id("win-ctrl-close")
+        .w(px(44.))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .window_control_area(WindowControlArea::Close)
+        .text_color(rgb(p.text_secondary))
+        .hover(move |s| s.bg(close_hover_bg).text_color(close_hover_fg))
+        .child(Icon::new(IconName::X).size(px(13.5)).flex_shrink_0());
+    #[cfg(not(target_os = "windows"))]
+    let close_btn = close_btn.on_click(cx.listener(|this, _, window, cx| {
+        let saved = capture_window_bounds(window);
+        this.state.update_preferences(|pr| pr.window_bounds = Some(saved));
+        let should_quit = this.state.preferences.window_close_action == WindowCloseAction::QuitApp || !this.tray_handle.is_active();
+        window.remove_window();
+        if should_quit {
+            cx.quit();
+        }
+    }));
+    #[cfg(target_os = "windows")]
+    let _ = (cx, WindowCloseAction::QuitApp);
+
+    div().h_full().flex_shrink_0().flex().items_center().when(uses_custom_window_controls(), |el| {
+        el.child(div().w(px(1.)).h(px(16.)).mr_1().bg(rgb(p.border))).child(min_btn).child(max_btn).child(close_btn)
+    })
+}

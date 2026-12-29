@@ -20,7 +20,7 @@ pub fn delete_native_session(agent: AgentKind, native_session_id: &str, source_p
 
     match agent {
         AgentKind::Codex => {
-            let mut cmd = std::process::Command::new("codex");
+            let mut cmd = crate::process_util::std_background_command("codex");
             cmd.args(["delete", "--force", "--", sid]).env("CODEX_HOME", &roots.codex_home);
             let output = run_command_with_timeout(cmd, std::time::Duration::from_secs(15))
                 .map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to run `codex delete`: {e}")))?;
@@ -42,7 +42,7 @@ pub fn delete_native_session(agent: AgentKind, native_session_id: &str, source_p
             ))
         }
         AgentKind::Antigravity => {
-            let mut cmd = std::process::Command::new("agy");
+            let mut cmd = crate::process_util::std_background_command("agy");
             cmd.args(["conversations", "clean", "--yes", "--", sid]).env("AGY_HOME", &roots.agy_home);
             let output = run_command_with_timeout(cmd, std::time::Duration::from_secs(15))
                 .map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to run `agy conversations clean`: {e}")))?;

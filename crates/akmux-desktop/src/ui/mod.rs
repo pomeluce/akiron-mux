@@ -28,6 +28,7 @@ mod subdomains;
 mod sync;
 mod timeline;
 mod types;
+pub(super) mod window_chrome;
 
 pub use runner::run_desktop;
 pub(super) use types::SavedThreadScroll;

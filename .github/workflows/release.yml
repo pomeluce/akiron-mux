@@ -286,6 +286,79 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  android:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: mobile/pnpm-lock.yaml
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install mobile dependencies (hoisted for Gradle autolinking)
+        working-directory: mobile
+        run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+      - name: Generate Android project via Expo Prebuild
+        working-directory: mobile
+        env:
+          CI: '1'
+        run: pnpm exec expo prebuild --platform android --non-interactive --clean
+      - name: Build Android Release APK
+        working-directory: mobile/android
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Package & optionally sign Android APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          mkdir -p release-assets
+          RAW_APK="mobile/android/app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$RAW_APK" ]]; then
+            RAW_APK="$(find mobile/android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          fi
+          if [[ -z "$RAW_APK" || ! -f "$RAW_APK" ]]; then
+            echo "Android APK output not found" >&2
+            exit 1
+          fi
+          OUT_APK="release-assets/${PRODUCT_NAME}-${VERSION}-android.apk"
+          cp "$RAW_APK" "$OUT_APK"
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" ]]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)"
+            "${BUILD_TOOLS_DIR}/zipalign" -f 4 "$OUT_APK" "${OUT_APK}.aligned"
+            mv "${OUT_APK}.aligned" "$OUT_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
+              --ks "$KEYSTORE_FILE" \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "env:ANDROID_KEY_PASSWORD" \
+              --out "$OUT_APK" "$OUT_APK"
+            rm -f "$KEYSTORE_FILE"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AkironMux-android
+          path: release-assets/*
+          if-no-files-found: error
+
   relay-docker:
     needs: test
     runs-on: ubuntu-24.04
@@ -297,7 +370,7 @@ jobs:
         run: docker build -f deploy/relay/Dockerfile -t akmux-relay:${{ env.RELEASE_TAG }} .
 
   publish:
-    needs: [linux, macos, windows, relay-docker]
+    needs: [linux, macos, windows, android, relay-docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -356,3 +356,26 @@ fn side_chat_syncs_approval_attention_and_async_browser_poll_detaches_stale_sess
     state.apply_browser_diagnostics_result(Err(RpcError::new(RpcErrorCode::NotFound, "session expired")));
     assert!(state.browser_session.is_none());
 }
+
+#[test]
+fn new_thread_draft_follows_configured_default_agent_on_save_new_draft_and_startup()
+{
+    let client = Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local));
+    let mut state = WorkspaceState::new(client.clone());
+
+    // Configure Antigravity as the default Agent for new threads -> draft updates immediately.
+    let mut ws = state.host_workspace_settings.clone();
+    ws.default_agent = Some(AgentKind::Antigravity);
+    state.save_host_workspace_settings(ws).unwrap();
+    assert_eq!(state.selected_composer_agent(), Some(AgentKind::Antigravity));
+
+    // Manually override draft to Codex, then click New Chat -> must reset back to configured default (Antigravity).
+    state.select_composer_agent(AgentKind::Codex);
+    assert_eq!(state.selected_composer_agent(), Some(AgentKind::Codex));
+    state.enter_new_thread_draft(ThreadSpace::Session, None, None);
+    assert_eq!(state.selected_composer_agent(), Some(AgentKind::Antigravity));
+
+    // Fresh startup against the same Host immediately selects configured default_agent (not enabled_agents[0]).
+    let fresh = WorkspaceState::new(client);
+    assert_eq!(fresh.selected_composer_agent(), Some(AgentKind::Antigravity));
+}

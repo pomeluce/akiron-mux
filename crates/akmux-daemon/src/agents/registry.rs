@@ -97,16 +97,14 @@ impl AgentRegistry
     }
 
     /// Detects which registered Agents have their CLI executable installed on `PATH`.
+    /// Honors Windows `PATHEXT` (`.exe`, `.cmd`, `.bat`, `.com`) so npm/native shims are probed accurately.
     pub fn detect_installed_agents(&self) -> BTreeSet<AgentKind>
     {
         let mut detected = BTreeSet::new();
-        if let Ok(path_var) = std::env::var("PATH") {
-            let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-            for adapter in &self.ordered {
-                let desc = adapter.descriptor();
-                if dirs.iter().any(|dir| dir.join(&desc.executable).is_file()) {
-                    detected.insert(desc.id);
-                }
+        for adapter in &self.ordered {
+            let desc = adapter.descriptor();
+            if crate::process_util::resolve_cli_executable(&desc.executable).is_some() {
+                detected.insert(desc.id);
             }
         }
         detected

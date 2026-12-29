@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -91,7 +90,7 @@ fn query_agy_cli_models_now(agy_home: &Path) -> Vec<AgentModelInfo>
 {
     let cache = agy_models_cache();
 
-    let mut cmd = Command::new("agy");
+    let mut cmd = crate::process_util::std_background_command("agy");
     cmd.arg("models")
         .env("AGY_HOME", agy_home)
         .stdin(std::process::Stdio::null())

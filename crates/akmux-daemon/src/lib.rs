@@ -19,6 +19,7 @@ pub mod files;
 pub mod history;
 pub mod marketplace;
 pub mod mcp;
+pub(crate) mod process_util;
 pub mod providers;
 pub mod remote;
 pub mod scheduler;

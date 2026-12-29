@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::animation::ease_out_cubic;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::i18n;
@@ -165,6 +166,12 @@ impl AkironMuxApp
 
     pub(in crate::ui) fn modal_box(&self, width: f32, title: &str, p: NeutralPalette, cx: &mut Context<Self>) -> Div
     {
+        self.modal_box_with_badge(width, title, None, p, cx)
+    }
+
+    pub(in crate::ui) fn modal_box_with_badge(&self, width: f32, title: &str, badge: Option<&str>, p: NeutralPalette, cx: &mut Context<Self>) -> Div
+    {
+        let badge_owned = badge.map(ToOwned::to_owned);
         div()
             .w(px(width))
             .p_4()
@@ -181,12 +188,44 @@ impl AkironMuxApp
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_primary)).child(title.to_owned()))
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text_primary))
+                                    .truncate()
+                                    .child(title.to_owned()),
+                            )
+                            .when_some(badge_owned, |el, tag| {
+                                el.child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .flex_shrink_0()
+                                        .bg(rgb(p.sidebar_bg))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.text_secondary))
+                                        .child(tag),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .id("btn-overlay-close")
                             .p_1()
                             .rounded_md()
+                            .flex_shrink_0()
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(p.hover_bg)))
                             .on_click(cx.listener(|this, _, _, cx| {

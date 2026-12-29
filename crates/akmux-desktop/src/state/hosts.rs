@@ -163,12 +163,41 @@ impl WorkspaceState
         }
         self.hosts.retain(|h| h.host_id != host_id);
         self.clients.remove(host_id);
+        if let Some(distro) = host_id.strip_prefix("wsl:") {
+            self.update_preferences(|p| p.enabled_wsl_distros.retain(|d| d != distro));
+        }
         if self.active_host_id == host_id {
             if let Some(first) = self.hosts.first().map(|h| h.host_id.clone()) {
                 let _ = self.switch_host(&first);
             }
         }
         Ok(())
+    }
+
+    pub fn is_wsl_distro_connected(&self, distro: &str) -> bool
+    {
+        let hid = crate::client::wsl_host_id_for_distro(distro);
+        self.clients.contains_key(&hid)
+    }
+
+    pub fn register_connected_wsl_host(&mut self, distro: &str, client: Arc<dyn HostClient>)
+    {
+        self.wsl_connecting_distros.remove(distro);
+        self.add_host(client);
+        let d_owned = distro.to_owned();
+        self.update_preferences(|p| {
+            if !p.enabled_wsl_distros.iter().any(|existing| existing == &d_owned) {
+                p.enabled_wsl_distros.push(d_owned.clone());
+            }
+        });
+    }
+
+    pub fn disconnect_wsl_distro(&mut self, distro: &str)
+    {
+        self.wsl_connecting_distros.remove(distro);
+        let hid = crate::client::wsl_host_id_for_distro(distro);
+        let _ = self.remove_host(&hid);
+        self.update_preferences(|p| p.enabled_wsl_distros.retain(|d| d != distro));
     }
 
     pub fn active_client(&self) -> Option<Arc<dyn HostClient>>
@@ -246,6 +275,9 @@ impl WorkspaceState
         if let Some(ws) = snap.workspace_settings {
             self.new_thread_draft.permission_mode = ws.default_permission_mode;
             self.host_workspace_settings = ws;
+            if self.active_thread.is_none() && self.new_thread_draft.text.is_empty() && self.new_thread_draft.mentions.is_empty() {
+                self.reset_new_thread_draft_to_default_agent();
+            }
         }
         if snap.daemon_outdated {
             if self.enabled_agents.is_empty() {

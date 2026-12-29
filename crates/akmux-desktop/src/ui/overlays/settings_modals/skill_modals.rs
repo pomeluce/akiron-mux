@@ -36,26 +36,10 @@ impl AkironMuxApp
             markdown
         };
 
-        self.modal_box(680., &skill_name, p, cx)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(rgb(p.sidebar_bg))
-                            .text_xs()
-                            .text_color(rgb(p.text_secondary))
-                            .child(scope_txt),
-                    )
-                    .when(!description.trim().is_empty(), |el| {
-                        el.child(div().flex_1().min_w_0().text_xs().text_color(rgb(p.text_secondary)).child(description))
-                    }),
-            )
+        self.modal_box_with_badge(680., &skill_name, Some(scope_txt), p, cx)
+            .when(!description.trim().is_empty(), |el| {
+                el.child(div().text_xs().text_color(rgb(p.text_secondary)).child(description))
+            })
             .child(
                 div()
                     .id("skill-detail-md-scroll")

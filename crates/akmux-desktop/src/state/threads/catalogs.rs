@@ -6,14 +6,34 @@ use crate::state::WorkspaceState;
 
 impl WorkspaceState
 {
+    /// Resolves the Host's configured default Agent for new threads (falling back to the first enabled Agent).
+    pub fn resolved_default_new_thread_agent(&self) -> Option<AgentKind>
+    {
+        self.host_workspace_settings
+            .default_agent
+            .filter(|a| self.enabled_agents.contains(a))
+            .or_else(|| self.enabled_agents.first().copied())
+    }
+
+    /// Resets `new_thread_draft` to follow the Host's configured default Agent and reconciles its model/thinking.
+    pub(in crate::state) fn reset_new_thread_draft_to_default_agent(&mut self)
+    {
+        let target = self.resolved_default_new_thread_agent();
+        if self.new_thread_draft.agent != target {
+            self.new_thread_draft.agent = target;
+            self.new_thread_draft.model = None;
+            self.new_thread_draft.thinking = None;
+        }
+        self.reconcile_draft_agent_and_model();
+    }
+
     pub(in crate::state) fn reconcile_draft_agent_and_model(&mut self)
     {
         let chosen = self
             .new_thread_draft
             .agent
             .filter(|a| self.enabled_agents.contains(a))
-            .or_else(|| self.host_workspace_settings.default_agent.filter(|a| self.enabled_agents.contains(a)))
-            .or_else(|| self.enabled_agents.first().copied());
+            .or_else(|| self.resolved_default_new_thread_agent());
         if self.new_thread_draft.agent != chosen {
             self.new_thread_draft.agent = chosen;
             self.new_thread_draft.model = None;
@@ -42,7 +62,7 @@ impl WorkspaceState
         self.new_thread_draft
             .agent
             .filter(|a| self.enabled_agents.contains(a))
-            .or_else(|| self.enabled_agents.first().copied())
+            .or_else(|| self.resolved_default_new_thread_agent())
     }
 
     pub fn selected_composer_model(&self) -> Option<String>

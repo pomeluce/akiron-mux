@@ -135,11 +135,25 @@ impl AkironMuxApp
             );
         }
 
-        // ---- Card 2: Unified Tabbed Add Connection / Pairing Card (`SSH` | `E2EE 配对码` | `移动端扫码`) ----
+        // ---- Card 2: Unified Tabbed Add Connection / Pairing Card (`WSL` | `SSH` | `E2EE 配对码` | `移动端扫码`) ----
         let tab_bar = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1p5()
+            .child(self.seg_btn(
+                "conn-tab-wsl",
+                "WSL",
+                add_tab == 3,
+                p,
+                cx.listener(|t, _, _, cx| {
+                    t.connections_add_tab = 3;
+                    if cfg!(windows) && t.state.wsl_distros.is_empty() {
+                        t.spawn_wsl_discovery(cx);
+                    }
+                    cx.notify();
+                }),
+            ))
             .child(self.seg_btn(
                 "conn-tab-ssh",
                 match lang {
@@ -183,6 +197,9 @@ impl AkironMuxApp
         let mut connect_card = self.settings_card(p).child(tab_bar).child(self.setting_divider(p));
 
         match add_tab {
+            3 => {
+                connect_card = connect_card.child(self.render_wsl_connections_tab(p, cx));
+            }
             0 => {
                 connect_card = connect_card
                     .child(

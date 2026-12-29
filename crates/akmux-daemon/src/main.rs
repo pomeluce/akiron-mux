@@ -73,7 +73,11 @@ async fn main() -> anyhow::Result<()>
             let endpoint = transport::default_ipc_endpoint(&cfg.data_dir);
             println!("host_id={}", cfg.host_id);
             println!("endpoint={}", endpoint.display());
-            println!("running={}", endpoint.exists());
+            #[cfg(unix)]
+            let running = endpoint.exists();
+            #[cfg(windows)]
+            let running = transport::is_windows_ipc_running(&endpoint);
+            println!("running={running}");
         }
         Commands::VaultInit { key_file } => {
             let key = akmux_config::core::credentials::random_key()?;
@@ -130,16 +134,10 @@ async fn main() -> anyhow::Result<()>
                 eprintln!("akmuxd listening on unix://{}", endpoint.display());
                 transport::serve_unix_ipc(&endpoint, engine).await?;
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
             {
-                eprintln!("akmuxd serve on Windows Named Pipe {} (awaiting Windows native pipe handle)", endpoint.display());
-                let mut shutdown_rx = engine.subscribe_shutdown();
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {
-                        engine.request_shutdown();
-                    }
-                    _ = shutdown_rx.changed() => {}
-                }
+                eprintln!("akmuxd listening on {}", endpoint.display());
+                transport::serve_windows_ipc(&endpoint, engine).await?;
             }
         }
     }

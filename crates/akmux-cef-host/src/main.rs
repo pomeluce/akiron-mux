@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Standalone Out-of-Process CEF 158.0.7 Host Binary (`akmux-cef-host`).
 //!
 //! Architecture (`docs/cef-browser-design.md`):

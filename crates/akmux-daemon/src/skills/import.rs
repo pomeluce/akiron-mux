@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use akmux_protocol::*;
 
@@ -49,7 +48,7 @@ impl SkillManager
             if dst.exists() {
                 return Err(RpcError::new(RpcErrorCode::Conflict, format!("skill directory `{}` already exists", dst.display())));
             }
-            let out = Command::new("git")
+            let out = crate::process_util::std_background_command("git")
                 .args([
                     "-c",
                     "core.symlinks=false",

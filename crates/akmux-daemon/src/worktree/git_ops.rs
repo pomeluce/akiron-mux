@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::{WorktreeError, WorktreeResult};
 
@@ -87,7 +87,7 @@ pub(super) fn sanitize_slug(raw: &str) -> String
 pub(super) fn run_git_bytes(cwd: &Path, args: &[&str]) -> WorktreeResult<Vec<u8>>
 {
     let clean_cwd = crate::storage::strip_windows_verbatim_prefix(&cwd.to_string_lossy());
-    let output = Command::new("git")
+    let output = crate::process_util::std_background_command("git")
         .args(args)
         .current_dir(&clean_cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -111,7 +111,7 @@ pub(super) fn run_git(cwd: &Path, args: &[&str]) -> WorktreeResult<String>
 pub(super) fn apply_patch_stdin(cwd: &Path, patch: &str) -> WorktreeResult<()>
 {
     let clean_cwd = crate::storage::strip_windows_verbatim_prefix(&cwd.to_string_lossy());
-    let mut child = Command::new("git")
+    let mut child = crate::process_util::std_background_command("git")
         .args(["apply", "--3way", "--whitespace=nowarn"])
         .current_dir(&clean_cwd)
         .stdin(Stdio::piped())

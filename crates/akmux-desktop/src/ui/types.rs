@@ -55,6 +55,8 @@ pub struct AkironMuxApp
 
     // Theme synchronization cache & system font catalog (`D1`, `D11`, `#13`, `#24`)
     pub(in crate::ui) last_theme_state: Option<ThemeSyncKey>,
+    pub(in crate::ui) last_translucent_sidebar: Option<bool>,
+    pub(in crate::ui) is_window_maximized: bool,
     pub(in crate::ui) last_language: i18n::Language,
     pub(in crate::ui) installed_fonts: Vec<String>,
     pub(in crate::ui) resolved_mono_font: String,
@@ -172,7 +174,7 @@ pub struct AkironMuxApp
     pub(in crate::ui) marketplace_url_input: Entity<InputState>,
 
     // Settings → Hosts & Remote inputs
-    pub(in crate::ui) connections_add_tab: u8, // 0=SSH, 1=Pair URI, 2=Mobile QR
+    pub(in crate::ui) connections_add_tab: u8, // 0=SSH, 1=Pair URI, 2=Mobile QR, 3=WSL
     pub(in crate::ui) ssh_target_input: Entity<InputState>,
     pub(in crate::ui) ssh_bin_input: Entity<InputState>,
     pub(in crate::ui) pair_uri_input: Entity<InputState>,

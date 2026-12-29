@@ -22,7 +22,10 @@ pub fn default_ipc_endpoint(data_dir: &Path) -> PathBuf
     #[cfg(windows)]
     {
         let _ = data_dir;
-        PathBuf::from(r"\\.\pipe\akmuxd-local")
+        let user_raw = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+        let user_clean: String = user_raw.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(32).collect();
+        let suffix = if user_clean.is_empty() { "user" } else { user_clean.as_str() };
+        PathBuf::from(format!(r"\\.\pipe\akmuxd-local-{suffix}"))
     }
 }
 
@@ -195,6 +198,57 @@ pub async fn serve_unix_ipc(socket_path: &Path, engine: Arc<DaemonEngine>) -> st
     }
     let _ = std::fs::remove_file(socket_path);
     Ok(())
+}
+
+/// Runs the local Windows Named Pipe server (rejecting remote SMB clients)
+/// and stops cleanly when `engine.request_shutdown()` fires.
+#[cfg(windows)]
+pub async fn serve_windows_ipc(pipe_path: &Path, engine: Arc<DaemonEngine>) -> std::io::Result<()>
+{
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let pipe_name = pipe_path.to_string_lossy().into_owned();
+    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&pipe_name)?;
+
+    let mut shutdown_rx = engine.subscribe_shutdown();
+    while !*shutdown_rx.borrow() {
+        tokio::select! {
+            res = server.connect() => {
+                res?;
+                let connected = server;
+                server = ServerOptions::new()
+                    .reject_remote_clients(true)
+                    .create(&pipe_name)?;
+                let eng = engine.clone();
+                tokio::spawn(async move {
+                    let _ = serve_framed_connection(connected, eng).await;
+                });
+            }
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = tokio::signal::ctrl_c() => {
+                engine.request_shutdown();
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks whether a local `akmuxd` Windows Named Pipe instance is accepting connections.
+#[cfg(windows)]
+pub fn is_windows_ipc_running(pipe_path: &Path) -> bool
+{
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    let pipe_name = pipe_path.to_string_lossy();
+    match ClientOptions::new().open(pipe_name.as_ref()) {
+        Ok(_) => true,
+        Err(err) => err.raw_os_error() == Some(231), // ERROR_PIPE_BUSY => server exists
+    }
 }
 
 /// Bridges stdin/stdout (prefixed with `AKMXBRG1`) directly to the local daemon engine.

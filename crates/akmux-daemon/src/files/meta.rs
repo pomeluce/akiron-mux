@@ -1,13 +1,12 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 use akmux_protocol::WorkspaceFileGitStatus;
 
 pub(super) fn git_status_map(root: &Path) -> HashMap<String, WorkspaceFileGitStatus>
 {
     let mut map = HashMap::new();
-    let Ok(out) = Command::new("git")
+    let Ok(out) = crate::process_util::std_background_command("git")
         .args(["status", "--porcelain", "-uall"])
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -18,7 +17,7 @@ pub(super) fn git_status_map(root: &Path) -> HashMap<String, WorkspaceFileGitSta
     if !out.status.success() {
         return map;
     }
-    let repo_prefix = Command::new("git")
+    let repo_prefix = crate::process_util::std_background_command("git")
         .args(["rev-parse", "--show-prefix"])
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")

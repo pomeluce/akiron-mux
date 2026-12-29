@@ -12,6 +12,7 @@ mod browser;
 mod code_review;
 mod general;
 mod hosts;
+mod hosts_wsl;
 mod notifications;
 mod plugins;
 mod primitives;
@@ -37,6 +38,7 @@ use crate::i18n::{self, Language};
 use crate::state::SettingsSection;
 use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
+use crate::ui::window_chrome::{render_window_controls, translucent_sidebar_bg, uses_custom_window_controls, window_drag_spacer};
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
 impl AkironMuxApp
@@ -61,12 +63,7 @@ impl AkironMuxApp
         let search_q = self.settings_search_input.read(cx).value().trim().to_owned();
         let search_active = !search_q.is_empty();
         let search_hits = if search_active { search_settings_items(&search_q) } else { Vec::new() };
-        let nav_bg = if self.state.preferences.translucent_sidebar {
-            let alpha = if p.is_dark { 0xB8 } else { 0xCC };
-            rgba((p.sidebar_bg << 8) | alpha)
-        } else {
-            rgb(p.sidebar_bg)
-        };
+        let nav_bg = translucent_sidebar_bg(p, self.state.preferences.translucent_sidebar);
 
         // Left 232px Settings Navigation with top `← Back to app` + ChatGPT-style Global Settings Search (`#3`, `#9`, `#11`)
         let mut nav = div()
@@ -74,6 +71,7 @@ impl AkironMuxApp
             .h_full()
             .flex_shrink_0()
             .p_3()
+            .when(cfg!(target_os = "macos"), |el| el.pt(px(40.)))
             .bg(nav_bg)
             .border_r_1()
             .border_color(rgb(p.border))
@@ -81,29 +79,31 @@ impl AkironMuxApp
             .flex_col()
             .gap_1()
             .child(
-                div()
-                    .id("btn-close-settings")
-                    .h(px(34.))
-                    .mb_1()
-                    .px_2p5()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .bg(rgba(0x00000000))
-                    .hover(|s| s.bg(rgb(p.hover_bg)).text_color(rgb(p.text_primary)))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(p.text_secondary))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.return_to_workspace_preserving_scroll(cx);
-                    }))
-                    .child(lucide(IconName::ArrowLeft, 15., p.text_secondary))
-                    .child(match lang {
-                        Language::ZhCn => "返回应用",
-                        Language::English => "Back to app",
-                    }),
+                div().w_full().window_control_area(WindowControlArea::Drag).child(
+                    div()
+                        .id("btn-close-settings")
+                        .h(px(34.))
+                        .mb_1()
+                        .px_2p5()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .bg(rgba(0x00000000))
+                        .hover(|s| s.bg(rgb(p.hover_bg)).text_color(rgb(p.text_primary)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(rgb(p.text_secondary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.return_to_workspace_preserving_scroll(cx);
+                        }))
+                        .child(lucide(IconName::ArrowLeft, 15., p.text_secondary))
+                        .child(match lang {
+                            Language::ZhCn => "返回应用",
+                            Language::English => "Back to app",
+                        }),
+                ),
             )
             .child(
                 div()
@@ -225,15 +225,25 @@ impl AkironMuxApp
                 .into_any_element()
         };
 
+        let show_win_controls = uses_custom_window_controls();
+        let settings_top_bar = div()
+            .h(px(40.))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(window_drag_spacer())
+            .when(show_win_controls, |el| el.child(render_window_controls(self.is_window_maximized, p, cx)));
+
         div().flex_1().min_h_0().size_full().flex().child(nav).child(
             div()
-                .id("settings-scroll")
                 .flex_1()
                 .min_h_0()
                 .bg(rgb(p.canvas_bg))
-                .overflow_y_scroll()
-                .p_8()
-                .child(animated_page),
+                .flex()
+                .flex_col()
+                .child(settings_top_bar)
+                .child(div().id("settings-scroll").flex_1().min_h_0().overflow_y_scroll().px_8().pb_8().pt_2().child(animated_page)),
         )
     }
 }

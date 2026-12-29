@@ -317,6 +317,19 @@ impl AkironMuxApp
                     });
                 }
             }
+            if cfg!(windows) {
+                let saved_wsl = this
+                    .update(cx, |app, cx| {
+                        app.spawn_wsl_discovery(cx);
+                        app.state.preferences.enabled_wsl_distros.clone()
+                    })
+                    .unwrap_or_default();
+                for distro in saved_wsl {
+                    let _ = this.update(cx, |app, cx| {
+                        app.toggle_wsl_distro_connection(distro, true, cx);
+                    });
+                }
+            }
             let mut ticks: u32 = 0;
             let mut fast_cef_shm = false;
             let mut fast_minimap = false;

@@ -56,7 +56,7 @@ pub(super) fn handle_browser_and_plugin_request(data: &mut InMemoryHostData, now
             rect: [x, y, 80.0, 32.0],
             styles: Default::default(),
         })))),
-        RpcRequest::BrowserGetDiagnostics { session_id } => {
+        RpcRequest::BrowserGetDiagnostics { session_id, .. } => {
             let Some(sess) = data.browser_session.as_ref().filter(|s| s.session_id == session_id) else {
                 return Err(RpcError::new(RpcErrorCode::NotFound, format!("browser session `{session_id}` not found")));
             };

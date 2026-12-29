@@ -188,3 +188,101 @@ fn tray_command_id_resolution_maps_static_and_nested_recent_threads()
     assert_eq!(resolve_tray_command_event(&entries, 201), Some(DesktopTrayEvent::OpenThread("thr-5".into())));
     assert_eq!(resolve_tray_command_event(&entries, 999), None);
 }
+
+#[test]
+fn switching_to_wsl_host_preserves_wsl_identity_and_active_state_even_if_daemon_reports_local()
+{
+    use crate::client::HostClient;
+
+    struct RawLocalReportingWslClient
+    {
+        inner: InMemoryHostAdapter,
+        wsl_info: HostInfo,
+    }
+
+    impl HostClient for RawLocalReportingWslClient
+    {
+        fn host_info(&self) -> HostInfo
+        {
+            self.wsl_info.clone()
+        }
+
+        fn call(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>
+        {
+            // Simulate a daemon inside WSL whose raw `HostGetInfo` reports `host_id = "local"`, `kind = Local`, `os = "linux"`.
+            if matches!(request, RpcRequest::HostGetInfo) {
+                let mut raw = self.inner.host_info();
+                raw.host_id = "local".into();
+                raw.display_name = "nixos".into();
+                raw.kind = HostKind::Local;
+                raw.transport = TransportMode::LocalIpc;
+                raw.os = "linux".into();
+                raw.distribution = None;
+                return Ok(RpcResponse::HostInfo(Box::new(raw)));
+            }
+            self.inner.call(request)
+        }
+
+        fn drain_events(&self) -> Vec<RpcEventEnvelope>
+        {
+            self.inner.drain_events()
+        }
+    }
+
+    let local = Arc::new(InMemoryHostAdapter::seeded("local", "Windows", HostKind::Local));
+    let mut state = WorkspaceState::new(local);
+
+    let wsl_inner = InMemoryHostAdapter::seeded("wsl:NixOS", "WSL NixOS", HostKind::Wsl);
+    let mut wsl_info = wsl_inner.host_info();
+    wsl_info.host_id = "wsl:NixOS".into();
+    wsl_info.display_name = "WSL NixOS".into();
+    wsl_info.kind = HostKind::Wsl;
+    wsl_info.transport = TransportMode::WslBridge;
+    wsl_info.distribution = Some("NixOS".into());
+
+    state.register_connected_wsl_host("NixOS", Arc::new(RawLocalReportingWslClient { inner: wsl_inner, wsl_info }));
+    state.switch_host("wsl:NixOS").unwrap();
+
+    assert_eq!(state.active_host_id, "wsl:NixOS");
+    assert_eq!(state.hosts.len(), 2);
+    assert_eq!(state.hosts[0].host_id, "local");
+    assert_eq!(state.hosts[0].kind, HostKind::Local);
+    assert_eq!(state.hosts[1].host_id, "wsl:NixOS");
+    assert_eq!(state.hosts[1].kind, HostKind::Wsl);
+    assert_eq!(state.hosts[1].transport, TransportMode::WslBridge);
+    assert_eq!(state.hosts[1].distribution.as_deref(), Some("NixOS"));
+    assert_eq!(crate::i18n::host_display_name(Language::ZhCn, Some(&state.hosts[1])), "WSL · NixOS");
+    // Exactly one host matches `active_host_id` so only the non-active host shows "设为当前".
+    assert_eq!(state.hosts.iter().filter(|h| h.host_id == state.active_host_id).count(), 1);
+}
+
+#[test]
+fn async_terminal_registration_replays_early_wsl_output_and_wsl_browser_requests_screencast()
+{
+    use base64::Engine;
+
+    let local = Arc::new(InMemoryHostAdapter::seeded("local", "Windows", HostKind::Local));
+    let mut state = WorkspaceState::new(local);
+    let wsl = Arc::new(InMemoryHostAdapter::seeded("wsl:NixOS", "WSL NixOS", HostKind::Wsl));
+    state.register_connected_wsl_host("NixOS", wsl);
+    state.switch_host("wsl:NixOS").unwrap();
+
+    // WSL host must always request remote screencast even if daemon reports a Linux `shm_path`.
+    assert!(state.browser_requires_remote_screencast());
+
+    // Early `TerminalOutput` arriving before async `OpenTerminalSession` registers is buffered & replayed.
+    let early_b64 = base64::engine::general_purpose::STANDARD.encode("marcus@nixos:~$ ");
+    let next_seq = state.last_event_seq + 1;
+    state.apply_event(RpcEventEnvelope {
+        event_seq: next_seq,
+        host_id: "wsl:NixOS".into(),
+        timestamp: "2026-12-29T12:00:00Z".into(),
+        event: RpcEvent::TerminalOutput {
+            session_id: "term-wsl-early".into(),
+            data_base64: early_b64,
+        },
+    });
+    state.register_opened_host_terminal("pty-1", "wsl:NixOS".into(), "term-wsl-early".into(), "zsh".into(), "/home/marcus".into(), (80, 24));
+    let plain = state.terminal_sessions.get("pty-1").expect("registered terminal").plain_text();
+    assert!(plain.contains("marcus@nixos:~$"), "expected replayed prompt, got: {plain:?}");
+}

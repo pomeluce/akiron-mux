@@ -89,7 +89,9 @@ unsafe fn populate_popup_menu(hmenu: HMENU, entries: &[TrayMenuEntry])
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
             continue;
         }
-        let label_wide = to_wide_null(&entry.label);
+        // Escape `&` as `&&` so Win32 `AppendMenuW` renders ampersands literally instead of mnemonics.
+        let escaped = entry.label.replace('&', "&&");
+        let label_wide = to_wide_null(&escaped);
         if !entry.children.is_empty() {
             let submenu = CreatePopupMenu();
             if !submenu.is_null() {

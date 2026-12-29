@@ -52,3 +52,33 @@ fn tray_menu_is_strictly_localized_and_splits_recent_chats_with_more_submenu()
     assert!(en.iter().any(|e| e.label == "Quit" && e.id == 14));
     assert!(en.iter().all(|e| !e.label.contains("显示") && !e.label.contains("退出")));
 }
+
+#[test]
+fn tray_menu_truncates_long_cjk_and_ascii_titles_with_ascii_ellipsis_within_display_width()
+{
+    let long_zh = "这是一个非常非常长的中文历史会话标题需要被合理省略以免托盘菜单过宽";
+    let long_en = "Implement cross-host WSL browser streaming and right sidebar terminal fixes";
+    let entries = build_tray_menu_model(&TrayMenuSnapshot {
+        language: Language::ZhCn,
+        recent_threads: vec![
+            TrayRecentThread {
+                id: "zh".into(),
+                title: long_zh.into(),
+            },
+            TrayRecentThread {
+                id: "en".into(),
+                title: long_en.into(),
+            },
+            TrayRecentThread {
+                id: "short".into(),
+                title: "短标题".into(),
+            },
+        ],
+    });
+    assert!(entries[1].label.ends_with("..."));
+    assert!(entries[1].label.chars().count() < long_zh.chars().count());
+    assert!(entries[1].label.chars().map(char_display_width).sum::<usize>() <= MAX_TRAY_TITLE_COLS);
+    assert!(entries[2].label.ends_with("..."));
+    assert!(entries[2].label.chars().map(char_display_width).sum::<usize>() <= MAX_TRAY_TITLE_COLS);
+    assert_eq!(entries[3].label, "短标题");
+}

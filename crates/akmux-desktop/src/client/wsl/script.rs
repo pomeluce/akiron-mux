@@ -107,11 +107,6 @@ pub(crate) fn build_wsl_launch_script(deployed_bin: Option<&str>) -> String
 #[cfg(test)]
 mod tests
 {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    use akmux_protocol::BRIDGE_MAGIC;
-
     use super::*;
     use crate::client::wsl::parse_wsl_list_output;
 
@@ -153,8 +148,11 @@ mod tests
     #[test]
     fn wsl_launch_script_attaches_directly_to_live_unix_socket_and_relays_frames()
     {
-        use std::io::Read;
+        use std::io::{Read, Write};
         use std::os::unix::net::UnixListener;
+        use std::process::{Command, Stdio};
+
+        use akmux_protocol::BRIDGE_MAGIC;
 
         if Command::new("python3").arg("--version").output().is_err() {
             return;

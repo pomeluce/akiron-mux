@@ -9,6 +9,36 @@ impl WorkspaceState
 {
     // ---- Host-Native Interactive Terminal Controllers (`#4`, `#10`) ----
 
+    /// Registers an opened Host PTY session, replaying any early `TerminalOutput` chunks buffered
+    /// while the async `OpenTerminalSession` RPC was in flight.
+    pub fn register_opened_host_terminal(&mut self, pty_id: &str, host_id: HostId, session_id: String, shell_label: String, cwd: String, size: (u16, u16))
+    {
+        let (cols, rows) = size;
+        let host_suffix = self
+            .hosts
+            .iter()
+            .find(|h| h.host_id == host_id && h.kind != HostKind::Local)
+            .map(|h| h.display_name.clone());
+        let tab_title = match host_suffix {
+            Some(hname) => format!("{shell_label} ({hname})"),
+            None => shell_label.clone(),
+        };
+        let mut session = crate::terminal::HostTerminalSession::new(session_id.clone(), host_id, shell_label, cwd, cols as usize, rows as usize);
+        if let Some(early_chunks) = self.pending_terminal_outputs.remove(&session_id) {
+            for chunk in early_chunks {
+                session.feed_output_base64(&chunk);
+            }
+        }
+        self.terminal_sessions.insert(pty_id.to_owned(), session);
+        if let Some(tab) = self
+            .right_tabs
+            .iter_mut()
+            .find(|t| matches!(&t.kind, RightTabKind::Terminal { pty_id: pid } if pid == pty_id))
+        {
+            tab.title = tab_title;
+        }
+    }
+
     pub fn open_host_terminal(&mut self, pty_id: &str, cols: u16, rows: u16) -> Result<(), RpcError>
     {
         if self.terminal_sessions.contains_key(pty_id) {
@@ -19,22 +49,7 @@ impl WorkspaceState
         let res = client.call(RpcRequest::OpenTerminalSession(OpenTerminalSessionParams { cwd, cols, rows }));
         if let RpcResponse::TerminalSession { session_id, shell_label, cwd } = self.record_error(res)? {
             let host_id = self.active_host_id.clone();
-            let host_suffix = self.active_host_info().filter(|h| h.kind != HostKind::Local).map(|h| h.display_name.clone());
-            let tab_title = match host_suffix {
-                Some(hname) => format!("{shell_label} ({hname})"),
-                None => shell_label.clone(),
-            };
-            self.terminal_sessions.insert(
-                pty_id.to_owned(),
-                crate::terminal::HostTerminalSession::new(session_id, host_id, shell_label, cwd, cols as usize, rows as usize),
-            );
-            if let Some(tab) = self
-                .right_tabs
-                .iter_mut()
-                .find(|t| matches!(&t.kind, RightTabKind::Terminal { pty_id: pid } if pid == pty_id))
-            {
-                tab.title = tab_title;
-            }
+            self.register_opened_host_terminal(pty_id, host_id, session_id, shell_label, cwd, (cols, rows));
         }
         Ok(())
     }
@@ -96,6 +111,7 @@ impl WorkspaceState
         for k in keys {
             self.close_host_terminal(&k);
         }
+        self.pending_terminal_outputs.clear();
         self.right_tabs.retain(|t| !matches!(t.kind, RightTabKind::Terminal { .. }));
         if let Some(aid) = &self.active_right_tab_id {
             if !self.right_tabs.iter().any(|t| &t.id == aid) {

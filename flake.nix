@@ -383,6 +383,26 @@
             };
           };
 
+          akmux-cef-host = rustPlatform.buildRustPackage {
+            pname = "akmux-cef-host";
+            inherit version;
+            src = ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.makeWrapper ];
+            cargoBuildFlags = [ "-p" "akmux-cef-host" ];
+            cargoTestFlags = [ "-p" "akmux-cef-host" ];
+            postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              wrapProgram $out/bin/akmux-cef-host \
+                --set-default AKMUX_CHROMIUM_RPATH "${linuxChromiumRpath}"
+            '';
+            meta = {
+              description = "AkironMux v3 standalone CEF browser host (akmux-cef-host)";
+              license = pkgs.lib.licenses.gpl3Only;
+              mainProgram = "akmux-cef-host";
+              platforms = pkgs.lib.platforms.linux ++ pkgs.lib.platforms.darwin;
+            };
+          };
+
           akmux-relay = rustPlatform.buildRustPackage {
             pname = "akmux-relay";
             inherit version;
@@ -407,7 +427,7 @@
         {
           packages = {
             default = akmux;
-            inherit akmux akmuxd akmux-relay;
+            inherit akmux akmuxd akmux-cef-host akmux-relay;
           };
 
           apps = {
@@ -422,6 +442,10 @@
             akmuxd = {
               type = "app";
               program = "${akmuxd}/bin/akmuxd";
+            };
+            akmux-cef-host = {
+              type = "app";
+              program = "${akmux-cef-host}/bin/akmux-cef-host";
             };
             akmux-relay = {
               type = "app";

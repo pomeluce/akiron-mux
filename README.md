@@ -75,7 +75,8 @@ Mobile (Expo RN + TS)  ──┘        (Noise_IK_25519_ChaChaPoly_SHA256)      
 前往 [GitHub Releases](https://github.com/pomeluce/akiron-mux/releases) 下载对应平台产物：
 
 - **Linux 完整桌面套件 (`x86_64` / `aarch64`)**：`AkironMux-<ver>-linux-<arch>.{deb,tar.gz}`（包含 `akmux`、`akmuxd`、`akmux-cef-host` 与 `akmux-relay`）
-- **Linux 无头守护进程独立包 (`x86_64` / `aarch64`)**：`akmuxd-<ver>-linux-<arch>.{deb,tar.gz}`（仅含 `akmuxd`、`akmux-cef-host` 与 `systemd --user` 服务单元，无 GUI/Wayland/X11 依赖，适合远程服务器与 WSL2 安装）
+- **Linux 无头守护进程独立包 (`x86_64` / `aarch64`)**：`akmuxd-<ver>-linux-<arch>.{deb,tar.gz}`（无 GUI 依赖，含 `systemd --user` 服务单元；`.tar.gz` 同时附带 `akmux-cef-host`）
+- **Linux 独立内置浏览器辅助进程 (`x86_64` / `aarch64`)**：`akmux-cef-host-<ver>-linux-<arch>.{deb,tar.gz}`（供独立部署或配合 `akmuxd` `.deb` 启用远程/WSL 内置浏览器）
 - **macOS (`arm64` / `x86_64`)**：`.dmg` 镜像或 `.tar.gz` 压缩包（`AkironMux.app`）
 - **Windows (`x86_64`)**：`-setup.exe` 安装向导或 `.zip` 便携包（内含 Linux `wsl-bin/` 守护进程二进制）
 
@@ -161,9 +162,10 @@ AkironMux 采用「客户端 (`akmux` / Mobile) ↔ 主机守护进程 (`akmuxd`
 # 进入开发环境（含 Nightly Rust、pnpm 及 Linux/NixOS 图形与浏览器运行时库）
 nix develop
 
-# 构建桌面端（含 akmux/akmuxd/akmux-cef-host/akmux-relay）、单独守护进程与中继
+# 构建桌面端（含 akmux/akmuxd/akmux-cef-host/akmux-relay）、守护进程、CEF 辅助进程与中继
 nix build .#akmux
 nix build .#akmuxd
+nix build .#akmux-cef-host
 nix build .#akmux-relay
 ```
 
@@ -173,7 +175,8 @@ nix build .#akmux-relay
    - **Debian / Ubuntu（`.deb` 安装包，无 GUI 依赖）**：
 
 ```bash
-sudo apt install ./akmuxd-<version>-linux-amd64.deb   # ARM64 请使用 arm64.deb
+# 仅安装守护进程，或同时安装内置浏览器辅助进程 akmux-cef-host
+sudo apt install ./akmuxd-<version>-linux-amd64.deb ./akmux-cef-host-<version>-linux-amd64.deb   # ARM64 请使用 arm64.deb
 systemctl --user enable --now akmuxd
 akmuxd status
 ```
@@ -183,6 +186,8 @@ akmuxd status
 ```bash
 mkdir -p ~/.local/share/akmux/bin
 tar -xzf akmuxd-<version>-linux-x86_64.tar.gz -C ~/.local/share/akmux/bin
+# 若仅需单独部署或更新内置浏览器辅助进程，可解压 akmux-cef-host-<version>-linux-x86_64.tar.gz
+tar -xzf akmux-cef-host-<version>-linux-x86_64.tar.gz -C ~/.local/share/akmux/bin
 # 可选：加入 PATH（例如 ~/.local/bin）或安装 systemd 用户服务
 ln -sf ~/.local/share/akmux/bin/akmuxd ~/.local/bin/akmuxd
 mkdir -p ~/.config/systemd/user
@@ -214,7 +219,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --no-default-features
 cargo test -p akmux-desktop --features gui
 
-# 单独启动本机/WSL 守护进程（无托盘模式，可选开启 Direct E2EE 端口便于跨主机/WSL 联调）
+# 单独启动本机/WSL 守护进程（如需在开发环境使用内置浏览器，请先编译同目录 akmux-cef-host）
+cargo build -p akmux-cef-host
 cargo run -p akmux-daemon -- serve --no-tray
 cargo run -p akmux-daemon -- serve --no-tray --listen-e2ee 0.0.0.0:48291
 

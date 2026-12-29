@@ -84,6 +84,12 @@ unsafe extern "C" fn app_on_before_command_line_processing(self_: *mut cef_app_t
         append_switch("disable-gpu");
         append_switch("disable-gpu-compositing");
     }
+    // On headless Linux / WSL without an active X11 or Wayland display, force Ozone headless platform
+    // so `cef_initialize` succeeds without requiring a graphical display server.
+    #[cfg(target_os = "linux")]
+    if app.osr_mode && std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        append_kv("ozone-platform", "headless");
+    }
     if let Some(proxy) = app.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
         append_kv("proxy-server", proxy);
     }

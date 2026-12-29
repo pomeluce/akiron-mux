@@ -64,9 +64,9 @@ impl DaemonEngine
                 let _ = self.browser.clear_hover_highlight(&session_id).await;
                 Ok(RpcResponse::Ok)
             }
-            RpcRequest::BrowserGetDiagnostics { session_id } => {
+            RpcRequest::BrowserGetDiagnostics { session_id, require_screencast } => {
                 let _ = self.browser.sync_cef_tab_metadata(&session_id).await;
-                if caller != RpcCallerContext::Local {
+                if caller != RpcCallerContext::Local || require_screencast {
                     self.browser.ensure_remote_screencast(&session_id).await;
                 }
                 let (console_entries, network_errors, latest_frame_base64, active_tab_title, active_tab_url) = self.browser.diagnostics(&session_id).map_err(map_browser_err)?;

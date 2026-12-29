@@ -159,6 +159,10 @@ pub enum RpcRequest
     BrowserGetDiagnostics
     {
         session_id: String,
+        /// Requests CDP JPEG screencast streaming even on local-context transports (e.g. WSL / SSH stdio bridge)
+        /// where the client runs on a different OS/filesystem and cannot read `shm_path` directly.
+        #[serde(default)]
+        require_screencast: bool,
     },
     BrowserOpenLocalProxy(BrowserOpenLocalProxyParams),
 

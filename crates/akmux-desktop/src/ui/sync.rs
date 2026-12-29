@@ -191,22 +191,25 @@ impl AkironMuxApp
     pub(in crate::ui) fn sync_browser_image(&mut self, window: &mut Window)
     {
         // 1. Primary path for Local Host CEF 158 sessions: 60 FPS zero-JPEG raw BGRA8888 SHM frame!
-        if let Some(shm_path_str) = self.state.browser_session.as_ref().and_then(|s| s.shm_path.as_deref()) {
-            if self.cached_cef_shm_path.as_deref() != Some(shm_path_str) {
-                self.cached_cef_shm_path = Some(shm_path_str.to_owned());
-                self.cached_cef_shm_seq = 0;
-            }
-            let shm_path = std::path::Path::new(shm_path_str);
-            if shm_path.is_file() {
-                if let Some(frame) = read_cef_shm_frame(shm_path, self.cached_cef_shm_seq) {
-                    if let Ok(render_img) = bgra_bytes_to_render_image(frame.width, frame.height, frame.bgra_pixels) {
-                        self.cached_cef_shm_seq = frame.seq;
-                        if let Some(old) = self.cached_browser_render_image.replace(render_img) {
-                            let _ = window.drop_image(old);
+        let local_host = self.state.active_host_info().is_none_or(|h| h.kind == HostKind::Local);
+        if local_host {
+            if let Some(shm_path_str) = self.state.browser_session.as_ref().and_then(|s| s.shm_path.as_deref()) {
+                if self.cached_cef_shm_path.as_deref() != Some(shm_path_str) {
+                    self.cached_cef_shm_path = Some(shm_path_str.to_owned());
+                    self.cached_cef_shm_seq = 0;
+                }
+                let shm_path = std::path::Path::new(shm_path_str);
+                if shm_path.is_file() {
+                    if let Some(frame) = read_cef_shm_frame(shm_path, self.cached_cef_shm_seq) {
+                        if let Ok(render_img) = bgra_bytes_to_render_image(frame.width, frame.height, frame.bgra_pixels) {
+                            self.cached_cef_shm_seq = frame.seq;
+                            if let Some(old) = self.cached_browser_render_image.replace(render_img) {
+                                let _ = window.drop_image(old);
+                            }
                         }
                     }
+                    return;
                 }
-                return;
             }
         }
         self.cached_cef_shm_path = None;

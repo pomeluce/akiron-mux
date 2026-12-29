@@ -266,7 +266,29 @@ impl WorkspaceState
         if let Some(hi) = snap.host_info {
             self.enabled_agents = hi.enabled_agents.clone();
             if let Some(slot) = self.hosts.iter_mut().find(|h| h.host_id == self.active_host_id) {
+                // Preserve client-assigned host identity (host_id, kind, transport, WSL distribution & display name)
+                // so a bridged daemon inside WSL/SSH reporting its own `"local"` host_id never clobbers the slot.
+                let canonical_id = slot.host_id.clone();
+                let canonical_kind = slot.kind;
+                let canonical_transport = slot.transport;
+                let canonical_distro = slot.distribution.clone();
+                let canonical_name = slot.display_name.clone();
+                let canonical_latency = slot.latency_ms;
                 *slot = hi;
+                slot.host_id = canonical_id;
+                slot.kind = canonical_kind;
+                slot.transport = canonical_transport;
+                if canonical_kind == HostKind::Wsl {
+                    slot.distribution = canonical_distro.or(slot.distribution.take());
+                    if !canonical_name.trim().is_empty() {
+                        slot.display_name = canonical_name;
+                    }
+                } else if canonical_kind == HostKind::Remote && (slot.display_name.trim().is_empty() || slot.display_name.eq_ignore_ascii_case("local")) {
+                    slot.display_name = canonical_name;
+                }
+                if slot.latency_ms.is_none() {
+                    slot.latency_ms = canonical_latency;
+                }
             }
         } else if let Some(agents) = snap.enabled_agents {
             self.enabled_agents = agents;

@@ -29,6 +29,9 @@ use crate::i18n::Language;
 
 const MAX_TOP_RECENT_THREADS: usize = 4;
 const MAX_MORE_RECENT_THREADS: usize = 16;
+/// Maximum visual column width for tray menu thread titles (CJK/full-width = 2 cols, ASCII = 1 col)
+/// so long CJK or English conversation titles never stretch native tray popup menus overly wide.
+const MAX_TRAY_TITLE_COLS: usize = 28;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayRecentThread
@@ -75,17 +78,52 @@ pub struct TrayMenuEntry
     pub children: Vec<TrayMenuEntry>,
 }
 
-fn truncate_menu_title(raw: &str, max_chars: usize) -> String
+fn char_display_width(ch: char) -> usize
+{
+    let cp = ch as u32;
+    let is_wide = matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2329..=0x232A
+            | 0x2E80..=0x303E
+            | 0x3040..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    );
+    if is_wide {
+        2
+    } else {
+        1
+    }
+}
+
+pub(crate) fn truncate_menu_title(raw: &str, max_cols: usize) -> String
 {
     let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = clean.chars().count();
-    if count <= max_chars {
-        clean
-    } else {
-        let mut s: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
-        s.push('…');
-        s
+    let total_cols: usize = clean.chars().map(char_display_width).sum();
+    if total_cols <= max_cols {
+        return clean;
     }
+    let ellipsis = "...";
+    let budget = max_cols.saturating_sub(ellipsis.len());
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in clean.chars() {
+        let w = char_display_width(ch);
+        if used + w > budget {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    let trimmed = out.trim_end();
+    format!("{trimmed}{ellipsis}")
 }
 
 /// Builds the localized ChatGPT-style tray menu tree (`#1`). Pure function for unit tests & DBusMenu.
@@ -118,7 +156,7 @@ pub fn build_tray_menu_model(snapshot: &TrayMenuSnapshot) -> Vec<TrayMenuEntry>
         for (idx, t) in snapshot.recent_threads.iter().take(MAX_TOP_RECENT_THREADS).enumerate() {
             entries.push(TrayMenuEntry {
                 id: 100 + idx as i32,
-                label: truncate_menu_title(&t.title, 36),
+                label: truncate_menu_title(&t.title, MAX_TRAY_TITLE_COLS),
                 enabled: true,
                 is_separator: false,
                 thread_id: Some(t.id.clone()),
@@ -134,7 +172,7 @@ pub fn build_tray_menu_model(snapshot: &TrayMenuSnapshot) -> Vec<TrayMenuEntry>
                 .enumerate()
                 .map(|(idx, t)| TrayMenuEntry {
                     id: 201 + idx as i32,
-                    label: truncate_menu_title(&t.title, 36),
+                    label: truncate_menu_title(&t.title, MAX_TRAY_TITLE_COLS),
                     enabled: true,
                     is_separator: false,
                     thread_id: Some(t.id.clone()),

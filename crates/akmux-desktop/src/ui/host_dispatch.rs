@@ -3,6 +3,8 @@
 //!
 //! Ensures the GPUI render & 16ms timer loop never stalls on slow WSL / SSH / E2EE Hosts.
 
+use std::collections::{HashMap, HashSet};
+
 use akmux_protocol::*;
 use base64::Engine;
 use gpui_kit::*;
@@ -16,6 +18,8 @@ pub(in crate::ui) struct HostRequestDispatcher
     pub thread_sync_in_flight: bool,
     pub browser_diag_in_flight: bool,
     pub browser_dl_in_flight: bool,
+    pub terminal_opening_ptys: HashSet<String>,
+    pub terminal_failed_ptys: HashMap<String, String>,
 }
 
 impl AkironMuxApp
@@ -32,13 +36,19 @@ impl AkironMuxApp
         let Some(sid) = self.state.browser_session.as_ref().map(|s| s.session_id.clone()) else {
             return;
         };
+        let require_screencast = self.state.browser_requires_remote_screencast();
         self.host_dispatch.browser_diag_in_flight = true;
         let expected_host = self.state.active_host_id.clone();
         cx.spawn(async move |this, cx| {
             let sid_rpc = sid.clone();
             let res = cx
                 .background_executor()
-                .spawn(async move { client.call(RpcRequest::BrowserGetDiagnostics { session_id: sid_rpc }) })
+                .spawn(async move {
+                    client.call(RpcRequest::BrowserGetDiagnostics {
+                        session_id: sid_rpc,
+                        require_screencast,
+                    })
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.host_dispatch.browser_diag_in_flight = false;
@@ -108,6 +118,82 @@ impl AkironMuxApp
                         if app.state.pending_scroll_to_bottom {
                             app.pending_scroll_restore = None;
                         }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a Host PTY terminal off the GPUI UI thread so slow WSL / SSH / E2EE Hosts never stall
+    /// rendering or enter a synchronous retry loop on failure.
+    pub(in crate::ui) fn spawn_host_terminal_async(&mut self, pty_id: String, cols: u16, rows: u16, window: &mut Window, cx: &mut Context<Self>)
+    {
+        if self.state.terminal_sessions.contains_key(&pty_id)
+            || self.host_dispatch.terminal_opening_ptys.contains(&pty_id)
+            || self.host_dispatch.terminal_failed_ptys.contains_key(&pty_id)
+        {
+            return;
+        }
+        let Some(client) = self.state.active_client() else {
+            return;
+        };
+        let expected_host = self.state.active_host_id.clone();
+        let cwd = self.state.active_cwd();
+        self.host_dispatch.terminal_opening_ptys.insert(pty_id.clone());
+
+        cx.spawn_in(window, async move |this, cx| {
+            let client_rpc = client.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { client_rpc.call(RpcRequest::OpenTerminalSession(OpenTerminalSessionParams { cwd, cols, rows })) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.host_dispatch.terminal_opening_ptys.remove(&pty_id);
+                let tab_still_exists = app
+                    .state
+                    .right_tabs
+                    .iter()
+                    .any(|t| matches!(&t.kind, crate::state::RightTabKind::Terminal { pty_id: pid } if pid == &pty_id));
+                match res {
+                    Ok(RpcResponse::TerminalSession { session_id, shell_label, cwd }) => {
+                        if app.state.active_host_id != expected_host || !tab_still_exists {
+                            let client_close = client.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = client_close.call(RpcRequest::CloseTerminalSession { session_id });
+                                })
+                                .detach();
+                            return;
+                        }
+                        app.host_dispatch.terminal_failed_ptys.remove(&pty_id);
+                        app.state.register_opened_host_terminal(&pty_id, expected_host, session_id, shell_label, cwd, (cols, rows));
+                        if app
+                            .state
+                            .active_right_tab()
+                            .is_some_and(|t| matches!(&t.kind, crate::state::RightTabKind::Terminal { pty_id: pid } if pid == &pty_id))
+                        {
+                            app.terminal_focus_handle.focus(window, cx);
+                        }
+                        cx.notify();
+                    }
+                    Ok(_) => {
+                        let msg = crate::i18n::pick(
+                            app.state.language,
+                            "终端会话初始化响应异常，点击重试。",
+                            "Unexpected terminal session response. Click to retry.",
+                        );
+                        app.host_dispatch.terminal_failed_ptys.insert(pty_id, msg.to_owned());
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        if app.state.active_host_id != expected_host || !tab_still_exists {
+                            return;
+                        }
+                        let msg = crate::i18n::format_user_error(&err, app.state.language);
+                        app.host_dispatch.terminal_failed_ptys.insert(pty_id, msg.clone());
+                        app.state.push_toast(crate::state::ToastLevel::Error, msg);
                         cx.notify();
                     }
                 }

@@ -175,8 +175,9 @@ impl SshTunnelHostAdapter
             }
         }
         let started = Instant::now();
+        let host_id = format!("ssh:{clean}");
         let placeholder = HostInfo {
-            host_id: format!("ssh:{clean}"),
+            host_id: host_id.clone(),
             display_name: clean.to_owned(),
             kind: HostKind::Remote,
             status: HostStatus::Connecting,
@@ -196,10 +197,28 @@ impl SshTunnelHostAdapter
         let args = build_ssh_bridge_args(clean, remote_bin);
         let inner = StdioBridgeHostAdapter::spawn("ssh", &args, placeholder)?;
         let mut ssh_info = inner.host_info();
+        ssh_info.host_id = host_id;
+        if ssh_info.display_name.trim().is_empty() || ssh_info.display_name.eq_ignore_ascii_case("local") {
+            ssh_info.display_name = clean.to_owned();
+        }
         ssh_info.kind = HostKind::Remote;
         ssh_info.transport = TransportMode::SshTunnel;
         ssh_info.latency_ms = Some(started.elapsed().as_millis() as u32);
         Ok(Self { inner, ssh_info })
+    }
+
+    fn normalize_host_info(&self, mut info: HostInfo) -> HostInfo
+    {
+        info.host_id = self.ssh_info.host_id.clone();
+        if info.display_name.trim().is_empty() || info.display_name.eq_ignore_ascii_case("local") {
+            info.display_name = self.ssh_info.display_name.clone();
+        }
+        info.kind = HostKind::Remote;
+        info.transport = TransportMode::SshTunnel;
+        if info.latency_ms.is_none() {
+            info.latency_ms = self.ssh_info.latency_ms;
+        }
+        info
     }
 }
 
@@ -212,12 +231,25 @@ impl HostClient for SshTunnelHostAdapter
 
     fn call(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>
     {
-        self.inner.call(request)
+        match self.inner.call(request)? {
+            RpcResponse::HostInfo(info) => Ok(RpcResponse::HostInfo(Box::new(self.normalize_host_info(*info)))),
+            RpcResponse::ProviderSnapshots(mut snaps) => {
+                for snap in &mut snaps {
+                    snap.host_id = self.ssh_info.host_id.clone();
+                }
+                Ok(RpcResponse::ProviderSnapshots(snaps))
+            }
+            other => Ok(other),
+        }
     }
 
     fn drain_events(&self) -> Vec<RpcEventEnvelope>
     {
-        self.inner.drain_events()
+        let mut events = self.inner.drain_events();
+        for env in &mut events {
+            env.host_id = self.ssh_info.host_id.clone();
+        }
+        events
     }
 
     fn take_latest_binary_frame(&self) -> Option<Vec<u8>>

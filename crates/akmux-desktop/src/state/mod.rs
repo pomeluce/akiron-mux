@@ -100,6 +100,8 @@ pub struct WorkspaceState
     pub side_chat_thread: Option<Thread>,
     pub side_chat_pending_scroll_to_bottom: bool,
     pub terminal_sessions: HashMap<String, crate::terminal::HostTerminalSession>,
+    /// Buffers early `RpcEvent::TerminalOutput` chunks that arrive before async `OpenTerminalSession` registers.
+    pub(in crate::state) pending_terminal_outputs: HashMap<String, Vec<String>>,
 
     // Timeline scroll & ActivityGroup collapse/expand sets (`TL-08`)
     pub expanded_activity_groups: HashSet<String>,
@@ -359,6 +361,7 @@ impl WorkspaceState
             side_chat_thread: None,
             side_chat_pending_scroll_to_bottom: false,
             terminal_sessions: HashMap::new(),
+            pending_terminal_outputs: HashMap::new(),
             expanded_activity_groups: HashSet::new(),
             expanded_activity_steps: HashSet::new(),
             pending_scroll_to_bottom: false,

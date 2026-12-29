@@ -197,6 +197,22 @@ impl WslHostAdapter
     }
 }
 
+impl WslHostAdapter
+{
+    fn normalize_host_info(&self, mut info: HostInfo) -> HostInfo
+    {
+        info.host_id = self.wsl_info.host_id.clone();
+        info.display_name = self.wsl_info.display_name.clone();
+        info.kind = HostKind::Wsl;
+        info.transport = TransportMode::WslBridge;
+        info.distribution = self.wsl_info.distribution.clone();
+        if info.latency_ms.is_none() {
+            info.latency_ms = self.wsl_info.latency_ms;
+        }
+        info
+    }
+}
+
 impl HostClient for WslHostAdapter
 {
     fn host_info(&self) -> HostInfo
@@ -206,12 +222,25 @@ impl HostClient for WslHostAdapter
 
     fn call(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>
     {
-        self.inner.call(request)
+        match self.inner.call(request)? {
+            RpcResponse::HostInfo(info) => Ok(RpcResponse::HostInfo(Box::new(self.normalize_host_info(*info)))),
+            RpcResponse::ProviderSnapshots(mut snaps) => {
+                for snap in &mut snaps {
+                    snap.host_id = self.wsl_info.host_id.clone();
+                }
+                Ok(RpcResponse::ProviderSnapshots(snaps))
+            }
+            other => Ok(other),
+        }
     }
 
     fn drain_events(&self) -> Vec<RpcEventEnvelope>
     {
-        self.inner.drain_events()
+        let mut events = self.inner.drain_events();
+        for env in &mut events {
+            env.host_id = self.wsl_info.host_id.clone();
+        }
+        events
     }
 
     fn take_latest_binary_frame(&self) -> Option<Vec<u8>>

@@ -11,12 +11,29 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::validation::ensure_private_dir;
 use crate::browser::{BrowserError, BrowserResult};
 
-/// Discovers the `akmux-cef-host` helper binary next to the current executable or on `PATH`.
+fn is_executable_cef_host_file(path: &Path) -> bool
+{
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).map(|m| (m.permissions().mode() & 0o111) != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Discovers the `akmux-cef-host` helper binary next to the current executable, on `PATH`,
+/// or in standard AkironMux install directories (`~/.local/share/akmux/bin`, NixOS profiles, `wsl-bin`).
 pub fn discover_cef_host_binary() -> Option<PathBuf>
 {
     if let Ok(raw) = std::env::var("AKMUX_CEF_HOST_BIN") {
         let p = PathBuf::from(raw.trim());
-        if p.is_file() {
+        if is_executable_cef_host_file(&p) {
             return Some(p);
         }
     }
@@ -24,13 +41,13 @@ pub fn discover_cef_host_binary() -> Option<PathBuf>
     if let Ok(cur) = std::env::current_exe() {
         if let Some(dir) = cur.parent() {
             let sibling = dir.join(bin_name);
-            if sibling.is_file() {
+            if is_executable_cef_host_file(&sibling) {
                 return Some(sibling);
             }
             // In cargo test binaries (`target/debug/deps/<test-bin>`), check parent `target/debug/akmux-cef-host`.
             if let Some(parent_dir) = dir.parent() {
                 let target_bin = parent_dir.join(bin_name);
-                if target_bin.is_file() {
+                if is_executable_cef_host_file(&target_bin) {
                     return Some(target_bin);
                 }
             }
@@ -39,7 +56,35 @@ pub fn discover_cef_host_binary() -> Option<PathBuf>
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let cand = dir.join(bin_name);
-            if cand.is_file() {
+            if is_executable_cef_host_file(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        let mut fallback_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(home) = dirs::home_dir() {
+            fallback_dirs.push(home.join(".local/share/akmux/bin"));
+            fallback_dirs.push(home.join(".local/bin"));
+            fallback_dirs.push(home.join(".cargo/bin"));
+            fallback_dirs.push(home.join(".nix-profile/bin"));
+        }
+        if let Ok(user) = std::env::var("USER") {
+            let trimmed = user.trim();
+            if !trimmed.is_empty() && !trimmed.contains(['/', '\\']) {
+                fallback_dirs.push(PathBuf::from(format!("/etc/profiles/per-user/{trimmed}/bin")));
+            }
+        }
+        fallback_dirs.push(PathBuf::from("/run/current-system/sw/bin"));
+        fallback_dirs.push(PathBuf::from("/usr/local/bin"));
+        fallback_dirs.push(PathBuf::from("/usr/bin"));
+        if let Some(home) = dirs::home_dir() {
+            fallback_dirs.push(home.join(".local/share/akmux/wsl-bin"));
+        }
+        for dir in fallback_dirs {
+            let cand = dir.join(bin_name);
+            if is_executable_cef_host_file(&cand) {
                 return Some(cand);
             }
         }

@@ -193,10 +193,16 @@ fn classify_known_error_text(raw: &str, lang: Language) -> Option<String>
             "Embedded Chromium download timed out. Check your network or proxy settings and retry.",
         );
     }
-    if lower.contains("akmux-cef-host") && (lower.contains("not found") || lower.contains("exited early") || lower.contains("timed out") || lower.contains("control")) {
+    if lower.contains("akmux-cef-host") && lower.contains("not found") {
         return hit(
-            "内置 Chromium 渲染进程启动失败，请前往「设置 → 浏览器」检查或重新下载运行时。",
-            "Embedded Chromium renderer failed to start. Check or reinstall the runtime in Settings → Browser.",
+            "未找到 akmux-cef-host 辅助进程，请在当前主机安装或构建 akmux-cef-host（与 akmuxd 同目录或加入 PATH）。",
+            "akmux-cef-host helper binary not found on this Host. Install or build akmux-cef-host next to akmuxd or in PATH.",
+        );
+    }
+    if lower.contains("akmux-cef-host") && (lower.contains("exited early") || lower.contains("timed out") || lower.contains("control")) {
+        return hit(
+            "内置 Chromium 渲染进程启动失败，请前往「设置 → 浏览器」检查运行时或确认当前主机已正确安装 akmux-cef-host。",
+            "Embedded Chromium renderer failed to start. Check the runtime in Settings → Browser or verify akmux-cef-host on this Host.",
         );
     }
     if lower.contains("patchelf") || lower.contains("akmux_elf_interpreter") {

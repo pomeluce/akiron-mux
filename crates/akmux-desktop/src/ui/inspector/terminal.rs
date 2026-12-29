@@ -90,9 +90,7 @@ impl AkironMuxApp
         let (cols, rows) = self.estimate_terminal_grid_for_metrics(char_w, line_h);
 
         if !self.state.terminal_sessions.contains_key(&pty_id) {
-            if self.state.open_host_terminal(&pty_id, cols as u16, rows as u16).is_ok() {
-                self.terminal_focus_handle.focus(window, cx);
-            }
+            self.spawn_host_terminal_async(pty_id, cols as u16, rows as u16, window, cx);
         } else {
             self.dispatch_terminal_resize_async(&pty_id, cols, rows, cx);
         }
@@ -114,6 +112,8 @@ impl AkironMuxApp
         let (_char_w, line_h) = self.measure_terminal_cell_metrics(code_px, &term_font, &font_fallbacks, cx);
 
         let snapshot = self.state.terminal_sessions.get(pty_id).map(|t| t.snapshot(400));
+        let is_opening = self.host_dispatch.terminal_opening_ptys.contains(pty_id);
+        let failed_err = self.host_dispatch.terminal_failed_ptys.get(pty_id).cloned();
 
         let mut lines_col = div()
             .id("terminal-output-scroll")
@@ -156,10 +156,26 @@ impl AkironMuxApp
                     lines_col = lines_col.child(row);
                 }
             }
+        } else if let Some(err_msg) = failed_err {
+            lines_col = lines_col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(div().text_color(rgb(p.status_error)).child(err_msg))
+                    .child(
+                        div()
+                            .text_color(rgb(term_dim))
+                            .child(i18n::pick(lang, "点击终端区域重试启动…", "Click terminal area to retry…")),
+                    ),
+            );
+        } else if is_opening {
+            lines_col = lines_col.child(div().text_color(rgb(term_dim)).child(i18n::pick(lang, "正在启动主机终端…", "Starting host terminal…")));
         } else {
             lines_col = lines_col.child(div().text_color(rgb(term_dim)).child(i18n::text(lang, "term.focus_hint")));
         }
 
+        let pid_retry = pty_id.to_owned();
         let mut stage = div()
             .id("terminal-stage")
             .track_focus(&self.terminal_focus_handle)
@@ -173,7 +189,8 @@ impl AkironMuxApp
             .flex_col()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(move |this, _, window, cx| {
+                    this.host_dispatch.terminal_failed_ptys.remove(&pid_retry);
                     this.ensure_active_terminal_spawned(window, cx);
                     this.terminal_focus_handle.focus(window, cx);
                     cx.notify();

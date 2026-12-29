@@ -401,13 +401,28 @@ impl WorkspaceState
         Ok(())
     }
 
+    pub fn browser_requires_remote_screencast(&self) -> bool
+    {
+        if self.active_host_info().is_some_and(|h| h.kind != HostKind::Local) {
+            return true;
+        }
+        match self.browser_session.as_ref().and_then(|s| s.shm_path.as_deref()) {
+            Some(p) => !std::path::Path::new(p).is_file(),
+            None => true,
+        }
+    }
+
     pub fn refresh_browser_diagnostics(&mut self) -> Result<(), RpcError>
     {
         let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
         let Some(sid) = self.browser_session.as_ref().map(|s| s.session_id.clone()) else {
             return Ok(());
         };
-        let res = client.call(RpcRequest::BrowserGetDiagnostics { session_id: sid });
+        let require_screencast = self.browser_requires_remote_screencast();
+        let res = client.call(RpcRequest::BrowserGetDiagnostics {
+            session_id: sid,
+            require_screencast,
+        });
         self.apply_browser_diagnostics_result(res);
         Ok(())
     }

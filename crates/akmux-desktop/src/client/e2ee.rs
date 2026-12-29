@@ -348,6 +348,16 @@ impl HostClient for DirectOrRelayE2eeHostAdapter
         }
 
         match rx.recv_timeout(RPC_TIMEOUT) {
+            Ok(Ok(RpcResponse::HostInfo(mut info))) => {
+                let canonical = self.info.lock().unwrap().clone();
+                info.host_id = canonical.host_id;
+                info.kind = HostKind::Remote;
+                info.transport = canonical.transport;
+                if info.latency_ms.is_none() {
+                    info.latency_ms = canonical.latency_ms;
+                }
+                Ok(RpcResponse::HostInfo(info))
+            }
             Ok(outcome) => outcome,
             Err(_) => {
                 if let Ok(mut map) = self.pending.lock() {
@@ -360,7 +370,14 @@ impl HostClient for DirectOrRelayE2eeHostAdapter
 
     fn drain_events(&self) -> Vec<RpcEventEnvelope>
     {
-        self.events.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+        let canonical_id = self.info.lock().map(|g| g.host_id.clone()).unwrap_or_default();
+        let mut events: Vec<RpcEventEnvelope> = self.events.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        if !canonical_id.is_empty() {
+            for env in &mut events {
+                env.host_id = canonical_id.clone();
+            }
+        }
+        events
     }
 
     fn take_latest_binary_frame(&self) -> Option<Vec<u8>>

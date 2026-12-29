@@ -320,9 +320,15 @@ impl WorkspaceState
             RpcEvent::TerminalOutput { session_id, data_base64 } => {
                 if let Some(sess) = self.terminal_sessions.values_mut().find(|s| s.session_id == session_id) {
                     sess.feed_output_base64(&data_base64);
+                } else if self.pending_terminal_outputs.contains_key(&session_id) || self.pending_terminal_outputs.len() < 8 {
+                    let buf = self.pending_terminal_outputs.entry(session_id).or_default();
+                    if buf.len() < 64 {
+                        buf.push(data_base64);
+                    }
                 }
             }
             RpcEvent::TerminalExited { session_id, .. } => {
+                self.pending_terminal_outputs.remove(&session_id);
                 let exited_pty = self.terminal_sessions.iter().find(|(_, s)| s.session_id == session_id).map(|(k, _)| k.clone());
                 if let Some(pty_id) = exited_pty {
                     self.terminal_sessions.remove(&pty_id);

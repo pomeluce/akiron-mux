@@ -82,7 +82,7 @@ impl AkironMuxApp
         let skill_ui = super::subdomains::SkillEditorUi::new(lang, window, cx);
 
         let default_sessions_placeholder = dirs::data_local_dir()
-            .map(|d| d.join("akmux/sessions").to_string_lossy().into_owned())
+            .map(|d| d.join("akmux").join("sessions").to_string_lossy().into_owned())
             .unwrap_or_else(|| "~/.local/share/akmux/sessions".into());
         let ws_general_dir_input = cx.new(|cx| InputState::new(window, cx).placeholder(default_sessions_placeholder));
         let ws_wt_prefix_input = cx.new(|cx| InputState::new(window, cx).placeholder("akmux/"));

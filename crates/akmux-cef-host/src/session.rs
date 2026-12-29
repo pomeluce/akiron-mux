@@ -51,7 +51,10 @@ pub fn create_chrome_window(api: &Arc<CefApi>, state: &Arc<SharedHostState>, win
     win_info.bounds.height = 800;
     #[cfg(target_os = "windows")]
     {
-        win_info.style = 0x00CF0000 | 0x10000000; // WS_OVERLAPPEDWINDOW | WS_VISIBLE
+        // WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
+        win_info.style = 0x00CF0000 | 0x10000000 | 0x02000000 | 0x04000000;
+        win_info.bounds.x = i32::MIN; // CW_USEDEFAULT
+        win_info.bounds.y = i32::MIN; // CW_USEDEFAULT
     }
 
     let mut bsettings: cef_browser_settings_t = unsafe { std::mem::zeroed() };

@@ -147,7 +147,15 @@ pub(super) fn classify_external_agent_process(agent: AgentKind, argv0: &str, arg
 #[cfg(not(target_os = "linux"))]
 fn probe_non_linux_presence_lock(lock_file: &Path) -> Option<ExternalSessionLock>
 {
-    let file = std::fs::OpenOptions::new().read(true).open(lock_file).ok()?;
+    let file = match std::fs::OpenOptions::new().read(true).open(lock_file) {
+        Ok(f) => f,
+        #[cfg(windows)]
+        Err(err) if matches!(err.raw_os_error(), Some(32) | Some(33)) => {
+            // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33): actively locked by another process.
+            return Some(ExternalSessionLock { app_name: "Antigravity".into() });
+        }
+        Err(_) => return None,
+    };
     match file.try_lock() {
         Ok(()) => {
             let _ = file.unlock();

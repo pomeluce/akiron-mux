@@ -28,7 +28,7 @@ const MAX_SLOT_CAPACITY: usize = 2560 * 2160 * 4;
 pub struct ShmFrameWriter
 {
     path: PathBuf,
-    file: File,
+    file: Option<File>,
     seq: u64,
     active_slot: u32,
     slot_capacity: usize,
@@ -55,7 +55,7 @@ impl ShmFrameWriter
         file.write_all(&header)?;
         Ok(Self {
             path,
-            file,
+            file: Some(file),
             seq: 0,
             active_slot: 0,
             slot_capacity,
@@ -73,23 +73,24 @@ impl ShmFrameWriter
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "BGRA buffer size mismatch or exceeds limit"));
         }
 
+        let file = self.file.as_mut().ok_or_else(|| std::io::Error::other("shm writer already closed"))?;
         let next_slot = if expected_len > self.slot_capacity {
             let grown = expected_len.min(MAX_SLOT_CAPACITY);
             self.slot_capacity = grown;
-            self.file.set_len((SHM_HEADER_BYTES + 2 * grown) as u64)?;
+            file.set_len((SHM_HEADER_BYTES + 2 * grown) as u64)?;
             0u32
         } else {
             1 - self.active_slot
         };
 
         let slot_offset = (SHM_HEADER_BYTES as u64) + (next_slot as u64) * (self.slot_capacity as u64);
-        self.file.seek(SeekFrom::Start(slot_offset))?;
-        self.file.write_all(&bgra[..expected_len])?;
+        file.seek(SeekFrom::Start(slot_offset))?;
+        file.write_all(&bgra[..expected_len])?;
 
         let next_seq = self.seq.wrapping_add(1).max(1);
         let header = encode_header(next_seq, width, height, stride, next_slot, self.slot_capacity as u64);
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.write_all(&header)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&header)?;
 
         self.seq = next_seq;
         self.active_slot = next_slot;
@@ -101,6 +102,8 @@ impl Drop for ShmFrameWriter
 {
     fn drop(&mut self)
     {
+        // Close the file handle before unlinking so Windows does not leave STATUS_DELETE_PENDING.
+        self.file.take();
         let _ = std::fs::remove_file(&self.path);
     }
 }

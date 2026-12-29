@@ -3,10 +3,9 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::preferences::{DesktopPreferences, SavedWindowBounds, WindowCloseAction};
+use crate::preferences::{DesktopPreferences, SavedWindowBounds, WindowCloseAction, WindowTitlebarStyle};
 use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
 use crate::ui::AkironMuxApp;
@@ -14,10 +13,19 @@ use crate::ui::AkironMuxApp;
 /// Top-left inset reserved for macOS native traffic light buttons.
 pub(in crate::ui) const MACOS_TRAFFIC_LIGHT_INSET_PX: f32 = 76.0;
 
-/// Returns `true` on Windows & Linux where AkironMux draws native-style right-side Min/Max/Close controls.
-pub(in crate::ui) fn uses_custom_window_controls() -> bool
+/// Returns `true` when AkironMux should render integrated top-right Min/Max/Close controls.
+/// - Windows: always enabled (native Win32 client-side titlebar)
+/// - macOS: always disabled (uses native top-left traffic lights)
+/// - Linux: controlled by `WindowTitlebarStyle` preference (defaults to `Native` / SSD)
+pub(in crate::ui) fn uses_custom_window_controls(style: WindowTitlebarStyle) -> bool
 {
-    !cfg!(target_os = "macos")
+    if cfg!(target_os = "windows") {
+        true
+    } else if cfg!(target_os = "macos") {
+        false
+    } else {
+        style == WindowTitlebarStyle::Custom
+    }
 }
 
 /// Computes the left sidebar backdrop fill.
@@ -92,9 +100,9 @@ pub(in crate::ui) fn restore_window_bounds(saved: Option<SavedWindowBounds>, cx:
 /// Flexible draggable spacer inside custom client-side titlebars.
 /// On Windows, `WindowControlArea::Drag` maps to native `HTCAPTION` (drag, double-click maximize, Aero Snap).
 /// On Linux, adds `start_window_move()` and double-click `zoom_window()` fallback.
-pub(in crate::ui) fn window_drag_spacer() -> Stateful<Div>
+pub(in crate::ui) fn window_drag_spacer(id: &'static str) -> Stateful<Div>
 {
-    let el = div().id("window-drag-spacer").flex_1().h_full().min_w(px(24.)).window_control_area(WindowControlArea::Drag);
+    let el = div().id(id).flex_1().h_full().min_w(px(24.)).window_control_area(WindowControlArea::Drag);
     #[cfg(not(target_os = "windows"))]
     let el = el.on_mouse_down(MouseButton::Left, |ev, window, _| {
         if ev.click_count >= 2 {
@@ -167,7 +175,13 @@ pub(in crate::ui) fn render_window_controls(is_maximized: bool, p: NeutralPalett
     #[cfg(target_os = "windows")]
     let _ = (cx, WindowCloseAction::QuitApp);
 
-    div().h_full().flex_shrink_0().flex().items_center().when(uses_custom_window_controls(), |el| {
-        el.child(div().w(px(1.)).h(px(16.)).mr_1().bg(rgb(p.border))).child(min_btn).child(max_btn).child(close_btn)
-    })
+    div()
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .child(div().w(px(1.)).h(px(16.)).mr_1().bg(rgb(p.border)))
+        .child(min_btn)
+        .child(max_btn)
+        .child(close_btn)
 }

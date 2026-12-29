@@ -10,7 +10,7 @@ use akmux_daemon::engine::DaemonEngine;
 use akmux_daemon::history::NativeHistoryRoots;
 use akmux_protocol::*;
 
-use common::{FakeDriver, FakeDriverHooks, HookedFakeDriver};
+use common::{wait_until, FakeDriver, FakeDriverHooks, HookedFakeDriver};
 
 #[tokio::test]
 async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
@@ -118,19 +118,20 @@ async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
         other => panic!("unexpected: {other:?}"),
     };
 
-    // Wait briefly for approval request to land and verify Interaction Attention
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    // Wait for Turn 1 approval request to land and verify Interaction Attention
     let approval_1 = format!("apr-{t1_id}");
-    let snap = match engine
-        .handle_rpc(RpcRequest::GetThread {
-            thread_id: thread.summary.id.clone(),
-        })
-        .await
-        .unwrap()
-    {
-        RpcResponse::Thread(t) => *t,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let tid = thread.summary.id.clone();
+    let snap = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.summary.attention == AttentionState::Interaction => Some(*t),
+                _ => None,
+            }
+        },
+        "Turn 1 approval Interaction attention",
+    )
+    .await;
     assert_eq!(snap.summary.attention, AttentionState::Interaction);
 
     // First approval succeeds; duplicate approval from second client MUST fail with Conflict
@@ -158,12 +159,35 @@ async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
         .unwrap_err();
     assert_eq!(dup.code, RpcErrorCode::Conflict);
 
-    // Wait for Turn 2 to reach its approval, then approve it too
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Wait for Turn 2 to dequeue and register its approval, then approve it too
+    let approval_2 = format!("apr-{t2_id}");
+    wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t)
+                    if t.turns.iter().any(|turn| {
+                        turn.items.iter().any(|it| {
+                            matches!(
+                                it,
+                                CanonicalTimelineItem::ApprovalRequest { approval_id, resolution: None, .. }
+                                if approval_id == &approval_2
+                            )
+                        })
+                    }) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            }
+        },
+        "Turn 2 approval request registered",
+    )
+    .await;
     engine
         .handle_rpc(RpcRequest::RespondApproval(RespondApprovalParams {
             thread_id: thread.summary.id.clone(),
-            approval_id: format!("apr-{t2_id}"),
+            approval_id: approval_2,
             decision: ApprovalDecision {
                 option_id: "allow".into(),
                 note: None,
@@ -171,18 +195,18 @@ async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
         }))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let final_thread = match engine
-        .handle_rpc(RpcRequest::GetThread {
-            thread_id: thread.summary.id.clone(),
-        })
-        .await
-        .unwrap()
-    {
-        RpcResponse::Thread(t) => *t,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let final_thread = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.turns.len() == 2 && t.summary.attention == AttentionState::Completion => Some(*t),
+                _ => None,
+            }
+        },
+        "Turn 2 completion",
+    )
+    .await;
     assert_eq!(final_thread.turns.len(), 2);
     assert_eq!(final_thread.summary.attention, AttentionState::Completion);
     // Session must be spawned ONLY ONCE across both turns!
@@ -221,17 +245,18 @@ async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
         })))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    let crashed = match engine
-        .handle_rpc(RpcRequest::GetThread {
-            thread_id: crash_thread.summary.id,
-        })
-        .await
-        .unwrap()
-    {
-        RpcResponse::Thread(t) => *t,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let crash_tid = crash_thread.summary.id.clone();
+    let crashed = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: crash_tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.turns.first().is_some_and(|turn| turn.status == TurnStatus::Failed) => Some(*t),
+                _ => None,
+            }
+        },
+        "Antigravity crash turn failure",
+    )
+    .await;
     assert_eq!(crashed.summary.attention, AttentionState::None);
     assert_eq!(crashed.turns[0].status, TurnStatus::Failed);
 }
@@ -296,7 +321,18 @@ async fn live_permission_switch_native_rename_and_post_compaction_usage_work_end
         })))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    let live_tid = thread.summary.id.clone();
+    wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: live_tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.context_usage.as_ref().is_some_and(|cu| cu.used_tokens == 180_000) => Some(()),
+                _ => None,
+            }
+        },
+        "initial 180K context usage update",
+    )
+    .await;
 
     // 1. Live permission mode switch MUST reach the active DriverSession immediately (`#4`)!
     engine
@@ -345,18 +381,17 @@ async fn live_permission_switch_native_rename_and_post_compaction_usage_work_end
         })))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
-
-    let refreshed = match engine
-        .handle_rpc(RpcRequest::GetThread {
-            thread_id: thread.summary.id.clone(),
-        })
-        .await
-        .unwrap()
-    {
-        RpcResponse::Thread(t) => *t,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let refreshed = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: live_tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.context_usage.as_ref().is_some_and(|cu| cu.used_tokens == 24_000) => Some(*t),
+                _ => None,
+            }
+        },
+        "post-compaction 24K context usage update",
+    )
+    .await;
     let cu = refreshed.context_usage.expect("live context usage preserved across GetThread");
     assert_eq!(cu.used_tokens, 24_000);
     assert_eq!(cu.context_window, Some(200_000));

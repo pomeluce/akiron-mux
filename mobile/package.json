@@ -1,6 +1,6 @@
 {
   "name": "akmux-mobile",
-  "version": "3.0.10",
+  "version": "3.0.11",
   "private": true,
   "engines": {
     "pnpm": ">=10"
@@ -25,7 +25,7 @@
     "expo-secure-store": "~14.0.0",
     "expo-status-bar": "~2.0.0",
     "react": "18.3.1",
-    "react-native": "0.76.5",
+    "react-native": "0.76.9",
     "react-native-safe-area-context": "4.12.0"
   },
   "devDependencies": {

@@ -67,6 +67,18 @@ pub enum WindowCloseAction
     QuitApp,
 }
 
+/// Window titlebar & decoration style on Linux (Windows always uses Integrated CSD; macOS uses native traffic lights).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowTitlebarStyle
+{
+    /// System/compositor-managed window decorations (SSD) without embedded top-right buttons.
+    #[default]
+    Native,
+    /// Client-side integrated titlebar (CSD) with embedded Min/Max/Close controls in the top-right bar.
+    Custom,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FollowUpMode

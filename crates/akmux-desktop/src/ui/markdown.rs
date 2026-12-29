@@ -300,9 +300,23 @@ fn canonicalize_slash_path(raw: &str) -> Option<String>
     Some(slash)
 }
 
+fn is_windows_slash_path(s: &str) -> bool
+{
+    let b = s.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || s.starts_with("//")
+}
+
 fn strip_root_prefix(path: &str, root_trim: &str) -> Option<String>
 {
-    let rest = path.strip_prefix(root_trim)?;
+    let rest = if is_windows_slash_path(path) && is_windows_slash_path(root_trim) {
+        if path.len() >= root_trim.len() && path.is_char_boundary(root_trim.len()) && path[..root_trim.len()].eq_ignore_ascii_case(root_trim) {
+            &path[root_trim.len()..]
+        } else {
+            return None;
+        }
+    } else {
+        path.strip_prefix(root_trim)?
+    };
     if !rest.starts_with('/') {
         return None;
     }

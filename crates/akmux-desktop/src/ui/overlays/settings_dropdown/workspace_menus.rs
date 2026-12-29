@@ -187,11 +187,7 @@ impl AkironMuxApp
         let lang = self.state.language;
         let copied_msg = i18n::text(lang, "toast.copied");
         let cwd = self.state.active_cwd().unwrap_or_default();
-        let full_path = if cwd.is_empty() {
-            rel_path.clone()
-        } else {
-            format!("{}/{}", cwd.trim_end_matches('/'), rel_path.trim_start_matches('/'))
-        };
+        let full_path = join_host_path(&cwd, &rel_path);
         let is_local_host = self.state.active_host_info().is_some_and(|h| h.kind == HostKind::Local);
 
         let full_reveal = full_path.clone();
@@ -382,6 +378,7 @@ fn reveal_in_system_file_manager(full_path: &str, is_dir: bool)
 {
     let owned_path = full_path.to_owned();
     let _ = std::thread::Builder::new().name("akmux-reveal-file".into()).spawn(move || {
+        #[cfg(not(target_os = "windows"))]
         let p = std::path::Path::new(&owned_path);
         #[cfg(target_os = "macos")]
         {
@@ -394,11 +391,15 @@ fn reveal_in_system_file_manager(full_path: &str, is_dir: bool)
         }
         #[cfg(target_os = "windows")]
         {
-            let mut cmd = std::process::Command::new("explorer");
+            use std::os::windows::process::CommandExt;
+            let win_path = owned_path.replace('/', "\\");
+            let mut cmd = std::process::Command::new("explorer.exe");
             if is_dir {
-                cmd.arg(p);
+                cmd.arg(&win_path);
             } else {
-                cmd.arg(format!("/select,{}", p.display()));
+                // Use raw_arg so `/select,"<path with spaces>"` is parsed properly by Explorer.
+                let escaped = win_path.replace('"', "");
+                cmd.raw_arg(format!("/select,\"{escaped}\""));
             }
             let _ = cmd.status();
         }
@@ -426,4 +427,19 @@ fn reveal_in_system_file_manager(full_path: &str, is_dir: bool)
             }
         }
     });
+}
+
+fn join_host_path(cwd: &str, rel_path: &str) -> String
+{
+    if cwd.is_empty() {
+        return rel_path.to_owned();
+    }
+    let is_win = cwd.contains('\\') || (cwd.as_bytes().get(1) == Some(&b':') && cwd.as_bytes()[0].is_ascii_alphabetic());
+    if is_win {
+        let base = cwd.trim_end_matches(['/', '\\']);
+        let rel = rel_path.trim_start_matches(['/', '\\']).replace('/', "\\");
+        format!("{base}\\{rel}")
+    } else {
+        format!("{}/{}", cwd.trim_end_matches('/'), rel_path.trim_start_matches('/'))
+    }
 }

@@ -41,6 +41,7 @@ impl AkironMuxApp
     pub(in crate::ui) fn toggle_wsl_distro_connection(&mut self, distro: String, enable: bool, cx: &mut Context<Self>)
     {
         if !enable {
+            self.state.wsl_connecting_distros.remove(&distro);
             self.state.disconnect_wsl_distro(&distro);
             cx.notify();
             return;
@@ -54,7 +55,11 @@ impl AkironMuxApp
             let d = distro.clone();
             let res = cx.background_executor().spawn(async move { WslHostAdapter::connect(&d) }).await;
             let _ = this.update(cx, |app, cx| {
-                app.state.wsl_connecting_distros.remove(&distro);
+                // Respect user toggling the distro OFF while the connection was still in flight.
+                if !app.state.wsl_connecting_distros.remove(&distro) {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(adapter) => {
                         app.state.register_connected_wsl_host(&distro, Arc::new(adapter));

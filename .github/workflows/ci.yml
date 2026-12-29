@@ -49,16 +49,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-08-14
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-windows
-      - name: GUI compile check
-        run: cargo check -p akmux-desktop --features gui
-      - name: Headless workspace tests
-        run: cargo test --workspace --no-default-features
+      - name: Clippy (GUI & headless desktop)
+        run: |
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo clippy -p akmux-desktop --all-targets --no-default-features -- -D warnings
+      - name: Workspace tests (headless & GUI)
+        run: |
+          cargo test --workspace --no-default-features
+          cargo test -p akmux-desktop --features gui
 
   rust-macos:
     name: macOS Rust workspace

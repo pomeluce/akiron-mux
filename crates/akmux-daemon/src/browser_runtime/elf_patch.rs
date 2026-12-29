@@ -192,8 +192,8 @@ pub(crate) fn build_chromium_command(exe: &Path) -> Command
     if let Some(parent) = exe.parent() {
         let _ = ensure_linux_elf_runtime_patched(parent);
     }
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut cmd = Command::new(exe);
+    crate::process_util::configure_std_background(&mut cmd);
     #[cfg(target_os = "linux")]
     if let Ok(extra_rpath) = std::env::var("AKMUX_CHROMIUM_RPATH") {
         let extra_rpath = extra_rpath.trim();

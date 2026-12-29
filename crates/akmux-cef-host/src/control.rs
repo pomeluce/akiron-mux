@@ -239,7 +239,7 @@ mod tests
         // 3. Disconnecting parent client flips shutdown_flag so zero orphan CEF processes linger.
         drop(reader);
         drop(stream);
-        for _ in 0..40 {
+        for _ in 0..200 {
             if shutdown.load(Ordering::SeqCst) {
                 break;
             }

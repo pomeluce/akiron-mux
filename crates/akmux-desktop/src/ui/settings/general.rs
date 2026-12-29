@@ -3,12 +3,15 @@
 //! Uses compact ChatGPT-style dropdown triggers instead of cluttered button grids.
 
 use akmux_protocol::ApprovalPermissionMode;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::i18n::{self, Language};
 use crate::preferences::{ActivityDisplayMode, FollowUpMode, SendShortcutMode, StartupScreenMode, WindowCloseAction};
 use crate::state::SettingsSection;
-use crate::theme::{is_niri_compositor, NeutralPalette};
+#[cfg(target_os = "linux")]
+use crate::theme::is_niri_compositor;
+use crate::theme::NeutralPalette;
 use crate::ui::AkironMuxApp;
 
 impl AkironMuxApp
@@ -20,6 +23,7 @@ impl AkironMuxApp
         let prefs = &self.state.preferences;
         let ws = &self.state.host_workspace_settings;
         let host = self.state.active_host_info();
+        #[cfg(target_os = "linux")]
         let diag_str = format!(
             "AkironMux Desktop v{} · Daemon v{} · OS {}/{} · Wayland/Niri: {}",
             env!("CARGO_PKG_VERSION"),
@@ -27,6 +31,14 @@ impl AkironMuxApp
             std::env::consts::OS,
             std::env::consts::ARCH,
             is_niri_compositor()
+        );
+        #[cfg(not(target_os = "linux"))]
+        let diag_str = format!(
+            "AkironMux Desktop v{} · Daemon v{} · OS {}/{}",
+            env!("CARGO_PKG_VERSION"),
+            host.map(|h| h.daemon_version.as_str()).unwrap_or("-"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
         );
         let diag_copy = diag_str.clone();
         let mod_enter_label = i18n::shortcut_label("Enter");
@@ -139,19 +151,20 @@ impl AkironMuxApp
                         self.dropdown_trigger("dd-default-perm", "default_permission_mode", default_perm_val.to_owned(), None, false, p, cx),
                         p,
                     ))
-                    .child(self.setting_divider(p))
-                    .child(self.setting_row(
-                        match lang {
-                            Language::ZhCn => "关闭窗口时",
-                            Language::English => "When Closing Window",
-                        },
-                        match lang {
-                            Language::ZhCn => "默认最小化到托盘并保持后台运行；完全退出程序时将同步关闭本地 akmuxd",
-                            Language::English => "Minimize to tray by default; quitting Desktop cleanly stops local akmuxd",
-                        },
-                        self.dropdown_trigger("dd-window-close", "window_close_action", close_action_val.to_owned(), None, false, p, cx),
-                        p,
-                    )),
+                    .when(self.tray_handle.is_active(), |el| {
+                        el.child(self.setting_divider(p)).child(self.setting_row(
+                            match lang {
+                                Language::ZhCn => "关闭窗口时",
+                                Language::English => "When Closing Window",
+                            },
+                            match lang {
+                                Language::ZhCn => "默认最小化到托盘并保持后台运行；完全退出程序时将同步关闭本地 akmuxd",
+                                Language::English => "Minimize to tray by default; quitting Desktop cleanly stops local akmuxd",
+                            },
+                            self.dropdown_trigger("dd-window-close", "window_close_action", close_action_val.to_owned(), None, false, p, cx),
+                            p,
+                        ))
+                    }),
             )
             // ---- Group 2: Editor Options (`9a`) ----
             .child(self.settings_section_heading(i18n::text(lang, "set.gen.editor_heading"), p))

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+mod common;
+
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -7,6 +10,7 @@ use akmux_daemon::drivers::{AgentDriver, BoxFuture, DriverError, DriverEvent, Dr
 use akmux_daemon::engine::DaemonEngine;
 use akmux_daemon::history::NativeHistoryRoots;
 use akmux_protocol::*;
+use common::wait_until;
 use tokio::sync::mpsc;
 
 struct FlakyStartDriver
@@ -183,8 +187,19 @@ async fn failed_session_start_rolls_back_turn_queue_and_staged_attachments_resol
         other => panic!("unexpected: {other:?}"),
     }
 
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    let recorded = seen.lock().unwrap();
+    let recorded = wait_until(
+        Duration::from_secs(5),
+        || async {
+            let guard = seen.lock().unwrap();
+            if guard.len() == 1 {
+                Some(guard.clone())
+            } else {
+                None
+            }
+        },
+        "RecordingSession receiving staged attachment",
+    )
+    .await;
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].id, "att-design");
     assert_eq!(recorded[0].mime_type, "text/markdown");

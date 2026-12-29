@@ -24,8 +24,8 @@ impl AkironMuxApp
         // Group changed files by directory for clean right-pane Changes Tree (`#19`)
         let mut by_dir: BTreeMap<String, Vec<(usize, &GitDiffFileSummary)>> = BTreeMap::new();
         for (idx, f) in self.state.diff_files.iter().enumerate() {
-            let dir = match f.path.rsplit_once('/') {
-                Some((parent, _)) => parent.to_owned(),
+            let dir = match f.path.rsplit_once(['/', '\\']) {
+                Some((parent, _)) => parent.replace('\\', "/"),
                 None => String::new(),
             };
             by_dir.entry(dir).or_default().push((idx, f));
@@ -82,7 +82,7 @@ impl AkironMuxApp
                     let path_discard = f.path.clone();
                     let path_stage = f.path.clone();
                     let path_sel = f.path.clone();
-                    let file_name = f.path.rsplit('/').next().unwrap_or(&f.path).to_owned();
+                    let file_name = f.path.rsplit(['/', '\\']).next().unwrap_or(&f.path).to_owned();
                     let is_sel = selected_file == Some(f.path.as_str());
                     let is_staged = f.staged;
                     let status_col = match f.status.as_str() {
@@ -94,7 +94,7 @@ impl AkironMuxApp
                     tree_list = tree_list.child(
                         div()
                             .id(SharedString::from(format!("diff-file-row-{idx}")))
-                            .pl(if f.path.contains('/') { px(16.) } else { px(6.) })
+                            .pl(if f.path.contains(['/', '\\']) { px(16.) } else { px(6.) })
                             .pr_1p5()
                             .py_1()
                             .rounded_md()

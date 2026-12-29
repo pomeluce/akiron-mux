@@ -53,6 +53,10 @@ pub fn normalize_path(raw: &str) -> String
     let resolved = canonicalize_clean(path).unwrap_or_else(|_| lexical_normalize(path));
     let mut s = strip_windows_verbatim_prefix(&resolved.to_string_lossy());
     while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
+        // Preserve Windows drive roots like `C:\` so they never decay into drive-relative `C:`.
+        if s.len() == 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+            break;
+        }
         s.pop();
     }
     s

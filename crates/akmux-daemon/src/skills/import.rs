@@ -48,12 +48,13 @@ impl SkillManager
             if dst.exists() {
                 return Err(RpcError::new(RpcErrorCode::Conflict, format!("skill directory `{}` already exists", dst.display())));
             }
+            let hooks_path_cfg = if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" };
             let out = crate::process_util::std_background_command("git")
                 .args([
                     "-c",
                     "core.symlinks=false",
                     "-c",
-                    "core.hooksPath=/dev/null",
+                    hooks_path_cfg,
                     "-c",
                     "protocol.file.allow=never",
                     "clone",

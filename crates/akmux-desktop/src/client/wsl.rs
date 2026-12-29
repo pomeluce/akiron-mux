@@ -155,14 +155,14 @@ impl WslHostAdapter
 
         let started = Instant::now();
         let deployed_bin = ensure_wsl_binaries_deployed(clean)?;
+        let path_prefix = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}\"; export PATH; ";
         let launch_script = match deployed_bin {
-            Some(remote_path) => format!("exec \"{remote_path}\" bridge-stdio"),
-            None => concat!(
-                "for b in \"$HOME/.local/share/akmux/bin/akmuxd\" \"$HOME/.cargo/bin/akmuxd\" ",
-                "/run/current-system/sw/bin/akmuxd /usr/local/bin/akmuxd /usr/bin/akmuxd \"$(command -v akmuxd 2>/dev/null)\"; ",
-                "do [ -x \"$b\" ] && exec \"$b\" bridge-stdio; done; exit 127"
-            )
-            .to_owned(),
+            Some(remote_path) => format!("{path_prefix}exec \"{remote_path}\" bridge-stdio"),
+            None => format!(
+                "{path_prefix}for b in \"$HOME/.local/share/akmux/bin/akmuxd\" \"$HOME/.cargo/bin/akmuxd\" \
+                 /run/current-system/sw/bin/akmuxd /usr/local/bin/akmuxd /usr/bin/akmuxd \"$(command -v akmuxd 2>/dev/null)\"; \
+                 do [ -x \"$b\" ] && exec \"$b\" bridge-stdio; done; exit 127"
+            ),
         };
 
         let host_id = wsl_host_id_for_distro(clean);
@@ -185,7 +185,8 @@ impl WslHostAdapter
             registered_agents: Vec::new(),
         };
 
-        let args = vec!["-d".into(), clean.to_owned(), "--".into(), "sh".into(), "-lc".into(), launch_script];
+        // Use non-login `sh -c` so user login profiles/MOTDs never corrupt the binary `AKMXBRG1` handshake.
+        let args = vec!["-d".into(), clean.to_owned(), "--".into(), "sh".into(), "-c".into(), launch_script];
         let inner = StdioBridgeHostAdapter::spawn("wsl.exe", &args, placeholder)?;
         let mut wsl_info = inner.host_info();
         wsl_info.host_id = host_id;

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -55,7 +55,7 @@ struct HostSlot
 pub struct RelayHub
 {
     next_conn_id: Arc<AtomicU64>,
-    slots: Arc<Mutex<HashMap<String, HostSlot>>>,
+    slots: Arc<StdMutex<HashMap<String, HostSlot>>>,
     forwarded_frames: Arc<AtomicU64>,
     forwarded_push_envelopes: Arc<Mutex<Vec<akmux_protocol::OpaquePushEnvelope>>>,
 }
@@ -198,65 +198,96 @@ impl RelayHub
     #[allow(clippy::result_large_err)]
     async fn handle_websocket(&self, stream: TcpStream) -> Result<(), String>
     {
-        let mut route_path = String::new();
         let ws_cfg = WebSocketConfig {
             max_message_size: Some(akmux_protocol::MAX_FRAME_LEN + 4096),
             max_frame_size: Some(akmux_protocol::MAX_FRAME_LEN + 4096),
             ..Default::default()
         };
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, mut rx) = mpsc::channel::<Message>(128);
+
+        // Register valid slot synchronously BEFORE HTTP 101 is sent so clients cannot race
+        // slot publication after `connect_async` completes.
+        enum Registration
+        {
+            Registered
+            {
+                is_host: bool,
+                host_id: String,
+            },
+            RejectAndClose(String),
+            InvalidRoute(String),
+        }
+        let mut registration: Option<Registration> = None;
+
         let ws = tokio_tungstenite::accept_hdr_async_with_config(
             stream,
             |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
-                route_path = req.uri().path().to_owned();
+                let route_path = req.uri().path().to_owned();
+                let parts: Vec<&str> = route_path.trim_matches('/').split('/').collect();
+                if parts.len() != 2 || !matches!(parts[0], "host" | "client") || parts[1].is_empty() {
+                    registration = Some(Registration::InvalidRoute(format!(
+                        "invalid relay route `{route_path}`; expected /host/<id> or /client/<id>"
+                    )));
+                    return Ok(resp);
+                }
+                let is_host = parts[0] == "host";
+                let host_id = parts[1].to_owned();
+                let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+                map.retain(|_, s| s.host.is_some() || s.client.is_some());
+                if !map.contains_key(&host_id) && map.len() >= MAX_RELAY_SLOTS {
+                    registration = Some(Registration::RejectAndClose("relay slot capacity exceeded".into()));
+                    return Ok(resp);
+                }
+                let slot = map.entry(host_id.clone()).or_insert_with(|| HostSlot {
+                    host: None,
+                    client: None,
+                    last_activity: Instant::now(),
+                });
+                if is_host && slot.host.is_some() {
+                    registration = Some(Registration::RejectAndClose(format!("host slot `{host_id}` already occupied")));
+                    return Ok(resp);
+                }
+                slot.last_activity = Instant::now();
+                let ep = PeerEndpoint { conn_id, tx: tx.clone() };
+                if is_host {
+                    slot.host = Some(ep);
+                } else {
+                    if let Some(prev_client) = slot.client.take() {
+                        let _ = prev_client.tx.try_send(Message::Close(None));
+                    }
+                    slot.client = Some(ep);
+                }
+                registration = Some(Registration::Registered { is_host, host_id });
                 Ok(resp)
             },
             Some(ws_cfg),
         )
-        .await
-        .map_err(|e| format!("ws upgrade failed: {e}"))?;
+        .await;
 
-        let parts: Vec<&str> = route_path.trim_matches('/').split('/').collect();
-        if parts.len() != 2 || !matches!(parts[0], "host" | "client") || parts[1].is_empty() {
-            return Err(format!("invalid relay route `{route_path}`; expected /host/<id> or /client/<id>"));
-        }
-        let is_host = parts[0] == "host";
-        let host_id = parts[1].to_owned();
-        let conn_id = self.next_conn_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let ws = match ws {
+            Ok(ws) => ws,
+            Err(e) => {
+                if let Some(Registration::Registered { is_host, host_id }) = registration {
+                    self.unregister_slot(&host_id, is_host, conn_id);
+                }
+                return Err(format!("ws upgrade failed: {e}"));
+            }
+        };
 
         let (mut ws_write, mut ws_read) = ws.split();
-        let (tx, mut rx) = mpsc::channel::<Message>(128);
-
-        // Register endpoint in slot with strict hijacking & capacity protection
-        {
-            let mut map = self.slots.lock().await;
-            // Reclaim stale empty slots before enforcing cap
-            map.retain(|_, s| s.host.is_some() || s.client.is_some());
-            if !map.contains_key(&host_id) && map.len() >= MAX_RELAY_SLOTS {
+        let (is_host, host_id) = match registration {
+            Some(Registration::Registered { is_host, host_id }) => (is_host, host_id),
+            Some(Registration::RejectAndClose(reason)) => {
                 let _ = ws_write.send(Message::Close(None)).await;
-                return Err("relay slot capacity exceeded".into());
+                return Err(reason);
             }
-            let slot = map.entry(host_id.clone()).or_insert_with(|| HostSlot {
-                host: None,
-                client: None,
-                last_activity: Instant::now(),
-            });
-            if is_host && slot.host.is_some() {
-                // Never allow unauthenticated takeover of an active Host slot!
+            Some(Registration::InvalidRoute(reason)) => {
                 let _ = ws_write.send(Message::Close(None)).await;
-                return Err(format!("host slot `{host_id}` already occupied"));
+                return Err(reason);
             }
-            slot.last_activity = Instant::now();
-            let ep = PeerEndpoint { conn_id, tx: tx.clone() };
-            if is_host {
-                slot.host = Some(ep);
-            } else {
-                // Close previous client if reconnecting so the host resets cleanly
-                if let Some(prev_client) = slot.client.take() {
-                    let _ = prev_client.tx.try_send(Message::Close(None));
-                }
-                slot.client = Some(ep);
-            }
-        }
+            None => return Err("missing websocket route registration".into()),
+        };
 
         let writer = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -297,7 +328,7 @@ impl RelayHub
 
             // Forward opaque ciphertext frame directly to peer without inspecting bytes
             let peer_tx = {
-                let mut map = self.slots.lock().await;
+                let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
                 map.get_mut(&host_id).and_then(|slot| {
                     slot.last_activity = Instant::now();
                     if is_host {
@@ -318,12 +349,18 @@ impl RelayHub
         }
 
         writer.abort();
+        self.unregister_slot(&host_id, is_host, conn_id);
+        Ok(())
+    }
+
+    fn unregister_slot(&self, host_id: &str, is_host: bool, conn_id: u64)
+    {
         // Clean up ONLY our own `conn_id` reference (never clobber a replacement connection!)
         // When a client disconnects, signal the host peer to close so `akmuxd` resets its Noise responder cleanly.
         let mut peer_to_reset: Option<mpsc::Sender<Message>> = None;
         {
-            let mut map = self.slots.lock().await;
-            if let Some(slot) = map.get_mut(&host_id) {
+            let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = map.get_mut(host_id) {
                 if is_host {
                     if slot.host.as_ref().is_some_and(|p| p.conn_id == conn_id) {
                         slot.host = None;
@@ -334,14 +371,13 @@ impl RelayHub
                     peer_to_reset = slot.host.as_ref().map(|p| p.tx.clone());
                 }
                 if slot.host.is_none() && slot.client.is_none() {
-                    map.remove(&host_id);
+                    map.remove(host_id);
                 }
             }
         }
         if let Some(peer) = peer_to_reset {
             let _ = peer.try_send(Message::Close(None));
         }
-        Ok(())
     }
 }
 
@@ -386,12 +422,20 @@ mod tests
         // Active legitimate host & client remain connected and continue forwarding!
         let payload = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x42];
         client_ws.send(Message::Binary(payload.clone())).await.unwrap();
-        let received = host_ws.next().await.unwrap().unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(5), host_ws.next())
+            .await
+            .expect("host_ws timed out")
+            .unwrap()
+            .unwrap();
         assert_eq!(received.into_data(), payload);
 
         let reply = vec![0xCA, 0xFE, 0xBA, 0xBE];
         host_ws.send(Message::Binary(reply.clone())).await.unwrap();
-        let client_got = client_ws.next().await.unwrap().unwrap();
+        let client_got = tokio::time::timeout(Duration::from_secs(5), client_ws.next())
+            .await
+            .expect("client_ws timed out")
+            .unwrap()
+            .unwrap();
         assert_eq!(client_got.into_data(), reply);
         assert_eq!(hub.forwarded_frames(), 2);
 

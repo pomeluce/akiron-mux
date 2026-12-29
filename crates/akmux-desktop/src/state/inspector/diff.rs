@@ -55,7 +55,10 @@ impl WorkspaceState
                 self.diff_deletions = deletions;
                 self.diff_files = files;
                 if let Some(sel) = self.diff_selected_file.as_deref() {
-                    if !self.diff_files.iter().any(|f| f.path == sel) {
+                    let norm_sel = sel.replace('\\', "/");
+                    if let Some(matched) = self.diff_files.iter().find(|f| f.path == sel || f.path.replace('\\', "/") == norm_sel) {
+                        self.diff_selected_file = Some(matched.path.clone());
+                    } else {
                         self.diff_selected_file = None;
                     }
                 }

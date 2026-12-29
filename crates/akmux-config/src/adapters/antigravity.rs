@@ -39,16 +39,12 @@ fn official_auth_paths(target: &Target) -> Vec<PathBuf>
             ".gemini/google_accounts.json",
             ".antigravity/auth.json",
         ];
-        match target.os.as_deref() {
-            Some("macos") => {
-                rels.push("Library/Application Support/Antigravity/credential-user-scope");
-                rels.push("Library/Application Support/antigravity/credential-user-scope");
-            }
-            Some("windows") => {
-                rels.push("AppData/Roaming/Antigravity/credential-user-scope");
-                rels.push("AppData/Roaming/antigravity/credential-user-scope");
-            }
-            _ => {}
+        if target.os.as_deref() == Some("macos") {
+            rels.push("Library/Application Support/Antigravity/credential-user-scope");
+            rels.push("Library/Application Support/antigravity/credential-user-scope");
+        } else if target.is_windows_native() || target.os.as_deref() == Some("windows") {
+            rels.push("AppData/Roaming/Antigravity/credential-user-scope");
+            rels.push("AppData/Roaming/antigravity/credential-user-scope");
         }
         for rel in rels {
             let native = join_native(home, rel);
@@ -59,7 +55,7 @@ fn official_auth_paths(target: &Target) -> Vec<PathBuf>
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             paths.push(PathBuf::from(xdg).join("antigravity").join("credential-user-scope"));
         }
-        if target.os.as_deref() == Some("windows") {
+        if target.is_windows_native() {
             if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
                 let appdata = PathBuf::from(appdata);
                 paths.push(appdata.join("Antigravity").join("credential-user-scope"));

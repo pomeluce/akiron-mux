@@ -5,7 +5,7 @@ use akmux_protocol::*;
 use crate::i18n::Language;
 use crate::preferences::{
     AccentColor, ActivityDisplayMode, CodeBlockTheme, DiffMarkerStyle, FollowUpMode, NotificationSound, ReadingDensity, ReduceMotionMode, SendShortcutMode, StartupScreenMode,
-    ThemePreset, UiFontWeight, WindowCloseAction,
+    ThemePreset, UiFontWeight, WindowCloseAction, WindowTitlebarStyle,
 };
 use crate::state::SkillScopeFilter;
 use crate::theme::ThemeMode;
@@ -35,6 +35,10 @@ impl AkironMuxApp
                     StartupScreenMode::NewChat
                 };
                 self.state.update_preferences(|pr| pr.startup_screen = m);
+            }
+            "window_titlebar_style" => {
+                let style = if val == "custom" { WindowTitlebarStyle::Custom } else { WindowTitlebarStyle::Native };
+                self.state.update_preferences(|pr| pr.window_titlebar_style = style);
             }
             "window_close_action" => {
                 let act = if val == "quit_app" {

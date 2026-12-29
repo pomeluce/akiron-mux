@@ -9,7 +9,7 @@ use std::time::Duration;
 use akmux_protocol::ThreadSpace;
 use gpui_kit::*;
 
-use super::window_chrome::{capture_window_bounds, persist_window_bounds, restore_window_bounds};
+use super::window_chrome::{capture_window_bounds, persist_window_bounds, restore_window_bounds, uses_custom_window_controls};
 use super::{ActiveOverlay, AkironMuxApp};
 use crate::client::HostClient;
 use crate::preferences::{DesktopPreferences, WindowCloseAction};
@@ -71,14 +71,19 @@ pub fn run_desktop(client: Arc<dyn HostClient>)
                 let tray_close_handle = tray_handle.clone();
                 move |initial_action: Option<DesktopTrayEvent>, cx: &mut App| {
                     let prefs_now = DesktopPreferences::load_from(&DesktopPreferences::default_path());
+                    let use_client_titlebar = cfg!(target_os = "macos") || uses_custom_window_controls(prefs_now.window_titlebar_style);
                     let options = WindowOptions {
                         window_bounds: Some(restore_window_bounds(prefs_now.window_bounds, cx)),
                         titlebar: Some(TitlebarOptions {
                             title: Some("AkironMux".into()),
-                            appears_transparent: true,
-                            traffic_light_position: Some(point(px(12.), px(16.))),
+                            appears_transparent: use_client_titlebar,
+                            traffic_light_position: use_client_titlebar.then_some(point(px(12.), px(16.))),
                         }),
-                        window_decorations: Some(WindowDecorations::Client),
+                        window_decorations: if use_client_titlebar && !cfg!(target_os = "macos") {
+                            Some(WindowDecorations::Client)
+                        } else {
+                            None
+                        },
                         window_background: if prefs_now.translucent_sidebar {
                             WindowBackgroundAppearance::Blurred
                         } else {

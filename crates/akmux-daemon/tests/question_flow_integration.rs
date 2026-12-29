@@ -1,13 +1,18 @@
 //! Integration tests verifying interactive Question request -> WaitingApproval -> RespondQuestion
 //! end-to-end through `DaemonEngine`.
 
+#[allow(dead_code)]
+mod common;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use akmux_daemon::drivers::{AgentDriver, BoxFuture, DriverError, DriverEvent, DriverSession, DriverStartRequest, DriverTurnInput};
 use akmux_daemon::engine::DaemonEngine;
 use akmux_daemon::history::NativeHistoryRoots;
 use akmux_protocol::*;
+use common::wait_until;
 use tokio::sync::{mpsc, Notify};
 
 struct QuestionFakeDriver
@@ -197,11 +202,17 @@ async fn interactive_question_sets_interaction_attention_and_resumes_turn_after_
         })))
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
-
-    let RpcResponse::Thread(waiting) = engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.unwrap() else {
-        panic!("expected thread");
-    };
+    let waiting = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.summary.attention == AttentionState::Interaction => Some(*t),
+                _ => None,
+            }
+        },
+        "question Interaction attention",
+    )
+    .await;
     assert_eq!(waiting.summary.attention, AttentionState::Interaction);
     assert_eq!(waiting.summary.pending_interaction, Some(PendingInteractionKind::Question));
     assert_eq!(waiting.turns[0].status, TurnStatus::WaitingApproval);
@@ -228,11 +239,17 @@ async fn interactive_question_sets_interaction_attention_and_resumes_turn_after_
         }))
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(45)).await;
-
-    let RpcResponse::Thread(done) = engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.unwrap() else {
-        panic!("expected thread");
-    };
+    let done = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.turns.first().is_some_and(|turn| turn.status == TurnStatus::Completed) => Some(*t),
+                _ => None,
+            }
+        },
+        "question turn completion",
+    )
+    .await;
     assert_eq!(done.turns[0].status, TurnStatus::Completed);
     assert_eq!(done.summary.pending_interaction, None);
     assert_eq!(done.summary.attention, AttentionState::Completion);

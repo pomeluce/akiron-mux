@@ -271,7 +271,7 @@ impl AkironMuxApp
 
         let inbox_col = self.render_automation_history_list(filtered_inbox, p, cx);
 
-        let show_win_controls = uses_custom_window_controls();
+        let show_win_controls = uses_custom_window_controls(self.state.preferences.window_titlebar_style);
         let auto_pl = if cfg!(target_os = "macos") && self.state.sidebar_collapsed {
             px(MACOS_TRAFFIC_LIGHT_INSET_PX + 8.0)
         } else {
@@ -328,7 +328,7 @@ impl AkironMuxApp
                                     .child(i18n::pick(lang, "定时任务", "Scheduled Tasks")),
                             ),
                     )
-                    .child(window_drag_spacer())
+                    .child(window_drag_spacer("drag-automations-header"))
                     .child(
                         div()
                             .flex()

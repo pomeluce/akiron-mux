@@ -11,7 +11,7 @@ use akmux_daemon::engine::DaemonEngine;
 use akmux_daemon::history::NativeHistoryRoots;
 use akmux_protocol::*;
 
-use common::FakeDriver;
+use common::{wait_until, FakeDriver};
 
 #[tokio::test]
 async fn recall_queued_turns_atomically_prevents_execution_and_emits_queue_events()
@@ -96,11 +96,17 @@ async fn recall_queued_turns_atomically_prevents_execution_and_emits_queue_event
         other => panic!("unexpected: {other:?}"),
     };
 
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let snap = match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.unwrap() {
-        RpcResponse::Thread(t) => *t,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let snap = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.summary.attention == AttentionState::Interaction && t.queued_turn_count == 2 => Some(*t),
+                _ => None,
+            }
+        },
+        "Turn 1 approval with 2 queued turns",
+    )
+    .await;
     assert_eq!(snap.queued_turn_count, 2);
     assert_eq!(snap.queued_turns.len(), 2);
     assert_eq!(snap.queued_turns[0].text, "Keep queued");
@@ -137,7 +143,31 @@ async fn recall_queued_turns_atomically_prevents_execution_and_emits_queue_event
         }))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let approval_2 = format!("apr-{t2_id}");
+    wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t)
+                    if t.queued_turn_count == 0
+                        && t.turns.iter().any(|turn| {
+                            turn.items.iter().any(|it| {
+                                matches!(
+                                    it,
+                                    CanonicalTimelineItem::ApprovalRequest { approval_id, resolution: None, .. }
+                                    if approval_id == &approval_2
+                                )
+                            })
+                        }) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            }
+        },
+        "Turn 2 dequeued and awaiting approval",
+    )
+    .await;
 
     match engine
         .handle_rpc(RpcRequest::RecallQueuedTurn {
@@ -158,7 +188,7 @@ async fn recall_queued_turns_atomically_prevents_execution_and_emits_queue_event
     engine
         .handle_rpc(RpcRequest::RespondApproval(RespondApprovalParams {
             thread_id: tid.clone(),
-            approval_id: format!("apr-{t2_id}"),
+            approval_id: approval_2,
             decision: ApprovalDecision {
                 option_id: "allow".into(),
                 note: None,
@@ -166,12 +196,18 @@ async fn recall_queued_turns_atomically_prevents_execution_and_emits_queue_event
         }))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let final_thread = match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid }).await.unwrap() {
-        RpcResponse::Thread(t) => *t,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let final_thread = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.turns.len() == 2 && t.summary.attention == AttentionState::Completion => Some(*t),
+                _ => None,
+            }
+        },
+        "Turn 2 completion",
+    )
+    .await;
     assert_eq!(final_thread.turns.len(), 2);
     assert!(final_thread.turns.iter().all(|t| t.id != t3_id));
 

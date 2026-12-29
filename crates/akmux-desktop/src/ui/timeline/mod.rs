@@ -57,7 +57,7 @@ impl AkironMuxApp
             None => (None, None),
         };
 
-        let show_center_win_controls = !self.state.inspector_open && uses_custom_window_controls();
+        let show_center_win_controls = !self.state.inspector_open && uses_custom_window_controls(self.state.preferences.window_titlebar_style);
         let header_pl = if cfg!(target_os = "macos") && self.state.sidebar_collapsed {
             px(MACOS_TRAFFIC_LIGHT_INSET_PX + 8.0)
         } else {
@@ -220,7 +220,7 @@ impl AkironMuxApp
                         )
                     }),
             )
-            .child(window_drag_spacer())
+            .child(window_drag_spacer("drag-center-header"))
             .child(
                 div()
                     .h_full()

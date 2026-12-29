@@ -5,7 +5,7 @@ use akmux_protocol::*;
 use crate::i18n::{self, Language};
 use crate::preferences::{
     AccentColor, ActivityDisplayMode, CodeBlockTheme, DiffMarkerStyle, FollowUpMode, NotificationSound, ReadingDensity, ReduceMotionMode, SendShortcutMode, StartupScreenMode,
-    ThemePreset, UiFontWeight, WindowCloseAction,
+    ThemePreset, UiFontWeight, WindowCloseAction, WindowTitlebarStyle,
 };
 use crate::state::SkillScopeFilter;
 use crate::theme::{NeutralPalette, ThemeMode};
@@ -38,6 +38,23 @@ impl AkironMuxApp
                         i18n::text(lang, "set.gen.startup_last").into(),
                         None,
                         cur == StartupScreenMode::LastOpened,
+                    ),
+                ]
+            }
+            "window_titlebar_style" => {
+                let cur = self.state.preferences.window_titlebar_style;
+                vec![
+                    (
+                        "native".into(),
+                        i18n::pick(lang, "系统原生（默认）", "System Native (Default)").into(),
+                        None,
+                        cur == WindowTitlebarStyle::Native,
+                    ),
+                    (
+                        "custom".into(),
+                        i18n::pick(lang, "集成标题栏（内嵌右上角）", "Integrated (Client-Side)").into(),
+                        None,
+                        cur == WindowTitlebarStyle::Custom,
                     ),
                 ]
             }

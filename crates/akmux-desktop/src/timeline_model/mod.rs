@@ -371,8 +371,10 @@ fn extract_target_hint(title: &str, tool_name: &str, args: &serde_json::Value) -
 fn shorten_path_hint(raw: &str) -> String
 {
     let first_line = raw.lines().next().unwrap_or(raw).trim();
-    if first_line.starts_with('/') && !first_line.contains(' ') {
-        let parts: Vec<&str> = first_line.split('/').filter(|s| !s.is_empty()).collect();
+    let b = first_line.as_bytes();
+    let is_win_abs = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
+    if (first_line.starts_with('/') || is_win_abs) && !first_line.contains(' ') {
+        let parts: Vec<&str> = first_line.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
         if parts.len() > 2 {
             return format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]);
         }

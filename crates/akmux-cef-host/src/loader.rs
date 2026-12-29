@@ -212,20 +212,23 @@ impl LibHandle
     fn open(cef_dir: &Path) -> Result<Self, String>
     {
         use std::os::windows::ffi::OsStrExt;
+        const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn SetDllDirectoryW(lpPathName: *const u16) -> c_int;
-            fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
+            fn LoadLibraryExW(lpLibFileName: *const u16, hFile: *mut c_void, dwFlags: u32) -> *mut c_void;
         }
-        let release_dir = cef_dir.join("Release");
+        let clean_cef = strip_windows_verbatim_prefix(&cef_dir.to_string_lossy());
+        let release_dir = Path::new(&clean_cef).join("Release");
         let dir_wide: Vec<u16> = release_dir.as_os_str().encode_wide().chain(Some(0)).collect();
         let dll_path = release_dir.join("libcef.dll");
         let dll_wide: Vec<u16> = dll_path.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe {
             let _ = SetDllDirectoryW(dir_wide.as_ptr());
-            let handle = LoadLibraryW(dll_wide.as_ptr());
+            let handle = LoadLibraryExW(dll_wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
             if handle.is_null() {
-                return Err(format!("LoadLibraryW failed for {}", dll_path.display()));
+                let os_err = std::io::Error::last_os_error();
+                return Err(format!("LoadLibraryExW failed for {}: {os_err}", dll_path.display()));
             }
             Ok(Self { raw: handle })
         }
@@ -261,4 +264,20 @@ impl LibHandle
             Ok(ptr)
         }
     }
+}
+
+/// Strips Windows verbatim device prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\...` -> `\\...`)
+/// so CEF / `LoadLibraryExW` receive standard Win32 paths.
+pub(crate) fn strip_windows_verbatim_prefix(raw: &str) -> String
+{
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\").or_else(|| raw.strip_prefix(r"\\?\unc\")) {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return rest.to_owned();
+        }
+    }
+    raw.to_owned()
 }

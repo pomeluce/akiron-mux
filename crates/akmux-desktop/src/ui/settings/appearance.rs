@@ -7,9 +7,12 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::slider::Slider;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::i18n;
+#[cfg(target_os = "linux")]
+use crate::preferences::WindowTitlebarStyle;
 use crate::preferences::{format_hex_rgb, AccentColor, DiffMarkerStyle, ReduceMotionMode, ThemePreset, UiFontWeight};
 use crate::theme::{NeutralPalette, ThemeMode};
 use crate::ui::icons::lucide;
@@ -371,6 +374,29 @@ impl AkironMuxApp
                         ),
                         p,
                     ))
+                    .when(cfg!(target_os = "linux"), |el| {
+                        #[cfg(target_os = "linux")]
+                        {
+                            let tb_label = match prefs.window_titlebar_style {
+                                WindowTitlebarStyle::Native => i18n::pick(lang, "系统原生（默认）", "System Native (Default)"),
+                                WindowTitlebarStyle::Custom => i18n::pick(lang, "集成标题栏（内嵌右上角）", "Integrated (Client-Side)"),
+                            };
+                            el.child(self.setting_divider(p)).child(self.setting_row(
+                                i18n::pick(lang, "窗口标题栏样式", "Window Titlebar Style"),
+                                i18n::pick(
+                                    lang,
+                                    "选择系统/合成器原生窗口装饰（SSD）或内嵌右上角自定义按钮（CSD）；装饰模式将在重新打开窗口时生效",
+                                    "Choose system/compositor decorations (SSD) or integrated top-right controls (CSD); frame mode applies on window reopen",
+                                ),
+                                self.dropdown_trigger("dd-window-titlebar", "window_titlebar_style", tb_label.to_owned(), None, false, p, cx),
+                                p,
+                            ))
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            el
+                        }
+                    })
                     .child(self.setting_divider(p))
                     // Continuous Contrast Slider (`#25`)
                     .child(

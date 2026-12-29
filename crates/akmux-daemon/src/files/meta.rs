@@ -6,9 +6,10 @@ use akmux_protocol::WorkspaceFileGitStatus;
 pub(super) fn git_status_map(root: &Path) -> HashMap<String, WorkspaceFileGitStatus>
 {
     let mut map = HashMap::new();
+    let clean_root = crate::storage::strip_windows_verbatim_prefix(&root.to_string_lossy());
     let Ok(out) = crate::process_util::std_background_command("git")
         .args(["status", "--porcelain", "-uall"])
-        .current_dir(root)
+        .current_dir(&clean_root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
     else {
@@ -19,7 +20,7 @@ pub(super) fn git_status_map(root: &Path) -> HashMap<String, WorkspaceFileGitSta
     }
     let repo_prefix = crate::process_util::std_background_command("git")
         .args(["rev-parse", "--show-prefix"])
-        .current_dir(root)
+        .current_dir(&clean_root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .ok()

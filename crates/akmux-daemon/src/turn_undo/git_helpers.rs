@@ -33,7 +33,7 @@ pub(super) fn is_safe_rel_path(rel: &str) -> bool
     }
     for comp in p.components() {
         match comp {
-            Component::Normal(seg) if seg != ".git" => {}
+            Component::Normal(seg) if !seg.to_string_lossy().eq_ignore_ascii_case(".git") => {}
             _ => return false,
         }
     }
@@ -72,9 +72,10 @@ pub(super) fn file_mtime_ns(meta: &std::fs::Metadata) -> Option<i128>
 
 pub(super) fn resolve_git_toplevel(cwd: &Path) -> Option<PathBuf>
 {
+    let clean_cwd = crate::storage::strip_windows_verbatim_prefix(&cwd.to_string_lossy());
     let out = crate::process_util::std_background_command("git")
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
+        .current_dir(&clean_cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .ok()?;

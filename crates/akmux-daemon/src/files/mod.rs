@@ -27,7 +27,7 @@ const IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", ".next", "dist
 
 fn resolve_jailed_path(cwd: &str, rel_path: Option<&str>) -> Result<(PathBuf, PathBuf), RpcError>
 {
-    let root = fs::canonicalize(Path::new(cwd)).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("workspace root `{cwd}` unavailable: {e}")))?;
+    let root = crate::storage::canonicalize_clean(Path::new(cwd)).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("workspace root `{cwd}` unavailable: {e}")))?;
     if !root.is_dir() {
         return Err(RpcError::new(RpcErrorCode::InvalidRequest, format!("workspace root `{cwd}` is not a directory")));
     }
@@ -38,7 +38,7 @@ fn resolve_jailed_path(cwd: &str, rel_path: Option<&str>) -> Result<(PathBuf, Pa
         return Err(RpcError::new(RpcErrorCode::Unauthorized, format!("path `{rel}` escapes workspace root")));
     }
     let joined = root.join(rel);
-    let canon = fs::canonicalize(&joined).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("path `{rel}` not found: {e}")))?;
+    let canon = crate::storage::canonicalize_clean(&joined).map_err(|e| RpcError::new(RpcErrorCode::NotFound, format!("path `{rel}` not found: {e}")))?;
     if !canon.starts_with(&root) {
         return Err(RpcError::new(RpcErrorCode::Unauthorized, format!("path `{rel}` escapes workspace root via symlink")));
     }
@@ -64,7 +64,7 @@ pub fn list_workspace_dir(cwd: &str, rel_path: Option<&str>, include_hidden: boo
         };
         let is_dir = if meta.file_type().is_symlink() {
             // Skip symlinks escaping workspace root (`L2`)
-            let Ok(canon) = fs::canonicalize(&path) else {
+            let Ok(canon) = crate::storage::canonicalize_clean(&path) else {
                 continue;
             };
             if !canon.starts_with(&root) {

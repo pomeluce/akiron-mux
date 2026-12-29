@@ -43,6 +43,9 @@ fn main()
         eprintln!("akmux-cef-host: missing --cef-dir or AKMUX_CEF_DIR");
         std::process::exit(2);
     };
+    if std::env::var_os("AKMUX_CEF_DIR").is_none() {
+        std::env::set_var("AKMUX_CEF_DIR", &cef_dir);
+    }
     let api = match CefApi::load(&cef_dir) {
         Ok(api) => Arc::new(api),
         Err(err) => {
@@ -119,6 +122,7 @@ fn initialize_cef(api: &Arc<CefApi>, main_args: &cef_main_args_t, args: &CliArgs
     let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("akmux-cef-host"));
     let resources_dir = args.cef_dir.join("Resources");
     let locales_dir = resources_dir.join("locales");
+    let clean_cef_path = |p: &Path| crate::loader::strip_windows_verbatim_prefix(&p.to_string_lossy());
 
     let mut settings: cef_settings_t = unsafe { std::mem::zeroed() };
     settings.size = std::mem::size_of::<cef_settings_t>();
@@ -130,11 +134,11 @@ fn initialize_cef(api: &Arc<CefApi>, main_args: &cef_main_args_t, args: &CliArgs
     settings.remote_debugging_port = cdp_port as c_int;
     settings.log_severity = cef_log_severity_t::LOGSEVERITY_WARNING;
     settings.background_color = 0xFFFFFFFF;
-    settings.browser_subprocess_path = api.make_cef_string(&exe_path.to_string_lossy());
-    settings.cache_path = api.make_cef_string(&args.profile_dir.to_string_lossy());
-    settings.root_cache_path = api.make_cef_string(&args.profile_dir.to_string_lossy());
-    settings.resources_dir_path = api.make_cef_string(&resources_dir.to_string_lossy());
-    settings.locales_dir_path = api.make_cef_string(&locales_dir.to_string_lossy());
+    settings.browser_subprocess_path = api.make_cef_string(&clean_cef_path(&exe_path));
+    settings.cache_path = api.make_cef_string(&clean_cef_path(&args.profile_dir));
+    settings.root_cache_path = api.make_cef_string(&clean_cef_path(&args.profile_dir));
+    settings.resources_dir_path = api.make_cef_string(&clean_cef_path(&resources_dir));
+    settings.locales_dir_path = api.make_cef_string(&clean_cef_path(&locales_dir));
     #[cfg(target_os = "macos")]
     {
         let fw = args.cef_dir.join("Release").join("Chromium Embedded Framework.framework");
@@ -167,7 +171,8 @@ fn run_chrome_window_mode(api: &Arc<CefApi>, state: &Arc<SharedHostState>, chrom
         } else if saw_window {
             break;
         }
-        std::thread::sleep(Duration::from_millis(16));
+        // Windows system timer ticks at 15.625ms, so sleeping 16ms rounds up to ~31ms (32Hz).
+        std::thread::sleep(Duration::from_millis(if cfg!(target_os = "windows") { 8 } else { 16 }));
     }
     unsafe { (api.cef_shutdown)() };
 }
@@ -200,7 +205,8 @@ fn run_osr_host_mode(api: &Arc<CefApi>, state: &Arc<SharedHostState>, args: &Cli
             let _ = req.reply_tx.send(resp);
         }
 
-        std::thread::sleep(Duration::from_millis(16));
+        // Windows system timer ticks at 15.625ms, so sleeping 16ms rounds up to ~31ms (32Hz).
+        std::thread::sleep(Duration::from_millis(if cfg!(target_os = "windows") { 8 } else { 16 }));
     }
 
     session::shutdown_all_browsers(api, state);

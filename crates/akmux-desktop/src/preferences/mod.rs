@@ -46,6 +46,8 @@ pub struct DesktopPreferences
     pub code_block_wrap: bool,
     #[serde(default)]
     pub window_close_action: WindowCloseAction,
+    #[serde(default)]
+    pub window_titlebar_style: WindowTitlebarStyle,
     #[serde(default = "default_true")]
     pub keep_daemon_running_on_quit: bool,
 
@@ -194,6 +196,7 @@ impl Default for DesktopPreferences
             activity_display_mode: ActivityDisplayMode::CompactCollapsed,
             code_block_wrap: true,
             window_close_action: WindowCloseAction::MinimizeToTray,
+            window_titlebar_style: WindowTitlebarStyle::Native,
             keep_daemon_running_on_quit: true,
             theme_mode: ThemeMode::System,
             theme_preset: ThemePreset::Neutral,

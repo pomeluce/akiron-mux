@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+mod common;
+
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -11,6 +14,7 @@ use akmux_daemon::mcp::LocalMcpHttpServer;
 use akmux_daemon::scheduler::FakeClock;
 use akmux_protocol::*;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use common::wait_until;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
@@ -241,7 +245,19 @@ async fn scheduler_fake_clock_thread_bound_rollover_orphan_pause_and_mcp_attachm
         })))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    wait_until(
+        Duration::from_secs(5),
+        || async {
+            engine
+                .storage()
+                .get_thread(&thr.summary.id)
+                .ok()
+                .flatten()
+                .filter(|t| t.turns.first().is_some_and(|turn| turn.status == TurnStatus::Completed))
+        },
+        "manual note turn completion",
+    )
+    .await;
 
     // Attach Thread-Bound daily schedule (18:00 UTC) with Workspace Inspection MCP enabled & PeriodicRollover(max_turns=2)
     let task = ScheduledTask {
@@ -287,23 +303,47 @@ async fn scheduler_fake_clock_thread_bound_rollover_orphan_pause_and_mcp_attachm
     // Advance 2 minutes to 18:01 -> fires ONCE on bound thread!
     clock.advance(ChronoDuration::minutes(2));
     assert_eq!(engine.tick_scheduler().await.unwrap(), 1);
-    tokio::time::sleep(Duration::from_millis(60)).await;
 
-    let updated_thr = engine.storage().get_thread(&thr.summary.id).unwrap().unwrap();
+    let updated_thr = wait_until(
+        Duration::from_secs(5),
+        || async {
+            engine
+                .storage()
+                .get_thread(&thr.summary.id)
+                .ok()
+                .flatten()
+                .filter(|t| t.turns.len() == 2 && t.turns[1].status == TurnStatus::Completed)
+        },
+        "scheduled turn completion on bound thread",
+    )
+    .await;
     // Contains both the manual ad-hoc note turn AND the scheduled summary turn!
     assert_eq!(updated_thr.turns.len(), 2);
 
     // Simulate sleeping across 5 days -> RunOnceOnWake fires AT MOST ONCE AND triggers PeriodicRollover (since turns == 2)!
     clock.advance(ChronoDuration::days(5));
     assert_eq!(engine.tick_scheduler().await.unwrap(), 1);
-    tokio::time::sleep(Duration::from_millis(60)).await;
 
-    // Verify task target rolled over cleanly to a new thread ID!
-    let saved_tasks = engine.storage().list_scheduled_tasks().unwrap();
-    let rolled_tid = match &saved_tasks[0].target {
-        ScheduleExecutionTarget::ThreadBound { thread_id, .. } => thread_id.clone(),
-        other => panic!("expected ThreadBound, got {other:?}"),
-    };
+    // Verify task target rolled over cleanly to a new thread ID and started the rolled-over session!
+    let rolled_tid = wait_until(
+        Duration::from_secs(5),
+        || async {
+            let tasks = engine.storage().list_scheduled_tasks().ok()?;
+            let tid = match &tasks.first()?.target {
+                ScheduleExecutionTarget::ThreadBound { thread_id, .. } => thread_id.clone(),
+                _ => return None,
+            };
+            let has_mcp = !mcps.lock().unwrap().is_empty();
+            let has_sb = sandboxes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(sb, ap)| sb.as_deref() == Some("read-only") && ap.as_deref() == Some("never"));
+            (tid != thr.summary.id && has_mcp && has_sb).then_some(tid)
+        },
+        "scheduled task periodic rollover and sandbox/MCP session start",
+    )
+    .await;
     assert_ne!(rolled_tid, thr.summary.id);
     // And second tick right away does NOT re-fire (no avalanche catch-up!)
     assert_eq!(engine.tick_scheduler().await.unwrap(), 0);

@@ -180,7 +180,7 @@ impl AkironMuxApp
                 .child(lucide(IconName::Plus, 14., p.text_secondary)),
         );
 
-        let show_win_controls = uses_custom_window_controls();
+        let show_win_controls = uses_custom_window_controls(self.state.preferences.window_titlebar_style);
         let active_tab_id_for_menu = self.state.active_right_tab_id.clone().or_else(|| self.state.right_tabs.first().map(|t| t.id.clone()));
         let top_bar = div()
             .h(px(48.))
@@ -192,7 +192,7 @@ impl AkironMuxApp
             .items_center()
             .gap_1p5()
             .child(tab_strip)
-            .child(window_drag_spacer())
+            .child(window_drag_spacer("drag-inspector-header"))
             .child(
                 div()
                     .flex()

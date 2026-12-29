@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "3.0.10"
+  #define AppVersion "3.0.11"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\dist"
@@ -19,6 +19,8 @@ DefaultDirName={autopf}\AkironMux
 DefaultGroupName=AkironMux
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+CloseApplications=force
+CloseApplicationsFilter=*.exe
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #if VER >= EncodeVer(6, 7, 0, 0)

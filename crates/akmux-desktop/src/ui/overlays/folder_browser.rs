@@ -71,11 +71,18 @@ impl AkironMuxApp
         let filter_q = self.folder_filter_input.read(cx).value().trim().to_ascii_lowercase();
         let show_hidden = self.state.folder_browser_include_hidden;
 
-        // Interactive breadcrumb segments for quick upward jumping
+        // Interactive breadcrumb segments for quick upward jumping (POSIX `/` & Windows `C:\`)
         let mut crumbs = div().flex().items_center().flex_wrap().gap_1().text_xs();
+        let is_win_drive = cur_path.as_bytes().get(1) == Some(&b':') && cur_path.as_bytes()[0].is_ascii_alphabetic();
+        let is_win_path = is_win_drive || cur_path.contains('\\');
+        let sep_char = if is_win_path { '\\' } else { '/' };
+        let sep_str = if is_win_path { "\\" } else { "/" };
         let mut accum = String::new();
-        let trimmed = cur_path.trim_end_matches('/');
-        if cur_path.starts_with('/') {
+        let trimmed = cur_path.trim_end_matches(['/', '\\']);
+        let segments: Vec<&str> = if is_win_drive {
+            let drive = &trimmed[..2];
+            let drive_root = format!("{drive}\\");
+            accum.push_str(drive);
             crumbs = crumbs.child(
                 div()
                     .id("fb-crumb-root")
@@ -85,27 +92,50 @@ impl AkironMuxApp
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(p.hover_bg)))
                     .text_color(rgb(p.text_secondary))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.refresh_host_browser_at(Some("/".into()), window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.refresh_host_browser_at(Some(drive_root.clone()), window, cx);
                         cx.notify();
                     }))
-                    .child("/"),
+                    .child(drive.to_owned()),
             );
-        }
-        let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+            let rest = trimmed[2..].trim_start_matches(['/', '\\']);
+            if !rest.is_empty() {
+                crumbs = crumbs.child(div().text_color(rgb(p.text_secondary)).child("\\"));
+            }
+            rest.split(['/', '\\']).filter(|s| !s.is_empty()).collect()
+        } else {
+            if cur_path.starts_with('/') {
+                crumbs = crumbs.child(
+                    div()
+                        .id("fb-crumb-root")
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover_bg)))
+                        .text_color(rgb(p.text_secondary))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.refresh_host_browser_at(Some("/".into()), window, cx);
+                            cx.notify();
+                        }))
+                        .child("/"),
+                );
+            }
+            trimmed.split(['/', '\\']).filter(|s| !s.is_empty()).collect()
+        };
         let start_seg = segments.len().saturating_sub(4);
         if start_seg > 0 {
             for s in &segments[..start_seg] {
                 if cur_path.starts_with('/') || !accum.is_empty() {
-                    accum.push('/');
+                    accum.push(sep_char);
                 }
                 accum.push_str(s);
             }
-            crumbs = crumbs.child(div().text_color(rgb(p.text_secondary)).child("… /"));
+            crumbs = crumbs.child(div().text_color(rgb(p.text_secondary)).child(format!("… {sep_str}")));
         }
         for (idx, seg) in segments.iter().enumerate().skip(start_seg) {
             if cur_path.starts_with('/') || !accum.is_empty() {
-                accum.push('/');
+                accum.push(sep_char);
             }
             accum.push_str(seg);
             let jump = accum.clone();
@@ -127,7 +157,7 @@ impl AkironMuxApp
                     .child((*seg).to_owned()),
             );
             if !is_last {
-                crumbs = crumbs.child(div().text_color(rgb(p.text_secondary)).child("/"));
+                crumbs = crumbs.child(div().text_color(rgb(p.text_secondary)).child(sep_str));
             }
         }
 

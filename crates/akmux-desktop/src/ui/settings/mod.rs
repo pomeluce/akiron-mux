@@ -79,31 +79,39 @@ impl AkironMuxApp
             .flex_col()
             .gap_1()
             .child(
-                div().w_full().window_control_area(WindowControlArea::Drag).child(
-                    div()
-                        .id("btn-close-settings")
-                        .h(px(34.))
-                        .mb_1()
-                        .px_2p5()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .bg(rgba(0x00000000))
-                        .hover(|s| s.bg(rgb(p.hover_bg)).text_color(rgb(p.text_primary)))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_sm()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(rgb(p.text_secondary))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.return_to_workspace_preserving_scroll(cx);
-                        }))
-                        .child(lucide(IconName::ArrowLeft, 15., p.text_secondary))
-                        .child(match lang {
-                            Language::ZhCn => "返回应用",
-                            Language::English => "Back to app",
-                        }),
-                ),
+                div()
+                    .w_full()
+                    .h(px(34.))
+                    .mb_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("btn-close-settings")
+                            .flex_shrink_0()
+                            .h_full()
+                            .px_2p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(rgba(0x00000000))
+                            .hover(|s| s.bg(rgb(p.hover_bg)).text_color(rgb(p.text_primary)))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(p.text_secondary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.return_to_workspace_preserving_scroll(cx);
+                            }))
+                            .child(lucide(IconName::ArrowLeft, 15., p.text_secondary))
+                            .child(match lang {
+                                Language::ZhCn => "返回应用",
+                                Language::English => "Back to app",
+                            }),
+                    )
+                    .child(window_drag_spacer("drag-settings-nav")),
             )
             .child(
                 div()
@@ -225,14 +233,14 @@ impl AkironMuxApp
                 .into_any_element()
         };
 
-        let show_win_controls = uses_custom_window_controls();
+        let show_win_controls = uses_custom_window_controls(self.state.preferences.window_titlebar_style);
         let settings_top_bar = div()
             .h(px(40.))
             .w_full()
             .flex_shrink_0()
             .flex()
             .items_center()
-            .child(window_drag_spacer())
+            .child(window_drag_spacer("drag-settings-content"))
             .when(show_win_controls, |el| el.child(render_window_controls(self.is_window_maximized, p, cx)));
 
         div().flex_1().min_h_0().size_full().flex().child(nav).child(

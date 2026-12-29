@@ -169,19 +169,15 @@ impl<'a> Applier<'a>
                 self.io.remove(&removal.path.host)?;
             }
             for write in &plan.writes {
+                self.io.write_atomic(&write.path.host, &write.contents.0, write.private)?;
                 if self.executor.target().kind == TargetKind::Wsl {
                     let parent = native_parent(&write.path.native);
                     if !parent.is_empty() {
-                        let host_parent = write.path.host.parent();
-                        if let Some(dir) = host_parent {
-                            let _ = crate::core::files::ensure_dir(dir, write.private);
-                        }
                         self.executor.make_private_dir(&parent)?;
                     }
-                }
-                self.io.write_atomic(&write.path.host, &write.contents.0, write.private)?;
-                if self.executor.target().kind == TargetKind::Wsl && write.private {
-                    self.executor.make_private(&write.path.native)?;
+                    if write.private {
+                        self.executor.make_private(&write.path.native)?;
+                    }
                 }
             }
             let verified_native = tool_adapter.read_native_state(request.target, &paths, self.io)?;

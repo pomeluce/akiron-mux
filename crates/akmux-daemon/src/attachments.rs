@@ -125,8 +125,10 @@ impl AttachmentStore
             });
         }
 
-        let mut file = OpenOptions::new().create(true).append(true).open(&entry.temp_path)?;
-        file.write_all(&chunk)?;
+        {
+            let mut file = OpenOptions::new().create(true).append(true).open(&entry.temp_path)?;
+            file.write_all(&chunk)?;
+        }
         entry.hasher.update(&chunk);
         entry.written = next_size;
 

@@ -236,9 +236,8 @@ async fn zero_knowledge_relay_forwards_full_e2ee_session_without_keys()
     let (relay_addr, relay_server) = relay.clone().serve("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let relay_ws_url = format!("ws://{relay_addr}");
 
-    // Connect akmuxd outbound to relay
+    // Connect akmuxd outbound to relay (wait until host slot is registered before client connects)
     let connector = spawn_relay_host_connector(relay_ws_url.clone(), engine.clone());
-    tokio::time::sleep(Duration::from_millis(80)).await;
 
     // Issue pairing offer referencing relay
     let offer = match engine
@@ -256,9 +255,26 @@ async fn zero_knowledge_relay_forwards_full_e2ee_session_without_keys()
     let client_kp = StaticKeypair::generate().unwrap();
     let host_pub = *engine.host_keypair().public_bytes();
     let client_relay_endpoint = format!("{relay_ws_url}/client/{}", offer.host_id);
-    let (mut transport, mut ws) = noise_connect_and_rpc(&client_relay_endpoint, client_kp, host_pub, "dev-mobile-relay", Some(offer.pairing_token))
+    let mut last_err = None;
+    let mut conn = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        match tokio::time::timeout(
+            Duration::from_millis(500),
+            noise_connect_and_rpc(&client_relay_endpoint, client_kp.clone(), host_pub, "dev-mobile-relay", Some(offer.pairing_token.clone())),
+        )
         .await
-        .unwrap();
+        {
+            Ok(Ok(pair)) => {
+                conn = Some(pair);
+                break;
+            }
+            Ok(Err(e)) => last_err = Some(e),
+            Err(_) => last_err = Some("handshake timed out waiting for host relay registration".into()),
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let (mut transport, mut ws) = conn.unwrap_or_else(|| panic!("relay connect failed: {last_err:?}"));
 
     let info = encrypted_rpc_call(&mut transport, &mut ws, 10, RpcRequest::HostGetInfo).await.unwrap();
     match info {
@@ -296,7 +312,7 @@ async fn zero_knowledge_relay_forwards_full_e2ee_session_without_keys()
     );
 
     let mut bridged = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..200 {
         bridged = relay.drain_recorded_pushes().await;
         if !bridged.is_empty() {
             break;

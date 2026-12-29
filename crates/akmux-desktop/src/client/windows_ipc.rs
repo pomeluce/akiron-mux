@@ -236,7 +236,12 @@ impl LocalIpcHostAdapter
                 return Ok(fallback);
             }
         }
-        let _ = spawn_local_daemon_detached(&pipe_path);
+        if let Err(spawn_err) = spawn_local_daemon_detached(&pipe_path) {
+            return match Self::connect(&pipe_path) {
+                Ok(adapter) => Ok(adapter),
+                Err(_) => Err(spawn_err),
+            };
+        }
         let mut last_err = RpcError::new(RpcErrorCode::Internal, "failed to connect to local akmuxd");
         for _ in 0..60 {
             std::thread::sleep(Duration::from_millis(50));

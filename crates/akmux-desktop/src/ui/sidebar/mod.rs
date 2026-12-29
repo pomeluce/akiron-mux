@@ -44,11 +44,12 @@ impl AkironMuxApp
             rgb(p.card_bg)
         };
 
-        // Top fixed header: draggable region + Collapse button + Host Switcher Pill (`#7`)
+        // Top fixed header: Collapse button + Host Switcher Pill (`#7`).
+        // Do NOT wrap interactive buttons in `WindowControlArea::Drag`: on Windows,
+        // `WM_NCHITTEST` returns `HTCAPTION` and intercepts all clicks inside drag regions.
         let top_bar = div()
             .h(px(36.))
             .when(cfg!(target_os = "macos"), |el| el.pl(px(MACOS_TRAFFIC_LIGHT_INSET_PX)))
-            .window_control_area(WindowControlArea::Drag)
             .flex()
             .items_center()
             .justify_between()

@@ -470,5 +470,12 @@ fn extract_first_workspace_path(raw: &str) -> String
     } else {
         trimmed.split([',', '\n', ';']).next().unwrap_or("").trim().to_owned()
     };
+    if let Ok(parsed) = url::Url::parse(&candidate) {
+        if parsed.scheme() == "file" {
+            if let Ok(fp) = parsed.to_file_path() {
+                return fp.to_string_lossy().into_owned();
+            }
+        }
+    }
     candidate.strip_prefix("file://").unwrap_or(&candidate).replace("%20", " ")
 }

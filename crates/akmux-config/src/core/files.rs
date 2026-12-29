@@ -237,16 +237,29 @@ fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()>
 fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()>
 {
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
 
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let destination: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let result = unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
-    if result == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
+    let mut delay_ms = 10u64;
+    for attempt in 0..5 {
+        let result = unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
+        if result != 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        let retryable = matches!(
+            err.raw_os_error(),
+            Some(code) if code == ERROR_ACCESS_DENIED as i32 || code == ERROR_SHARING_VIOLATION as i32
+        );
+        if !retryable || attempt == 4 {
+            return Err(err);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        delay_ms *= 2;
     }
+    unreachable!()
 }
 
 #[cfg(unix)]

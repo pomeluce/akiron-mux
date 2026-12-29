@@ -86,17 +86,12 @@ impl AkmuxService
         let write_result = (|| -> Result<()> {
             for (file, contents) in &restore_files {
                 let host = host_path_for_native(&target, &file.original_path);
+                self.io.write_atomic(&host, contents, true)?;
                 if target.kind == TargetKind::Wsl {
                     let parent = native_parent(&file.original_path);
                     if !parent.is_empty() {
-                        if let Some(dir) = host.parent() {
-                            let _ = crate::core::files::ensure_dir(dir, true);
-                        }
                         executor.make_private_dir(&parent)?;
                     }
-                }
-                self.io.write_atomic(&host, contents, true)?;
-                if target.kind == TargetKind::Wsl {
                     executor.make_private(&file.original_path)?;
                 }
             }

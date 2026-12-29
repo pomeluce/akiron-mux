@@ -106,7 +106,8 @@ fn create_zip_from_dir_roundtrips_and_skips_git_metadata()
     fs::create_dir_all(src.path().join(".git")).unwrap();
     fs::write(src.path().join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
 
-    let out_zip = tempfile::tempdir().unwrap().path().join("demo.zip");
+    let out_dir = tempfile::tempdir().unwrap();
+    let out_zip = out_dir.path().join("demo.zip");
     let size = create_zip_from_dir(src.path(), &out_zip).unwrap();
     assert!(size > 64);
 

@@ -1,12 +1,17 @@
 //! Integration tests verifying live CLI transcript/compaction sync through `GetThread`
 //! for both read-only native threads and previously resumed idle threads (`#1`, v3.7).
 
+#[allow(dead_code)]
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
+use std::time::Duration;
 
 use akmux_daemon::engine::DaemonEngine;
 use akmux_daemon::history::NativeHistoryRoots;
 use akmux_protocol::*;
+use common::wait_until;
 use rusqlite::Connection;
 
 #[tokio::test]
@@ -71,7 +76,7 @@ async fn get_thread_syncs_cli_compact_and_new_messages_for_readonly_and_resumed_
     assert_eq!(t1.turns.len(), 1);
 
     // 2. Simulate user running `/compact` + follow-up turn in external `agy` CLI.
-    std::thread::sleep(std::time::Duration::from_millis(15));
+    tokio::time::sleep(Duration::from_millis(30)).await;
     let mut updated = fs::read_to_string(&transcript).unwrap();
     updated.push_str(
         "{\"step_index\":3,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-28T01:05:00Z\",\"content\":\"<USER_REQUEST>\\n/compact\\n</USER_REQUEST>\"}\n\
@@ -100,7 +105,7 @@ async fn get_thread_syncs_cli_compact_and_new_messages_for_readonly_and_resumed_
     engine.storage().upsert_thread(&resumed_summary, None, None).unwrap();
     engine.storage().replace_thread_turns(&tid, &t2.turns, None).unwrap();
 
-    std::thread::sleep(std::time::Duration::from_millis(15));
+    tokio::time::sleep(Duration::from_millis(30)).await;
     updated.push_str(
         "{\"step_index\":7,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-28T01:10:00Z\",\"content\":\"<USER_REQUEST>\\nSecond CLI message\\n</USER_REQUEST>\"}\n\
          {\"step_index\":8,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-28T01:10:03Z\",\"content\":\"Second CLI reply\"}\n",
@@ -118,7 +123,7 @@ async fn get_thread_syncs_cli_compact_and_new_messages_for_readonly_and_resumed_
     // External Antigravity CLI appends another turn + updates `conversation_summaries.db` with
     // SQLite's space-separated `last_modified_time` (`2026-12-28 08:35:23+00:00`), AND daemon runs
     // `ScanNativeHistory` BEFORE Desktop calls `GetThread` (exactly like startup scan / 4s watcher).
-    std::thread::sleep(std::time::Duration::from_millis(15));
+    tokio::time::sleep(Duration::from_millis(30)).await;
     updated.push_str(
         "{\"step_index\":9,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-28T08:35:09Z\",\"content\":\"<USER_REQUEST>\\nLatest CLI turn after startup scan\\n</USER_REQUEST>\"}\n\
          {\"step_index\":10,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-28T08:35:23Z\",\"content\":\"Latest CLI reply\"}\n",
@@ -325,10 +330,17 @@ async fn live_compact_turn_emits_running_and_transitions_on_cancel_and_failure()
 
     // 2. Cancel running `/compact`: transitions item & turn cleanly to Cancelled.
     engine.handle_rpc(RpcRequest::CancelTurn { thread_id: tid.clone() }).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    let RpcResponse::Thread(after_cancel) = engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.unwrap() else {
-        panic!("expected thread");
-    };
+    let after_cancel = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.turns.first().is_some_and(|turn| turn.status == TurnStatus::Cancelled) => Some(*t),
+                _ => None,
+            }
+        },
+        "compact turn cancellation",
+    )
+    .await;
     assert_eq!(after_cancel.turns[0].status, TurnStatus::Cancelled);
     assert!(matches!(
         after_cancel.turns[0].items.first(),
@@ -353,12 +365,18 @@ async fn live_compact_turn_emits_running_and_transitions_on_cancel_and_failure()
         })))
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     gate.notify_one();
-    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    let RpcResponse::Thread(after_fail) = engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.unwrap() else {
-        panic!("expected thread");
-    };
+    let after_fail = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.turns.get(1).is_some_and(|turn| turn.status == TurnStatus::Failed) => Some(*t),
+                _ => None,
+            }
+        },
+        "compact turn failure",
+    )
+    .await;
     assert_eq!(after_fail.turns.len(), 2);
     assert_eq!(after_fail.turns[1].status, TurnStatus::Failed);
     assert!(matches!(

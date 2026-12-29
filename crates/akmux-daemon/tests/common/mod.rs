@@ -1,9 +1,29 @@
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use akmux_daemon::drivers::{AgentDriver, BoxFuture, DriverError, DriverEvent, DriverSession, DriverStartRequest, DriverTurnInput, SessionReconfigureOutcome};
 use akmux_protocol::*;
 use tokio::sync::{mpsc, Notify};
+
+/// Polls an async condition until it yields `Some(T)` or `timeout` elapses.
+/// Replaces fragile fixed `tokio::time::sleep(...)` waits that flake under loaded Windows CI.
+#[allow(dead_code)]
+pub async fn wait_until<T, F, Fut>(timeout: Duration, mut check: F, desc: &str) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(val) = check().await {
+            return val;
+        }
+        assert!(Instant::now() < deadline, "timed out after {timeout:?} waiting for: {desc}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
 
 /// Deterministic Fake AgentDriver for testing both Codex and Antigravity end-to-end
 /// through the real `DaemonEngine` RPC interface.

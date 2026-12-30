@@ -94,9 +94,9 @@ pub fn apply_gpui_theme(
         theme.colors.warning = c(p.status_warn);
         theme.colors.success = c(p.status_ok);
 
-        theme.colors.scrollbar = hsla(0., 0., 0., 0.);
-        theme.colors.scrollbar_thumb = if p.is_dark { hsla(0., 0., 0.78, 0.24) } else { hsla(0., 0., 0.20, 0.22) };
-        theme.colors.scrollbar_thumb_hover = if p.is_dark { hsla(0., 0., 0.85, 0.42) } else { hsla(0., 0., 0.20, 0.40) };
+        theme.colors.scrollbar = if p.is_dark { hsla(0., 0., 1., 0.05) } else { hsla(0., 0., 0., 0.04) };
+        theme.colors.scrollbar_thumb = if p.is_dark { hsla(0., 0., 0.78, 0.42) } else { hsla(0., 0., 0.25, 0.36) };
+        theme.colors.scrollbar_thumb_hover = if p.is_dark { hsla(0., 0., 0.88, 0.65) } else { hsla(0., 0., 0.20, 0.58) };
 
         if reduce_motion {
             theme.motion.duration_fast = Duration::ZERO;

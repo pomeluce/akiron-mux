@@ -237,6 +237,7 @@ impl DaemonEngine
                         model: task_clone.model.clone(),
                         reasoning_effort: task_clone.reasoning_effort.clone(),
                         permission_mode: None,
+                        immediate: false,
                     })))
                     .await
                 {

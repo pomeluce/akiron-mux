@@ -5,8 +5,13 @@ use std::path::Path;
 
 use akmux_protocol::{AttentionState, ThreadSpace, ThreadSummary};
 
-use super::{DiscoveredProjectGroup, SessionSortMode, SidebarProjection, WorkspaceState};
+use super::{DiscoveredProjectGroup, ProjectSortMode, SessionSortMode, SidebarProjection, WorkspaceState};
 use crate::i18n::Language;
+
+fn manual_rank(order: &[String], id: &str) -> usize
+{
+    order.iter().position(|x| x == id).unwrap_or(usize::MAX)
+}
 
 impl WorkspaceState
 {
@@ -47,9 +52,16 @@ impl WorkspaceState
             }
         }
 
+        let manual_sessions = &self.sidebar_order.manual_session_order;
         let sort_sessions = |list: &mut Vec<ThreadSummary>| match self.session_sort {
             SessionSortMode::Recent => list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
+            SessionSortMode::Created => list.sort_by(|a, b| a.updated_at.cmp(&b.updated_at).then_with(|| a.id.cmp(&b.id))),
             SessionSortMode::Name => list.sort_by_key(|a| a.title.to_lowercase()),
+            SessionSortMode::Manual => list.sort_by(|a, b| {
+                manual_rank(manual_sessions, &a.id)
+                    .cmp(&manual_rank(manual_sessions, &b.id))
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+            }),
         };
         sort_sessions(&mut pinned_sessions);
         sort_sessions(&mut ungrouped_sessions);
@@ -65,12 +77,44 @@ impl WorkspaceState
             })
             .collect();
 
+        let latest_proj_ts: HashMap<String, String> = by_project
+            .iter()
+            .map(|(pid, items)| {
+                let newest = items.iter().map(|t| t.updated_at.as_str()).max().unwrap_or("").to_owned();
+                (pid.clone(), newest)
+            })
+            .collect();
+        let manual_projects = &self.sidebar_order.manual_project_order;
         let mut sorted_projects = self.projects.clone();
-        sorted_projects.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.name.cmp(&b.name)));
+        match self.project_sort {
+            ProjectSortMode::ByProject | ProjectSortMode::ByRecent => {
+                sorted_projects.sort_by(|a, b| {
+                    let a_name = a.alias.as_deref().unwrap_or(&a.name).to_lowercase();
+                    let b_name = b.alias.as_deref().unwrap_or(&b.name).to_lowercase();
+                    b.pinned.cmp(&a.pinned).then_with(|| a_name.cmp(&b_name))
+                });
+            }
+            ProjectSortMode::ByActivity => {
+                sorted_projects.sort_by(|a, b| {
+                    let a_ts = latest_proj_ts.get(&a.id).map(String::as_str).unwrap_or("");
+                    let b_ts = latest_proj_ts.get(&b.id).map(String::as_str).unwrap_or("");
+                    b.pinned.cmp(&a.pinned).then_with(|| b_ts.cmp(a_ts)).then_with(|| a.name.cmp(&b.name))
+                });
+            }
+            ProjectSortMode::Manual => {
+                sorted_projects.sort_by(|a, b| {
+                    b.pinned
+                        .cmp(&a.pinned)
+                        .then_with(|| manual_rank(manual_projects, &a.id).cmp(&manual_rank(manual_projects, &b.id)))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+            }
+        }
         let project_buckets = sorted_projects
             .into_iter()
             .map(|p| {
-                let items = by_project.remove(&p.id).unwrap_or_default();
+                let mut items = by_project.remove(&p.id).unwrap_or_default();
+                sort_sessions(&mut items);
                 (p, items)
             })
             .collect();

@@ -387,6 +387,7 @@ impl WorkspaceState
             model: chosen_model,
             reasoning_effort: chosen_thinking,
             permission_mode: Some(chosen_perm),
+            immediate: false,
         })));
         let resp = self.record_error(res)?;
         if let RpcResponse::TurnQueued { turn_id, queued_position, .. } = resp {

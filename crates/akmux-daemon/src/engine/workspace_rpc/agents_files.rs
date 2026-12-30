@@ -223,6 +223,22 @@ impl DaemonEngine
                     .map_err(map_join_err)??;
                 Ok(RpcResponse::WorkspaceFilePreview(Box::new(preview)))
             }
+            RpcRequest::ReadHostFile { path, max_bytes } => {
+                let preview = tokio::task::spawn_blocking(move || files::read_host_file(&path, max_bytes)).await.map_err(map_join_err)??;
+                Ok(RpcResponse::WorkspaceFilePreview(Box::new(preview)))
+            }
+            RpcRequest::SetWatchedWorkspace {
+                cwd,
+                open_rel_path,
+                expanded_dirs,
+            } => {
+                let verified = match cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => Some(self.validate_workspace_cwd(raw)?),
+                    None => None,
+                };
+                self.set_watched_workspace(verified, open_rel_path, expanded_dirs);
+                Ok(RpcResponse::Ok)
+            }
             RpcRequest::SearchWorkspaceFiles(SearchWorkspaceFilesParams { cwd, query, limit }) => {
                 let verified = self.validate_workspace_cwd(&cwd)?;
                 let hits = tokio::task::spawn_blocking(move || files::search_workspace_files(&verified, &query, limit))

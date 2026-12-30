@@ -401,6 +401,20 @@ impl AkironMuxApp
             cx.stop_propagation();
             return;
         }
+        // `Alt+M` immediately steers/sends message during an active turn (matching Antigravity/Codex/Pi, `#10`).
+        if key.eq_ignore_ascii_case("m") && mods.alt && !mods.shift && !mods.control && !mods.platform {
+            if !self.composer_input.read(cx).value().trim().is_empty() {
+                self.submit_composer_from_ui_with_mode(true, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.state.active_thread.as_ref().is_some_and(|t| !t.queued_turns.is_empty()) {
+                let _ = self.state.send_queued_turn_now(false, None);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
         // `#11`: Support Alt+Enter newline (matching CLI) and Ctrl+Enter newline when configured.
         let is_enter = key == "enter" || key == "return";
         if is_enter {

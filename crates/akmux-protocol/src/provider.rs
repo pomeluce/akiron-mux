@@ -336,6 +336,49 @@ pub struct ProviderApplyOutcome
     pub active_turn_count: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuotaBucketDto
+{
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub window: String,
+    /// Remaining fraction in `[0.0, 1.0]` when available.
+    #[serde(default)]
+    pub remaining_fraction: Option<f32>,
+    /// Remaining percentage in `[0, 100]` when available.
+    #[serde(default)]
+    pub remaining_percent: Option<u8>,
+    #[serde(default)]
+    pub reset_at: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuotaGroupDto
+{
+    pub name: String,
+    #[serde(default)]
+    pub buckets: Vec<QuotaBucketDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OfficialAccountQuotaDto
+{
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub plan_label: Option<String>,
+    #[serde(default)]
+    pub credits_summary: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<QuotaGroupDto>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderBackupRecord
 {

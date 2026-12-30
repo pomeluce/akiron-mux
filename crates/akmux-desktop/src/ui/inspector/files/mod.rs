@@ -4,6 +4,7 @@
 //! - Right pane: File Search Box + true IDE-style expandable recursive File Tree (chevrons + depth indentation + Git badges)
 
 pub(in crate::ui) mod preview;
+mod scrollbar;
 mod tree;
 
 use gpui_kit::*;
@@ -64,4 +65,32 @@ impl AkironMuxApp
             .child(splitter_sash)
             .child(tree_pane)
     }
+}
+
+/// Opens a local file path using the OS default application (detached, non-blocking).
+pub(super) fn open_path_in_system_app(path: &str)
+{
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", path]);
+        c
+    };
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }

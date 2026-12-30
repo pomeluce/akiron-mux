@@ -52,6 +52,7 @@ pub enum RpcResponse
     AttachmentStaged(AttachmentRef),
     HostVaultStatus(HostVaultStatus),
     ProviderSnapshots(Vec<AgentProviderSnapshot>),
+    OfficialQuotas(Vec<OfficialAccountQuotaDto>),
     ProviderApplyPreview(ProviderApplyPreview),
     ProviderApplyOutcome(ProviderApplyOutcome),
     ProviderBackups(Vec<ProviderBackupRecord>),

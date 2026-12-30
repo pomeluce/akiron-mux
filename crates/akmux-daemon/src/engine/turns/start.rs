@@ -15,6 +15,104 @@ use crate::storage::now_rfc3339;
 
 impl DaemonEngine
 {
+    /// Synchronously persists the initial running `Turn`, auto-titles placeholder threads,
+    /// updates `live_threads`, and publishes `TurnStarted` + `ThreadUpdated` so callers get
+    /// immediate feedback (< 5ms) without blocking on CLI startup or git snapshotting (`#6`, `#7`).
+    pub(in crate::engine) fn begin_running_turn_record(&self, thread: &Thread, input: &DriverTurnInput) -> Turn
+    {
+        let thread_id = &thread.summary.id;
+        let target_branch_id = input
+            .branch_id
+            .clone()
+            .or_else(|| self.storage.active_branch_id(thread_id).ok().flatten())
+            .unwrap_or_else(|| crate::storage::MAIN_BRANCH_ID.to_owned());
+        let user_text = input.display_text.clone().unwrap_or_else(|| input.text.clone());
+        let is_compact_cmd = akmux_protocol::extract_compact_instructions(&user_text).is_some() && input.attachments.is_empty() && input.browser_annotations.is_empty();
+        let initial_item = if is_compact_cmd {
+            CanonicalTimelineItem::ContextCompaction {
+                id: format!("cmp-{}", input.turn_id),
+                status: ToolCallStatus::Running,
+                tokens_before: None,
+                tokens_after: None,
+                error: None,
+            }
+        } else {
+            CanonicalTimelineItem::UserMessage {
+                id: format!("u-{}", input.turn_id),
+                text: user_text.clone(),
+                attachments: input.attachments.clone(),
+                browser_annotations: input.browser_annotations.clone(),
+            }
+        };
+        let turn = Turn {
+            id: input.turn_id.clone(),
+            parent_turn_id: input.parent_turn_id.clone(),
+            branch_info: None,
+            status: TurnStatus::Running,
+            started_at: now_rfc3339(),
+            completed_at: None,
+            items: vec![initial_item],
+            error: None,
+        };
+        if let Some(ref bid) = input.branch_id {
+            let _ = self.storage.save_turn_on_branch(thread_id, &turn, input.parent_turn_id.as_deref(), bid);
+        } else {
+            let _ = self.storage.save_turn(thread_id, &turn);
+        }
+        if let Ok(mut live) = self.live_threads.lock() {
+            let st = live.entry(thread_id.to_owned()).or_default();
+            st.active_branch_id = Some(target_branch_id);
+            st.attention.on_primary_turn_started();
+            st.active_turn = Some(turn.clone());
+        }
+        // Auto-title threads that still have a default placeholder title on first real user prompt.
+        let is_placeholder_title =
+            thread.summary.title.trim().is_empty() || thread.summary.title.starts_with("New ") && thread.summary.title.ends_with(" Thread") || thread.summary.title == "Untitled";
+        let mut updated_summary = if is_placeholder_title && !is_compact_cmd {
+            akmux_protocol::sanitize_user_message(&user_text)
+                .and_then(|clean_prompt| {
+                    let first_line = clean_prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or(&clean_prompt).trim();
+                    let derived: String = first_line.chars().take(60).collect();
+                    (!derived.is_empty()).then_some(derived)
+                })
+                .and_then(|derived| self.storage.update_thread_meta(thread_id, Some(derived), None, None).ok())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            let mut s = thread.summary.clone();
+            s.updated_at = turn.started_at.clone();
+            s
+        });
+        self.decorate_live_summaries(std::slice::from_mut(&mut updated_summary));
+        self.events.publish(RpcEvent::TurnStarted {
+            thread_id: thread_id.to_owned(),
+            turn: turn.clone(),
+        });
+        self.events.publish(RpcEvent::ThreadUpdated(updated_summary));
+        turn
+    }
+
+    pub(in crate::engine) async fn dispatch_started_turn_with_grace(self: &Arc<Self>, thread_id: ThreadId, input: DriverTurnInput) -> Result<(), RpcError>
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), RpcError>>();
+        let engine_clone = self.clone();
+        let turn_id = input.turn_id.clone();
+        tokio::spawn(async move {
+            let res = engine_clone.try_start_turn_once(&thread_id, input).await;
+            if let Err(ref err) = res {
+                engine_clone
+                    .finish_turn_and_advance(&thread_id, &turn_id, TurnStatus::Failed, Some(err.message.clone()))
+                    .await;
+            }
+            let _ = tx.send(res);
+        });
+        match tokio::time::timeout(std::time::Duration::from_millis(80), rx).await {
+            Ok(Ok(res)) => res,
+            _ => Ok(()),
+        }
+    }
+
     pub(in crate::engine) fn try_start_turn_once<'a>(self: &'a Arc<Self>, thread_id: &'a str, input: DriverTurnInput) -> BoxFuture<'a, Result<(), RpcError>>
     {
         Box::pin(async move {
@@ -24,6 +122,15 @@ impl DaemonEngine
                 .map_err(map_storage_err)?
                 .ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, format!("thread {thread_id}")))?;
             self.require_agent_enabled(thread.summary.agent)?;
+
+            let already_recorded = self
+                .live_threads
+                .lock()
+                .ok()
+                .is_some_and(|m| m.get(thread_id).and_then(|st| st.active_turn.as_ref()).is_some_and(|t| t.id == input.turn_id));
+            if !already_recorded {
+                self.begin_running_turn_record(&thread, &input);
+            }
 
             let adapter = self
                 .agents
@@ -203,65 +310,22 @@ impl DaemonEngine
             let undo_store = self.turn_undo.clone();
             let pre_snapshot = tokio::task::spawn_blocking(move || undo_store.capture_pre_turn(&cwd_for_snap)).await.ok().flatten();
 
-            let user_text = input.display_text.clone().unwrap_or_else(|| input.text.clone());
-            let is_compact_cmd = akmux_protocol::extract_compact_instructions(&user_text).is_some() && input.attachments.is_empty() && input.browser_annotations.is_empty();
-            let initial_item = if is_compact_cmd {
-                CanonicalTimelineItem::ContextCompaction {
-                    id: format!("cmp-{}", input.turn_id),
-                    status: ToolCallStatus::Running,
-                    tokens_before: None,
-                    tokens_after: None,
-                    error: None,
-                }
-            } else {
-                CanonicalTimelineItem::UserMessage {
-                    id: format!("u-{}", input.turn_id),
-                    text: user_text.clone(),
-                    attachments: input.attachments.clone(),
-                    browser_annotations: input.browser_annotations.clone(),
-                }
-            };
-            let turn = Turn {
-                id: input.turn_id.clone(),
-                parent_turn_id: input.parent_turn_id.clone(),
-                branch_info: None,
-                status: TurnStatus::Running,
-                started_at: now_rfc3339(),
-                completed_at: None,
-                items: vec![initial_item],
-                error: None,
-            };
-            if let Some(ref bid) = input.branch_id {
-                let _ = self.storage.save_turn_on_branch(thread_id, &turn, input.parent_turn_id.as_deref(), bid);
-            } else {
-                let _ = self.storage.save_turn(thread_id, &turn);
-            }
-            // Auto-title threads that still have a default placeholder title on first real user prompt.
-            let is_placeholder_title = thread.summary.title.trim().is_empty()
-                || thread.summary.title.starts_with("New ") && thread.summary.title.ends_with(" Thread")
-                || thread.summary.title == "Untitled";
-            if is_placeholder_title && !is_compact_cmd {
-                if let Some(clean_prompt) = akmux_protocol::sanitize_user_message(&user_text) {
-                    let first_line = clean_prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or(&clean_prompt).trim();
-                    let derived: String = first_line.chars().take(60).collect();
-                    if !derived.is_empty() {
-                        if let Ok(mut updated) = self.storage.update_thread_meta(thread_id, Some(derived), None, None) {
-                            self.decorate_live_summaries(std::slice::from_mut(&mut updated));
-                            self.events.publish(RpcEvent::ThreadUpdated(updated));
-                        }
+            let still_active = {
+                if let Ok(mut live) = self.live_threads.lock() {
+                    let st = live.entry(thread_id.to_owned()).or_default();
+                    if st.queue.active_turn_id() == Some(input.turn_id.as_str()) {
+                        st.pre_turn_snapshot = pre_snapshot;
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    false
                 }
+            };
+            if !still_active {
+                return Ok(());
             }
-            if let Ok(mut live) = self.live_threads.lock() {
-                let st = live.entry(thread_id.to_owned()).or_default();
-                st.attention.on_primary_turn_started();
-                st.active_turn = Some(turn.clone());
-                st.pre_turn_snapshot = pre_snapshot;
-            }
-            self.events.publish(RpcEvent::TurnStarted {
-                thread_id: thread_id.to_owned(),
-                turn,
-            });
 
             let engine_clone = self.clone();
             let tid_clone = thread_id.to_owned();

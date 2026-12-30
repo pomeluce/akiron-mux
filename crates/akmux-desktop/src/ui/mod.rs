@@ -16,6 +16,7 @@ mod init;
 mod init_runtime;
 mod inspector;
 mod markdown;
+mod mermaid_card;
 mod modal_submit;
 mod navigation;
 mod overlay_types;
@@ -31,6 +32,6 @@ mod timeline;
 mod types;
 pub(super) mod window_chrome;
 
-pub use runner::run_desktop;
+pub use runner::{run_desktop, run_desktop_with_instance};
 pub(super) use types::SavedThreadScroll;
 pub use types::*;

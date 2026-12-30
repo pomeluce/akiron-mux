@@ -317,6 +317,19 @@ impl DriverSession for CodexSession
         })
     }
 
+    fn steer_turn(&self, input: DriverTurnInput) -> BoxFuture<'_, Result<bool, DriverError>>
+    {
+        Box::pin(async move {
+            let Some(thread_id) = self.native_session_id() else { return Ok(false) };
+            let Some(expected_tid) = self.current_codex_turn_id.lock().ok().and_then(|g| g.clone()) else {
+                return Ok(false);
+            };
+            let prompt_text = format_turn_prompt(&input);
+            let params = json!({ "threadId": thread_id, "expectedTurnId": expected_tid, "input": [{ "type": "text", "text": prompt_text }] });
+            Ok(self.process.request("turn/steer", params).await.is_ok())
+        })
+    }
+
     fn respond_approval(&self, approval_id: &str, decision: ApprovalDecision) -> BoxFuture<'_, Result<(), DriverError>>
     {
         let approval_id = approval_id.to_owned();
@@ -370,34 +383,8 @@ impl DriverSession for CodexSession
                     self.process.send_response(rpc_id, json!({ "answers": answers_map })).await
                 }
                 CodexPendingQuestion::McpElicitation { rpc_id, field_types } => {
-                    if response.cancelled {
-                        return self
-                            .process
-                            .send_response(rpc_id, json!({ "action": "cancel", "content": Value::Null, "_meta": Value::Null }))
-                            .await;
-                    }
-                    let mut content = serde_json::Map::new();
-                    for entry in response.answers {
-                        let kind = field_types.get(&entry.question_id).map(String::as_str).unwrap_or("string");
-                        let val = match kind {
-                            "array" => json!(entry.answers),
-                            "boolean" => {
-                                let first = entry.answers.first().map(String::as_str).unwrap_or("");
-                                json!(matches!(first.to_ascii_lowercase().as_str(), "true" | "yes" | "allow" | "是" | "确认"))
-                            }
-                            "number" | "integer" => entry
-                                .answers
-                                .first()
-                                .and_then(|s| s.parse::<f64>().ok())
-                                .map(|n| json!(n))
-                                .unwrap_or_else(|| json!(entry.answers.first().cloned().unwrap_or_default())),
-                            _ => json!(entry.answers.first().cloned().unwrap_or_default()),
-                        };
-                        content.insert(entry.question_id, val);
-                    }
-                    self.process
-                        .send_response(rpc_id, json!({ "action": "accept", "content": Value::Object(content), "_meta": Value::Null }))
-                        .await
+                    let payload = parsers::build_codex_elicitation_response(response, &field_types);
+                    self.process.send_response(rpc_id, payload).await
                 }
             }
         })

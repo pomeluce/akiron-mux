@@ -242,6 +242,7 @@ async fn scheduler_fake_clock_thread_bound_rollover_orphan_pause_and_mcp_attachm
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();

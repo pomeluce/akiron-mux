@@ -6,14 +6,36 @@ use super::seed::InMemoryHostData;
 
 impl InMemoryHostData
 {
+    pub(super) fn handle_stage_attachment_chunk(&mut self, params: StageAttachmentChunkParams) -> Result<RpcResponse, RpcError>
+    {
+        if !params.final_chunk {
+            return Ok(RpcResponse::Ok);
+        }
+        let att = AttachmentRef {
+            id: params.attachment_id.clone(),
+            file_name: params.file_name.clone(),
+            host_path: format!("/tmp/in-memory-attachments/{}/{}", params.thread_id, params.file_name),
+            mime_type: params.mime_type,
+            size_bytes: params.total_bytes,
+            sha256: format!("inmem-{}", params.attachment_id),
+        };
+        self.staged_attachments.insert((params.thread_id, params.attachment_id), att.clone());
+        Ok(RpcResponse::AttachmentStaged(att))
+    }
+
     pub(super) fn handle_send_turn(&mut self, params: SendTurnParams, now: String) -> Result<RpcResponse, RpcError>
     {
         let SendTurnParams {
             thread_id,
             text,
+            attachment_ids,
             browser_annotations,
             ..
         } = params;
+        let attachments: Vec<AttachmentRef> = attachment_ids
+            .iter()
+            .filter_map(|aid| self.staged_attachments.get(&(thread_id.clone(), aid.clone())).cloned())
+            .collect();
         let total_tree_turns = self.turn_trees.get(&thread_id).map_or(0, Vec::len);
         let t = self
             .threads
@@ -25,7 +47,7 @@ impl InMemoryHostData
             t.queued_turns.push(QueuedTurnPreview {
                 turn_id: turn_id.clone(),
                 text,
-                attachments: vec![],
+                attachments,
                 browser_annotations,
             });
             t.queued_turn_count = t.queued_turns.len() as u32;
@@ -35,7 +57,7 @@ impl InMemoryHostData
                 queued_position: t.queued_turn_count,
             });
         }
-        let items = if akmux_protocol::extract_compact_instructions(&text).is_some() {
+        let items = if akmux_protocol::extract_compact_instructions(&text).is_some() && attachments.is_empty() && browser_annotations.is_empty() {
             vec![CanonicalTimelineItem::ContextCompaction {
                 id: format!("cmp-{turn_id}"),
                 status: ToolCallStatus::Completed,
@@ -48,8 +70,8 @@ impl InMemoryHostData
                 CanonicalTimelineItem::UserMessage {
                     id: format!("u-{turn_id}"),
                     text: text.clone(),
-                    attachments: vec![],
-                    browser_annotations: vec![],
+                    attachments,
+                    browser_annotations,
                 },
                 CanonicalTimelineItem::AssistantMarkdown {
                     id: format!("a-{turn_id}"),
@@ -68,7 +90,31 @@ impl InMemoryHostData
             items,
             error: None,
         };
-        self.append_turn_to_tree(&thread_id, new_turn);
+        let ts = new_turn.started_at.clone();
+        self.append_turn_to_tree(&thread_id, new_turn.clone());
+        let host_id = self.info.host_id.clone();
+        self.seq = self.seq.saturating_add(1);
+        self.events.push_back(RpcEventEnvelope {
+            host_id: host_id.clone(),
+            event_seq: self.seq,
+            timestamp: ts.clone(),
+            event: RpcEvent::TurnStarted {
+                thread_id: thread_id.clone(),
+                turn: new_turn,
+            },
+        });
+        self.seq = self.seq.saturating_add(1);
+        self.events.push_back(RpcEventEnvelope {
+            host_id,
+            event_seq: self.seq,
+            timestamp: ts,
+            event: RpcEvent::TurnFinished {
+                thread_id: thread_id.clone(),
+                turn_id: turn_id.clone(),
+                status: TurnStatus::Completed,
+                error: None,
+            },
+        });
         Ok(RpcResponse::TurnQueued {
             thread_id,
             turn_id,

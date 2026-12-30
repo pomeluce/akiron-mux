@@ -216,6 +216,13 @@ impl ThreadTurnQueue
         self.queued.remove(pos)
     }
 
+    /// Inserts a prioritized turn at the front of the pending queue so it executes immediately
+    /// after the current active turn settles/cancels.
+    pub fn push_front_queued(&mut self, input: DriverTurnInput)
+    {
+        self.queued.push_front(input);
+    }
+
     pub fn is_busy(&self) -> bool
     {
         self.active.is_some()

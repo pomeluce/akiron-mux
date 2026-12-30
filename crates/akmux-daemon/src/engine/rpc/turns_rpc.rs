@@ -22,6 +22,7 @@ impl DaemonEngine
                     model,
                     reasoning_effort,
                     permission_mode,
+                    immediate: steer_now,
                 } = *params;
                 if let Some(perm) = permission_mode {
                     let _ = self.storage.set_thread_permission_mode(&thread_id, perm);
@@ -59,6 +60,16 @@ impl DaemonEngine
                     sandbox_mode,
                 };
 
+                let is_busy_now = self.live_threads.lock().ok().is_some_and(|m| m.get(&thread_id).is_some_and(|st| st.queue.is_busy()));
+                if steer_now && is_busy_now {
+                    self.steer_or_prioritize_turn(&thread_id, input).await?;
+                    return Ok(RpcResponse::TurnQueued {
+                        thread_id,
+                        turn_id,
+                        queued_position: 0,
+                    });
+                }
+
                 let (immediate, queued_position, queued_snapshot) = {
                     let mut live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
                     let entry = live.entry(thread_id.clone()).or_default();
@@ -75,22 +86,50 @@ impl DaemonEngine
                 }
 
                 if let Some(turn_input) = immediate {
-                    if let Err(err) = self.try_start_turn_once(&thread_id, turn_input).await {
-                        if let Some(next) = self.handle_turn_finished(&thread_id, &turn_id, TurnStatus::Failed, Some(err.message.clone())).await {
-                            let engine_clone = self.clone();
-                            let tid_clone = thread_id.clone();
-                            tokio::spawn(async move {
-                                engine_clone.advance_queued_turns(tid_clone, next).await;
-                            });
-                        }
-                        return Err(err);
-                    }
+                    self.begin_running_turn_record(&thread, &turn_input);
+                    self.dispatch_started_turn_with_grace(thread_id.clone(), turn_input).await?;
                 }
                 Ok(RpcResponse::TurnQueued {
                     thread_id,
                     turn_id,
                     queued_position,
                 })
+            }
+            RpcRequest::SendQueuedTurnNow { thread_id, turn_id } => {
+                let (popped, queued_turns) = {
+                    let mut live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
+                    match live.get_mut(&thread_id) {
+                        Some(st) => {
+                            let item = match turn_id.as_deref() {
+                                Some(tid) => st.queue.remove_queued(tid),
+                                None => st.queue.pop_last_queued(),
+                            };
+                            (item, st.queue.queued_previews())
+                        }
+                        None => (None, Vec::new()),
+                    }
+                };
+                self.events.publish(RpcEvent::ThreadQueueUpdated {
+                    thread_id: thread_id.clone(),
+                    queued_turns,
+                });
+                let Some(input) = popped else {
+                    return Ok(RpcResponse::Ok);
+                };
+                let is_busy_now = self.live_threads.lock().ok().is_some_and(|m| m.get(&thread_id).is_some_and(|st| st.queue.is_busy()));
+                if is_busy_now {
+                    self.steer_or_prioritize_turn(&thread_id, input).await?;
+                } else if let Some(thread) = self.storage.get_thread(&thread_id).map_err(map_storage_err)? {
+                    let (imm, _) = {
+                        let mut live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
+                        live.entry(thread_id.clone()).or_default().queue.enqueue(input)
+                    };
+                    if let Some(turn_input) = imm {
+                        self.begin_running_turn_record(&thread, &turn_input);
+                        self.dispatch_started_turn_with_grace(thread_id, turn_input).await?;
+                    }
+                }
+                Ok(RpcResponse::Ok)
             }
             RpcRequest::RecallQueuedTurn { thread_id, turn_id } => {
                 let (recalled, queued_turns) = {
@@ -132,8 +171,12 @@ impl DaemonEngine
                         None => (None, None),
                     }
                 };
-                if let (Some(sess), Some(tid)) = (session, active_turn_id) {
-                    sess.cancel_turn(&tid).await.map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+                if let Some(tid) = active_turn_id {
+                    if let Some(sess) = session {
+                        sess.cancel_turn(&tid).await.map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+                    } else {
+                        self.finish_turn_and_advance(&thread_id, &tid, TurnStatus::Cancelled, None).await;
+                    }
                 }
                 Ok(RpcResponse::Ok)
             }
@@ -272,5 +315,72 @@ impl DaemonEngine
             }
             _ => unreachable!("routed exclusively from handle_rpc_inner"),
         }
+    }
+
+    async fn steer_or_prioritize_turn(self: &Arc<Self>, thread_id: &str, input: DriverTurnInput) -> Result<(), RpcError>
+    {
+        let (session, active_turn_id) = {
+            let live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
+            match live.get(thread_id) {
+                Some(st) => (st.session.clone(), st.queue.active_turn_id().map(ToOwned::to_owned)),
+                None => (None, None),
+            }
+        };
+
+        if let Some(sess) = session.as_ref() {
+            if matches!(sess.steer_turn(input.clone()).await, Ok(true)) {
+                let steered_item = CanonicalTimelineItem::UserMessage {
+                    id: format!("u-steer-{}", input.turn_id),
+                    text: input.display_text.clone().unwrap_or_else(|| input.text.clone()),
+                    attachments: input.attachments.clone(),
+                    browser_annotations: input.browser_annotations.clone(),
+                };
+                let (updated_turn, parent_turn_id) = {
+                    let mut live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
+                    if let Some(st) = live.get_mut(thread_id) {
+                        if let Some(turn) = &mut st.active_turn {
+                            turn.upsert_item(steered_item.clone());
+                            (Some(turn.clone()), Some(turn.id.clone()))
+                        } else {
+                            (None, active_turn_id.clone())
+                        }
+                    } else {
+                        (None, active_turn_id.clone())
+                    }
+                };
+                if let Some(turn) = updated_turn {
+                    let _ = self.storage.save_turn(thread_id, &turn);
+                }
+                if let Some(tid) = parent_turn_id {
+                    self.events.publish(RpcEvent::TimelineItemUpserted {
+                        thread_id: thread_id.to_owned(),
+                        turn_id: tid,
+                        item: steered_item,
+                    });
+                }
+                return Ok(());
+            }
+        }
+
+        // Fallback for drivers/turns without in-place steering (e.g. Agy ACP or Codex non-steerable turn):
+        // promote to front of queue and cancel the active turn so it dispatches immediately.
+        let queued_turns = {
+            let mut live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
+            let st = live.entry(thread_id.to_owned()).or_default();
+            st.queue.push_front_queued(input);
+            st.queue.queued_previews()
+        };
+        self.events.publish(RpcEvent::ThreadQueueUpdated {
+            thread_id: thread_id.to_owned(),
+            queued_turns,
+        });
+        if let Some(active_tid) = active_turn_id {
+            if let Some(sess) = session {
+                let _ = sess.cancel_turn(&active_tid).await;
+            } else {
+                self.finish_turn_and_advance(thread_id, &active_tid, TurnStatus::Cancelled, None).await;
+            }
+        }
+        Ok(())
     }
 }

@@ -176,6 +176,8 @@ impl BrowserManager
 
         let profile_dir = self.profile_dir_for_scope(&safe_scope)?;
         std::fs::create_dir_all(&profile_dir)?;
+        let downloads_root = self.effective_downloads_root();
+        super::xdg::seed_chromium_download_preferences(&profile_dir, &downloads_root);
         let ext_dirs: Vec<PathBuf> = self
             .inner
             .extensions_dirs
@@ -188,7 +190,7 @@ impl BrowserManager
 
         // 2. Managed CEF installed (no active session for this scope yet): launch standalone Chrome-Style CEF window.
         if let Some((cef_dir, _)) = self.discover_managed_cef_runtime() {
-            let mut child = spawn_cef_chrome_window_standalone(&cef_dir, &profile_dir, &safe_target, &ext_dirs)?;
+            let mut child = spawn_cef_chrome_window_standalone(&cef_dir, &profile_dir, &safe_target, &ext_dirs, &downloads_root)?;
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
@@ -204,6 +206,7 @@ impl BrowserManager
         }
         let mut cmd = build_chromium_command(&exe);
         cmd.env("CHROMIUM_SKIP_GOOGLE_SECRETS", "1")
+            .env("XDG_DOWNLOAD_DIR", &downloads_root)
             .args(["--no-first-run", "--no-default-browser-check"])
             .arg(format!("--user-data-dir={}", profile_dir.display()));
         if !ext_dirs.is_empty() {

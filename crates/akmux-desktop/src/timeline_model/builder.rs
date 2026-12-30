@@ -3,7 +3,10 @@
 use akmux_protocol::*;
 
 use super::compact::{compact_label, compact_status_from_turn, ephemeral_cmd_status_label, format_compact_tokens, resolve_compact_status, upsert_compact_block};
-use super::{clean_user_display_text, format_tool_step_label, ActivityStep, ActivityStepKind, CompactStatus, EditedFileEntry, TimelineDisplayBlock};
+use super::{
+    clean_user_display_text, compact_inline_title, format_tool_step_label, is_denied_approval_option, localized_approval_resolution_label, ActivityStep, ActivityStepKind,
+    CompactStatus, EditedFileEntry, TimelineDisplayBlock,
+};
 use crate::i18n::{self, Language};
 use crate::preferences::ActivityDisplayMode;
 
@@ -168,10 +171,10 @@ pub fn group_turn_items(turn: &Turn, mode: ActivityDisplayMode, lang: Language) 
                 });
             }
             CanonicalTimelineItem::AssistantMarkdown { id, markdown } => {
-                flush_steps(&mut pending_steps, &mut blocks, &mut group_idx);
                 if markdown.trim().is_empty() {
                     continue;
                 }
+                flush_steps(&mut pending_steps, &mut blocks, &mut group_idx);
                 blocks.push(TimelineDisplayBlock::AssistantMarkdown {
                     id: id.clone(),
                     markdown: markdown.clone(),
@@ -201,25 +204,32 @@ pub fn group_turn_items(turn: &Turn, mode: ActivityDisplayMode, lang: Language) 
             }
             CanonicalTimelineItem::ApprovalRequest {
                 id,
-                approval_id,
                 scope,
                 title,
                 command_or_diff,
-                options,
                 resolution,
+                ..
             } => {
-                flush_steps(&mut pending_steps, &mut blocks, &mut group_idx);
-                // Active/unresolved approvals float above the Composer with keyboard ↑/↓/Enter controls (`#1`, `#2`);
-                // once resolved they appear inline in the timeline as a compact summary row.
-                if resolution.is_some() {
-                    blocks.push(TimelineDisplayBlock::ApprovalRequest {
+                // Unresolved approvals float above the Composer (`approval_card.rs`); resolved
+                // approvals fold directly into the active thinking/activity chain so multiple
+                // mid-turn approvals converge cleanly instead of fragmenting the timeline (`#22`).
+                if let Some(res) = resolution {
+                    let is_denied = is_denied_approval_option(&res.option_id);
+                    let res_label = localized_approval_resolution_label(&res.option_id, lang);
+                    let short_title = compact_inline_title(title, 64);
+                    let label = if short_title.is_empty() { res_label } else { format!("{res_label} · {short_title}") };
+                    pending_steps.push(ActivityStep {
                         id: id.clone(),
-                        approval_id: approval_id.clone(),
-                        scope: scope.clone(),
-                        title: title.clone(),
-                        command_or_diff: command_or_diff.clone(),
-                        options: options.clone(),
-                        resolution: resolution.clone(),
+                        label,
+                        is_running: false,
+                        is_error: is_denied,
+                        detail: ActivityStepKind::Approval {
+                            scope: scope.clone(),
+                            title: title.clone(),
+                            command_or_diff: command_or_diff.clone(),
+                            option_id: res.option_id.clone(),
+                            is_denied,
+                        },
                     });
                 }
             }
@@ -326,12 +336,21 @@ fn summarize_activity_group(steps: &[ActivityStep], lang: Language) -> String
     let mut cmds = 0usize;
     let mut searches = 0usize;
     let mut subagents = 0usize;
+    let mut approvals_allowed = 0usize;
+    let mut approvals_denied = 0usize;
     let mut others = 0usize;
 
     for s in steps {
         match &s.detail {
             ActivityStepKind::Reasoning { .. } => reasoned += 1,
             ActivityStepKind::SubagentRun { .. } => subagents += 1,
+            ActivityStepKind::Approval { is_denied, .. } => {
+                if *is_denied {
+                    approvals_denied += 1;
+                } else {
+                    approvals_allowed += 1;
+                }
+            }
             ActivityStepKind::ToolCall { tool_kind, tool_name, .. } => match tool_kind {
                 ToolCallKind::FileRead => reads += 1,
                 ToolCallKind::FileWrite => edits += 1,
@@ -346,6 +365,10 @@ fn summarize_activity_group(steps: &[ActivityStep], lang: Language) -> String
                 },
             },
         }
+    }
+
+    if steps.len() == 1 && matches!(steps[0].detail, ActivityStepKind::Approval { .. }) {
+        return steps[0].label.clone();
     }
 
     let mut parts = Vec::new();
@@ -368,6 +391,12 @@ fn summarize_activity_group(steps: &[ActivityStep], lang: Language) -> String
             }
             if subagents > 0 {
                 parts.push(format!("{subagents} 个子代理"));
+            }
+            if approvals_allowed > 0 {
+                parts.push(format!("已审批 {approvals_allowed} 项"));
+            }
+            if approvals_denied > 0 {
+                parts.push(format!("已拒绝 {approvals_denied} 项"));
             }
             if others > 0 {
                 parts.push(format!("{others} 次工具调用"));
@@ -396,6 +425,12 @@ fn summarize_activity_group(steps: &[ActivityStep], lang: Language) -> String
             }
             if subagents > 0 {
                 parts.push(format!("{subagents} subagent{}", if subagents == 1 { "" } else { "s" }));
+            }
+            if approvals_allowed > 0 {
+                parts.push(format!("{approvals_allowed} approval{}", if approvals_allowed == 1 { "" } else { "s" }));
+            }
+            if approvals_denied > 0 {
+                parts.push(format!("{approvals_denied} denied"));
             }
             if others > 0 {
                 parts.push(format!("{others} tool call{}", if others == 1 { "" } else { "s" }));

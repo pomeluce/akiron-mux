@@ -40,6 +40,7 @@ use crate::theme::ThemeMode;
 pub use hosts::encode_qr_matrix;
 pub use identity::*;
 pub use startup_snapshot::{fetch_startup_deferred_snapshot, fetch_startup_sidebar_snapshot, StartupDeferredSnapshot, StartupSidebarSnapshot};
+pub use threads::{format_attachment_size, MAX_COMPOSER_ATTACHMENT_BYTES};
 pub use types::*;
 
 /// Delegates to unified bilingual user-facing error formatter (`#4`).
@@ -75,6 +76,8 @@ pub struct WorkspaceState
     pub sidebar_collapsed: bool,
     pub session_sort: SessionSortMode,
     pub project_sort: ProjectSortMode,
+    pub sidebar_order: SidebarOrderState,
+    pub official_quota: OfficialQuotaState,
     pub discovered_expanded: bool,
     /// Project IDs explicitly expanded in the left sidebar (empty on first launch => all collapsed, persisted across restarts).
     pub expanded_projects: HashSet<ProjectId>,
@@ -142,6 +145,8 @@ pub struct WorkspaceState
     pub workspace_search_query: String,
     pub workspace_search_hits: Vec<WorkspaceDirEntry>,
     pub workspace_file_preview: Option<WorkspaceFilePreview>,
+    /// Marked true when daemon emits `WorkspaceFilesChanged` for active cwd (`#15`).
+    pub workspace_files_dirty: bool,
     /// Markdown file viewer toggle in Right Sidebar → Files (`false` = Rendered Preview, `true` = Source, `#5`).
     pub files_markdown_source_mode: bool,
 
@@ -272,43 +277,6 @@ impl WorkspaceState
         Self::build_state(initial_client, preferences, prefs_path, true)
     }
 
-    /// Returns Host-published `AgentDescriptor`s (falling back to built-in defaults on older daemons, `ADR-0001`).
-    pub fn registered_agent_descriptors(&self) -> Vec<AgentDescriptor>
-    {
-        let published = self
-            .hosts
-            .iter()
-            .find(|h| h.host_id == self.active_host_id)
-            .map(|h| h.registered_agents.as_slice())
-            .unwrap_or(&[]);
-        if published.is_empty() {
-            AgentDescriptor::builtin_all()
-        } else {
-            published.to_vec()
-        }
-    }
-
-    pub fn agent_descriptor(&self, agent: AgentKind) -> AgentDescriptor
-    {
-        self.registered_agent_descriptors()
-            .into_iter()
-            .find(|d| d.id == agent)
-            .unwrap_or_else(|| AgentDescriptor::builtin_for(agent))
-    }
-
-    pub fn is_global_model_agent(&self, agent: AgentKind) -> bool
-    {
-        self.agent_descriptor(agent).model_scope == AgentModelScope::Global
-    }
-
-    pub fn agent_default_context_window(&self, agent: Option<AgentKind>, model: Option<&str>) -> u64
-    {
-        if model.is_some_and(|m| m.to_ascii_lowercase().contains("claude")) {
-            return 200_000;
-        }
-        agent.map(|a| self.agent_descriptor(a).default_context_window).filter(|&w| w > 0).unwrap_or(200_000)
-    }
-
     fn build_state(initial_client: Arc<dyn HostClient>, preferences: DesktopPreferences, prefs_path: Option<PathBuf>, initial_refresh: bool) -> Self
     {
         let info = initial_client.host_info();
@@ -322,6 +290,14 @@ impl WorkspaceState
         let initial_discovered_expanded = preferences.sidebar_discovered_expanded;
         let initial_expanded_projects: HashSet<ProjectId> = preferences.sidebar_expanded_projects.iter().cloned().collect();
         let initial_expanded_discovered: HashSet<String> = preferences.sidebar_expanded_discovered_groups.iter().cloned().collect();
+        let initial_session_sort = SessionSortMode::from_pref_key(&preferences.session_sort_mode);
+        let initial_project_sort = ProjectSortMode::from_pref_key(&preferences.project_sort_mode);
+        let initial_sidebar_order = SidebarOrderState {
+            sessions_expanded: preferences.sidebar_sessions_expanded,
+            projects_expanded: preferences.sidebar_projects_expanded,
+            manual_session_order: preferences.manual_session_order.clone(),
+            manual_project_order: preferences.manual_project_order.clone(),
+        };
         let pending_restore_host_id = preferences.last_active_host_id.clone().filter(|id| !id.trim().is_empty() && id != &host_id);
 
         let mut state = Self {
@@ -346,8 +322,10 @@ impl WorkspaceState
             queued_draft_overrides: HashMap::new(),
             shell_mode: ShellMode::Workspace,
             sidebar_collapsed: false,
-            session_sort: SessionSortMode::Recent,
-            project_sort: ProjectSortMode::ByProject,
+            session_sort: initial_session_sort,
+            project_sort: initial_project_sort,
+            sidebar_order: initial_sidebar_order,
+            official_quota: OfficialQuotaState::default(),
             discovered_expanded: initial_discovered_expanded,
             expanded_projects: initial_expanded_projects,
             expanded_projects_all: HashSet::new(),
@@ -396,6 +374,7 @@ impl WorkspaceState
             workspace_search_query: String::new(),
             workspace_search_hits: Vec::new(),
             workspace_file_preview: None,
+            workspace_files_dirty: false,
             files_markdown_source_mode: false,
             diff_scope: GitDiffScope::Uncommitted,
             diff_commits: Vec::new(),

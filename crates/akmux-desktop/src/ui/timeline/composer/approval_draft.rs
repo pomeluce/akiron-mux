@@ -135,16 +135,10 @@ pub(super) fn clip_preview_chars(raw: &str, max_chars: usize) -> String
     format!("{head}\n… [truncated]")
 }
 
+#[cfg(test)]
 pub(crate) fn localized_approval_resolution_label(option_id: &str, lang: Language) -> String
 {
-    match option_id.trim() {
-        "allow" | "allow_once" | "accept" => i18n::pick(lang, "已允许本次", "Allowed once").to_owned(),
-        "allow_always" | "acceptForSession" => i18n::pick(lang, "本会话始终允许", "Allowed for session").to_owned(),
-        "deny" | "deny_once" | "decline" | "reject_once" => i18n::pick(lang, "已拒绝", "Denied").to_owned(),
-        "deny_always" | "reject_always" => i18n::pick(lang, "始终拒绝", "Always denied").to_owned(),
-        "cancel" => i18n::pick(lang, "已取消", "Cancelled").to_owned(),
-        other => other.to_owned(),
-    }
+    crate::timeline_model::localized_approval_resolution_label(option_id, lang)
 }
 
 impl AkironMuxApp

@@ -76,6 +76,9 @@ pub(super) fn image_mime_for_ext(ext: &str) -> Option<&'static str>
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
         "gif" => Some("image/gif"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
         _ => None,
     }
 }

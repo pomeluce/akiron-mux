@@ -132,14 +132,52 @@ impl AkironMuxApp
                 _ => true,
             })
             .collect();
+        let attachments = self.state.current_attachments();
         let browser_annos: &[BrowserAnnotation] = match active_thread {
             Some(t) => self.state.drafts.get(&t.summary.id).map(|d| d.browser_annotations.as_slice()).unwrap_or(&[]),
             None => &self.state.new_thread_draft.browser_annotations,
         };
-        if mentions.is_empty() && browser_annos.is_empty() {
+        if mentions.is_empty() && attachments.is_empty() && browser_annos.is_empty() {
             return None;
         }
         let mut chips_bar = div().flex().flex_wrap().gap_1p5();
+        for att in attachments {
+            let aid = att.id.clone();
+            let is_img = att.mime_type.starts_with("image/");
+            let size_label = crate::state::format_attachment_size(att.size_bytes);
+            chips_bar = chips_bar.child(
+                div()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_lg()
+                    .bg(rgb(p.sidebar_bg))
+                    .border_1()
+                    .border_color(rgb(p.border_strong))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(rgb(p.text_primary))
+                    .child(icons::lucide(
+                        if is_img { IconName::FileImage } else { IconName::Paperclip },
+                        12.,
+                        if is_img { p.accent_bg } else { p.text_secondary },
+                    ))
+                    .child(div().max_w(px(180.)).truncate().font_weight(FontWeight::MEDIUM).child(att.file_name.clone()))
+                    .child(div().text_size(px(10.5)).text_color(rgb(p.text_secondary)).child(size_label))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("rm-att-{aid}")))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(p.text_primary)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.remove_composer_attachment(&aid);
+                                cx.notify();
+                            }))
+                            .child(icons::lucide(IconName::X, 11., p.text_secondary)),
+                    ),
+            );
+        }
         for chip in mentions {
             let cid = chip.id.clone();
             chips_bar = chips_bar.child(

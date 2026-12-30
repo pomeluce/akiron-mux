@@ -6,6 +6,43 @@ use crate::state::WorkspaceState;
 
 impl WorkspaceState
 {
+    /// Returns Host-published `AgentDescriptor`s (falling back to built-in defaults on older daemons, `ADR-0001`).
+    pub fn registered_agent_descriptors(&self) -> Vec<AgentDescriptor>
+    {
+        let published = self
+            .hosts
+            .iter()
+            .find(|h| h.host_id == self.active_host_id)
+            .map(|h| h.registered_agents.as_slice())
+            .unwrap_or(&[]);
+        if published.is_empty() {
+            AgentDescriptor::builtin_all()
+        } else {
+            published.to_vec()
+        }
+    }
+
+    pub fn agent_descriptor(&self, agent: AgentKind) -> AgentDescriptor
+    {
+        self.registered_agent_descriptors()
+            .into_iter()
+            .find(|d| d.id == agent)
+            .unwrap_or_else(|| AgentDescriptor::builtin_for(agent))
+    }
+
+    pub fn is_global_model_agent(&self, agent: AgentKind) -> bool
+    {
+        self.agent_descriptor(agent).model_scope == AgentModelScope::Global
+    }
+
+    pub fn agent_default_context_window(&self, agent: Option<AgentKind>, model: Option<&str>) -> u64
+    {
+        if model.is_some_and(|m| m.to_ascii_lowercase().contains("claude")) {
+            return 200_000;
+        }
+        agent.map(|a| self.agent_descriptor(a).default_context_window).filter(|&w| w > 0).unwrap_or(200_000)
+    }
+
     /// Resolves the Host's configured default Agent for new threads (falling back to the first enabled Agent).
     pub fn resolved_default_new_thread_agent(&self) -> Option<AgentKind>
     {

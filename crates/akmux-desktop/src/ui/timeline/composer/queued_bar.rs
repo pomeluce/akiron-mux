@@ -212,10 +212,15 @@ impl AkironMuxApp
             return Some(list.into_any_element());
         }
 
+        let send_now_label = match lang {
+            crate::i18n::Language::ZhCn => "立即发送",
+            crate::i18n::Language::English => "Send now",
+        };
         let last_idx = items.len().saturating_sub(1);
         for (idx, item) in items.iter().enumerate() {
             let is_last = idx == last_idx;
             let tid_recall = item.turn_id.clone();
+            let tid_send_now = item.turn_id.clone();
             let tid_discard = item.turn_id.clone();
             let preview = compact_single_line(self.state.queued_turn_display_text(item), 110);
             list = list.child(
@@ -268,6 +273,31 @@ impl AkironMuxApp
                                         .child(recall_hint),
                                 )
                             }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("queued-turn-send-now-{idx}-{}", item.turn_id)))
+                            .h(px(22.))
+                            .px_1p5()
+                            .rounded_md()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .bg(rgb(p.card_bg))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .hover(|s| s.bg(rgb(p.hover_bg)).border_color(rgb(p.border_strong)))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.state.send_queued_turn_now(false, Some(tid_send_now.clone()));
+                                cx.notify();
+                            }))
+                            .child(icons::lucide(IconName::Zap, 10.5, p.accent_bg))
+                            .child(send_now_label),
                     )
                     .child(
                         div()

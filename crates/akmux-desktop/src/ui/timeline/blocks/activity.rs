@@ -93,7 +93,13 @@ impl AkironMuxApp
         let copied_msg = i18n::text(lang, "toast.copied");
         let sid = step.id.clone();
         let expanded = self.state.expanded_activity_steps.contains(&sid);
-        let status_dot = if step.is_running {
+        let approval_icon: Option<(IconName, u32)> = match &step.detail {
+            ActivityStepKind::Approval { is_denied, .. } => Some(if *is_denied { (IconName::X, p.status_error) } else { (IconName::Check, p.status_ok) }),
+            _ => None,
+        };
+        let status_dot = if approval_icon.is_some() {
+            None
+        } else if step.is_running {
             Some(p.status_ok)
         } else if step.is_error {
             Some(p.status_error)
@@ -117,6 +123,7 @@ impl AkironMuxApp
                     this.state.toggle_activity_step(&sid);
                     cx.notify();
                 }))
+                .when_some(approval_icon, |row, (icon, col)| row.child(lucide(icon, 11., col)))
                 .when_some(status_dot, |row, col| row.child(div().w(px(5.)).h(px(5.)).rounded_full().flex_shrink_0().bg(rgb(col))))
                 .child(div().min_w_0().truncate().child(step.label.clone()))
                 .child(lucide(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 12., p.text_secondary)),
@@ -147,6 +154,21 @@ impl AkironMuxApp
                 }
                 ActivityStepKind::SubagentRun { role, status, summary } => {
                     format!("Subagent [{role}] ({status:?})\n{summary}")
+                }
+                ActivityStepKind::Approval {
+                    scope,
+                    title,
+                    command_or_diff,
+                    option_id,
+                    ..
+                } => {
+                    let res_label = crate::timeline_model::localized_approval_resolution_label(option_id, lang);
+                    let mut buf = format!("{res_label} ({scope})\n{title}");
+                    if !command_or_diff.trim().is_empty() {
+                        let clipped: String = command_or_diff.chars().take(1800).collect();
+                        buf.push_str(&format!("\n\n{clipped}"));
+                    }
+                    buf
                 }
             };
             let copy_val = detail_text.clone();

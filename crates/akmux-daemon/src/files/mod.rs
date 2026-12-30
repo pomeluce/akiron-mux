@@ -6,7 +6,9 @@
 //! - Caps text/image reads at `max_bytes` (default 512 KiB) and classifies binary/oversized files safely.
 //! - Annotates entries with live Git porcelain status (`M`/`A`/`D`/`U`/`R`) when inside a Git repository.
 
+mod documents;
 mod host_browse;
+mod host_read;
 mod meta;
 #[cfg(test)]
 mod tests;
@@ -17,11 +19,14 @@ use std::path::{Path, PathBuf};
 use akmux_protocol::*;
 use base64::Engine;
 
+use documents::{document_format_for_ext, extract_document_preview};
 use meta::{git_status_map, image_mime_for_ext, infer_language_for_file, lookup_git_status};
 
 pub use host_browse::{browse_host_directories, browse_host_files};
+pub use host_read::read_host_file;
 
 pub const DEFAULT_MAX_PREVIEW_BYTES: u64 = 512 * 1024;
+pub const DEFAULT_MAX_HOST_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SEARCH_VISITED: usize = 8_000;
 const IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", ".next", "dist", "build", ".venv", "__pycache__"];
 
@@ -103,18 +108,31 @@ pub fn read_workspace_file(cwd: &str, rel_path: &str, max_bytes: Option<u64>) ->
     if !target.is_file() {
         return Err(RpcError::new(RpcErrorCode::InvalidRequest, format!("`{rel_path}` is not a regular file")));
     }
-    let meta = fs::metadata(&target).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
-    let size_bytes = meta.len();
-    let cap = max_bytes.unwrap_or(DEFAULT_MAX_PREVIEW_BYTES).min(4 * 1024 * 1024);
     let norm_rel = target
         .strip_prefix(&root)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| rel_path.to_owned());
     let git_map = git_status_map(&root);
     let git_status = lookup_git_status(&git_map, &norm_rel, false);
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let default_cap = if image_mime_for_ext(&ext).is_some() || document_format_for_ext(&ext).is_some() {
+        DEFAULT_MAX_HOST_PREVIEW_BYTES
+    } else {
+        DEFAULT_MAX_PREVIEW_BYTES
+    };
+    let cap = max_bytes.unwrap_or(default_cap).min(16 * 1024 * 1024);
+    build_file_preview(&target, norm_rel, git_status, false, cap)
+}
+
+pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: WorkspaceFileGitStatus, is_external: bool, cap: u64) -> Result<WorkspaceFilePreview, RpcError>
+{
+    let meta = fs::metadata(target).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+    let size_bytes = meta.len();
+    let full_path = Some(target.to_string_lossy().replace('\\', "/"));
     let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let detected_lang = infer_language_for_file(file_name, &ext);
+    let doc_fmt = document_format_for_ext(&ext);
 
     if size_bytes > cap {
         return Ok(WorkspaceFilePreview {
@@ -127,10 +145,13 @@ pub fn read_workspace_file(cwd: &str, rel_path: &str, max_bytes: Option<u64>) ->
             base64_data: None,
             mime_type: None,
             git_status,
+            is_external,
+            full_path,
+            document_format: doc_fmt.map(ToOwned::to_owned),
         });
     }
 
-    let file = fs::File::open(&target).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+    let file = fs::File::open(target).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
     let mut raw = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(file, cap + 1), &mut raw).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
     if raw.len() as u64 > cap {
@@ -144,21 +165,48 @@ pub fn read_workspace_file(cwd: &str, rel_path: &str, max_bytes: Option<u64>) ->
             base64_data: None,
             mime_type: None,
             git_status,
+            is_external,
+            full_path,
+            document_format: doc_fmt.map(ToOwned::to_owned),
         });
     }
 
     if let Some(mime) = image_mime_for_ext(&ext) {
+        let svg_text = (ext == "svg").then(|| String::from_utf8_lossy(&raw).into_owned());
+        let svg_lines = svg_text.as_deref().map(|s| s.lines().count() as u32).unwrap_or(0);
         return Ok(WorkspaceFilePreview {
             rel_path: norm_rel,
             kind: WorkspaceFileContentKind::Image,
             size_bytes,
-            line_count: 0,
-            language: None,
-            text: None,
+            line_count: svg_lines,
+            language: if ext == "svg" { Some("xml".into()) } else { None },
+            text: svg_text,
             base64_data: Some(base64::engine::general_purpose::STANDARD.encode(&raw)),
             mime_type: Some(mime.to_owned()),
             git_status,
+            is_external,
+            full_path,
+            document_format: None,
         });
+    }
+
+    if let Some(fmt) = doc_fmt {
+        if let Some((extracted_md, line_count)) = extract_document_preview(fmt, &raw) {
+            return Ok(WorkspaceFilePreview {
+                rel_path: norm_rel,
+                kind: WorkspaceFileContentKind::Document,
+                size_bytes,
+                line_count,
+                language: Some("markdown".into()),
+                text: Some(extracted_md),
+                base64_data: None,
+                mime_type: Some(format!("application/{fmt}")),
+                git_status,
+                is_external,
+                full_path,
+                document_format: Some(fmt.to_owned()),
+            });
+        }
     }
 
     let sample = &raw[..raw.len().min(8192)];
@@ -173,6 +221,9 @@ pub fn read_workspace_file(cwd: &str, rel_path: &str, max_bytes: Option<u64>) ->
             base64_data: None,
             mime_type: Some("application/octet-stream".into()),
             git_status,
+            is_external,
+            full_path,
+            document_format: None,
         });
     }
 
@@ -188,6 +239,9 @@ pub fn read_workspace_file(cwd: &str, rel_path: &str, max_bytes: Option<u64>) ->
         base64_data: None,
         mime_type: Some("text/plain".into()),
         git_status,
+        is_external,
+        full_path,
+        document_format: None,
     })
 }
 

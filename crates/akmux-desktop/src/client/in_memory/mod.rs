@@ -276,10 +276,16 @@ impl HostClient for InMemoryHostAdapter
             RpcRequest::EditAndResendTurn(params) => data.handle_edit_and_resend(*params, now),
             RpcRequest::SwitchTurnBranch(params) => data.handle_switch_branch(params),
             RpcRequest::RecallQueuedTurn { thread_id, turn_id } => data.handle_recall_queued_turn(thread_id, turn_id),
+            RpcRequest::SendQueuedTurnNow { thread_id, turn_id } => {
+                let _ = data.handle_recall_queued_turn(thread_id, turn_id)?;
+                Ok(RpcResponse::Ok)
+            }
             RpcRequest::RespondApproval(params) => data.handle_respond_approval(params, now),
             RpcRequest::RespondQuestion(params) => data.handle_respond_question(params, now),
+            RpcRequest::StageAttachmentChunk(params) => data.handle_stage_attachment_chunk(*params),
             RpcRequest::GetHostVaultStatus => Ok(RpcResponse::HostVaultStatus(data.vault.clone())),
             RpcRequest::ListProviderSnapshots { .. } => Ok(RpcResponse::ProviderSnapshots(data.providers.clone())),
+            RpcRequest::QueryOfficialQuotas { .. } => Ok(RpcResponse::OfficialQuotas(vec![])),
             RpcRequest::SaveProviderProfile(p) => {
                 let SaveProviderProfileParams { agent, profile, make_active, .. } = *p;
                 if let Some(snap) = data.providers.iter_mut().find(|s| s.agent == agent) {

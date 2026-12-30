@@ -6,16 +6,12 @@ mod status_cards;
 mod user_message;
 mod user_message_editor;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use self::status_cards::CompactDividerProps;
 use crate::i18n;
 use crate::theme::NeutralPalette;
 use crate::timeline_model::{wrap_long_unbroken_lines, TimelineDisplayBlock};
-use crate::ui::icons::lucide;
-use crate::ui::timeline::{compact_single_line, localized_approval_resolution_label};
 use crate::ui::AkironMuxApp;
 
 impl AkironMuxApp
@@ -59,10 +55,8 @@ impl AkironMuxApp
             } => self.render_activity_group(group_id, summary_label, *is_running, steps, p, cx),
             TimelineDisplayBlock::AssistantMarkdown { id, markdown } => {
                 let copy_md = markdown.clone();
-                let mut md_view = self.render_markdown_view(SharedString::from(format!("md-{id}")), markdown.clone(), p, cx);
-                if is_streaming && !self.state.preferences.effective_reduce_motion() {
-                    md_view = md_view.stream_fade(true);
-                }
+                let stream_fade = is_streaming && !self.state.preferences.effective_reduce_motion();
+                let md_view = self.render_rich_markdown(SharedString::from(format!("md-{id}")), markdown.clone(), stream_fade, p, cx);
                 div()
                     .w_full()
                     .min_w_0()
@@ -109,49 +103,6 @@ impl AkironMuxApp
                 total_additions,
                 total_deletions,
             } => self.render_edited_files_card(thread_id, turn_id, files, *total_additions, *total_deletions, p, cx),
-            TimelineDisplayBlock::ApprovalRequest { title, resolution, .. } => {
-                // Resolved approvals render as an ultra-compact single-line inline status row
-                // rather than a full bordered card so completed approvals never bloat timeline height (`#2`).
-                let one_line = compact_single_line(title, 72);
-                if let Some(res) = resolution {
-                    let is_denied = matches!(
-                        res.option_id.as_str(),
-                        "deny" | "deny_once" | "deny_always" | "decline" | "reject_once" | "reject_always" | "cancel"
-                    );
-                    let res_col = if is_denied { p.status_error } else { p.status_ok };
-                    let res_label = localized_approval_resolution_label(&res.option_id, lang);
-                    return div()
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .py_0p5()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_xs()
-                        .child(lucide(if is_denied { IconName::X } else { IconName::Check }, 11., res_col))
-                        .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(rgb(res_col)).child(res_label))
-                        .when(!one_line.is_empty(), |el| {
-                            el.child(div().flex_shrink_0().text_color(rgb(p.text_secondary)).child("·"))
-                                .child(div().flex_1().min_w_0().truncate().text_color(rgb(p.text_secondary)).child(one_line))
-                        })
-                        .into_any_element();
-                }
-                // Unresolved approvals float directly above the Composer (`approval_card.rs`).
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .py_0p5()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .text_xs()
-                    .text_color(rgb(p.status_warn))
-                    .child(lucide(IconName::ShieldAlert, 11., p.status_warn))
-                    .child(div().flex_1().min_w_0().truncate().child(one_line))
-                    .into_any_element()
-            }
             TimelineDisplayBlock::QuestionSummary { title, questions, resolution, .. } => self.render_question_summary(title, questions, resolution, p),
             TimelineDisplayBlock::BrowserSnapshot { url, console_errors_count, .. } => div()
                 .w_full()

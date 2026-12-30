@@ -202,6 +202,22 @@ impl DriverSession for PiSession
         })
     }
 
+    fn steer_turn(&self, input: DriverTurnInput) -> BoxFuture<'_, Result<bool, DriverError>>
+    {
+        Box::pin(async move {
+            if !self.is_streaming.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            let prompt_text = format_turn_prompt(&input);
+            let mut cmd = serde_json::Map::new();
+            cmd.insert("type".into(), Value::String("prompt".into()));
+            cmd.insert("message".into(), Value::String(prompt_text));
+            cmd.insert("streamingBehavior".into(), Value::String("steer".into()));
+            self.command(cmd, DEFAULT_RPC_TIMEOUT).await?;
+            Ok(true)
+        })
+    }
+
     fn respond_approval(&self, approval_id: &str, _decision: ApprovalDecision) -> BoxFuture<'_, Result<(), DriverError>>
     {
         let aid = approval_id.to_owned();

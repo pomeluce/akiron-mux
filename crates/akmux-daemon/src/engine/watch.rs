@@ -26,8 +26,32 @@ pub(crate) struct WatchedThreadState
     pub last_fingerprint: Option<(i64, i64)>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct WatchedWorkspaceState
+{
+    pub cwd: String,
+    pub open_rel_path: Option<String>,
+    pub expanded_dirs: Vec<String>,
+    pub last_fingerprint: Option<Vec<(PathBuf, i64, i64)>>,
+}
+
 impl DaemonEngine
 {
+    pub(crate) fn set_watched_workspace(&self, cwd: Option<String>, open_rel_path: Option<String>, expanded_dirs: Vec<String>)
+    {
+        if let Ok(mut guard) = self.watched_workspace.lock() {
+            *guard = cwd.map(|c| {
+                let prev_fp = guard.as_ref().filter(|prev| prev.cwd == c).and_then(|prev| prev.last_fingerprint.clone());
+                WatchedWorkspaceState {
+                    cwd: c,
+                    open_rel_path,
+                    expanded_dirs: expanded_dirs.into_iter().take(64).collect(),
+                    last_fingerprint: prev_fp,
+                }
+            });
+        }
+    }
+
     pub(crate) fn set_watched_thread(&self, state: WatchedThreadState)
     {
         if let Ok(mut guard) = self.watched_thread.lock() {
@@ -66,6 +90,7 @@ impl DaemonEngine
                 };
 
                 engine.poll_watched_thread_external_changes().await;
+                engine.poll_watched_workspace_changes().await;
 
                 if tick_count.is_multiple_of(2) {
                     let enabled = engine.enabled_agents_set();
@@ -184,6 +209,69 @@ impl DaemonEngine
                 self.events.publish(RpcEvent::ThreadUpdated(summary));
             }
         }
+    }
+
+    async fn poll_watched_workspace_changes(self: &Arc<Self>)
+    {
+        let Some(watched) = self.watched_workspace.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        let cwd = watched.cwd.clone();
+        let open_rel = watched.open_rel_path.clone();
+        let expanded = watched.expanded_dirs.clone();
+        let next_fp = tokio::task::spawn_blocking(move || compute_workspace_fingerprint(&cwd, open_rel.as_deref(), &expanded))
+            .await
+            .ok();
+        let Some(fp) = next_fp else {
+            return;
+        };
+        let mut changed = false;
+        if let Ok(mut guard) = self.watched_workspace.lock() {
+            if let Some(cur) = guard.as_mut() {
+                if cur.cwd == watched.cwd {
+                    changed = cur.last_fingerprint.as_ref().is_some_and(|prev| prev != &fp);
+                    cur.last_fingerprint = Some(fp);
+                }
+            }
+        }
+        if changed {
+            self.events.publish(RpcEvent::WorkspaceFilesChanged { cwd: watched.cwd });
+        }
+    }
+}
+
+fn compute_workspace_fingerprint(cwd: &str, open_rel: Option<&str>, expanded_dirs: &[String]) -> Vec<(PathBuf, i64, i64)>
+{
+    let root = PathBuf::from(cwd);
+    let mut out = Vec::new();
+    push_path_fp(&mut out, root.clone());
+    // Track Git index/HEAD so status badges auto-refresh after CLI git ops too.
+    push_path_fp(&mut out, root.join(".git/index"));
+    push_path_fp(&mut out, root.join(".git/HEAD"));
+    if let Some(rel) = open_rel.filter(|s| !s.is_empty() && !s.contains("..")) {
+        push_path_fp(&mut out, root.join(rel));
+    }
+    collect_dir_entries_fp(&root, &mut out);
+    for rel_dir in expanded_dirs.iter().take(48) {
+        if rel_dir.is_empty() || rel_dir.contains("..") {
+            continue;
+        }
+        let dir = root.join(rel_dir);
+        push_path_fp(&mut out, dir.clone());
+        collect_dir_entries_fp(&dir, &mut out);
+    }
+    out
+}
+
+fn collect_dir_entries_fp(dir: &Path, out: &mut Vec<(PathBuf, i64, i64)>)
+{
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = rd.flatten().take(128).map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        push_path_fp(out, p);
     }
 }
 

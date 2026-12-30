@@ -32,6 +32,8 @@ impl DaemonEngine
             | RpcRequest::ForkThread { .. }
             | RpcRequest::ListWorkspaceDir(_)
             | RpcRequest::ReadWorkspaceFile(_)
+            | RpcRequest::ReadHostFile { .. }
+            | RpcRequest::SetWatchedWorkspace { .. }
             | RpcRequest::SearchWorkspaceFiles(_) => self.handle_agents_and_files_rpc(req, caller).await,
 
             RpcRequest::ListSkills { .. }

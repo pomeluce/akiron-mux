@@ -74,6 +74,14 @@ pub enum RpcRequest
         #[serde(default)]
         turn_id: Option<TurnId>,
     },
+    /// Immediately steers / dispatches a queued turn into the currently running session instead
+    /// of waiting for the active turn to complete.
+    SendQueuedTurnNow
+    {
+        thread_id: ThreadId,
+        #[serde(default)]
+        turn_id: Option<TurnId>,
+    },
     CancelTurn
     {
         thread_id: ThreadId,
@@ -92,6 +100,11 @@ pub enum RpcRequest
     {
         #[serde(default)]
         refresh_detection: bool,
+    },
+    QueryOfficialQuotas
+    {
+        #[serde(default)]
+        force_refresh: bool,
     },
     SaveProviderProfile(Box<SaveProviderProfileParams>),
     DeleteProviderProfile(ProviderProfileKeyParams),
@@ -222,6 +235,21 @@ pub enum RpcRequest
     },
     ListWorkspaceDir(ListWorkspaceDirParams),
     ReadWorkspaceFile(ReadWorkspaceFileParams),
+    ReadHostFile
+    {
+        path: String,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+    SetWatchedWorkspace
+    {
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        open_rel_path: Option<String>,
+        #[serde(default)]
+        expanded_dirs: Vec<String>,
+    },
     SearchWorkspaceFiles(SearchWorkspaceFilesParams),
     ListSkills
     {

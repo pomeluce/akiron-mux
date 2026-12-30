@@ -6,7 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::i18n;
+use crate::i18n::{self, Language};
 use crate::state::{ProjectSortMode, SessionSortMode};
 use crate::theme::NeutralPalette;
 use crate::ui::{ActiveOverlay, AkironMuxApp};
@@ -59,11 +59,11 @@ impl AkironMuxApp
             )
     }
 
-    /// Anchored `⋯` menu on the sidebar "会话" header (`#3`, `#20`).
+    /// Anchored `⋯` menu on the sidebar "会话" header (`#3`, `#5`, `#20`).
     pub(in crate::ui) fn overlay_session_section_menu(&self, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
     {
         let lang = self.state.language;
-        let by_recent = self.state.session_sort == SessionSortMode::Recent;
+        let sort = self.state.session_sort;
         let all_collapsed = !self.state.session_groups.is_empty() && self.state.session_groups.iter().all(|g| g.collapsed);
         let session_ids: Vec<String> = self
             .state
@@ -96,22 +96,53 @@ impl AkironMuxApp
             .child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
             .child(self.menu_item_icon(
                 "ssm-sort-recent",
-                if by_recent { IconName::Check } else { IconName::Clock },
-                i18n::text(lang, "nav.sort_by_recent"),
+                if sort == SessionSortMode::Recent { IconName::Check } else { IconName::Clock },
+                match lang {
+                    Language::ZhCn => "默认（最近更新）",
+                    Language::English => "Default (Recent)",
+                },
                 p,
                 cx.listener(|this, _, _, cx| {
-                    this.state.session_sort = SessionSortMode::Recent;
+                    this.state.set_session_sort(SessionSortMode::Recent);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_icon(
+                "ssm-sort-created",
+                if sort == SessionSortMode::Created { IconName::Check } else { IconName::Calendar },
+                match lang {
+                    Language::ZhCn => "按时间升序（旧→新）",
+                    Language::English => "Sort by Time (Oldest)",
+                },
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.state.set_session_sort(SessionSortMode::Created);
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }),
             ))
             .child(self.menu_item_icon(
                 "ssm-sort-name",
-                if !by_recent { IconName::Check } else { IconName::ArrowDownAZ },
+                if sort == SessionSortMode::Name { IconName::Check } else { IconName::ArrowDownAZ },
                 i18n::text(lang, "nav.sort_by_name"),
                 p,
                 cx.listener(|this, _, _, cx| {
-                    this.state.session_sort = SessionSortMode::Name;
+                    this.state.set_session_sort(SessionSortMode::Name);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_icon(
+                "ssm-sort-manual",
+                if sort == SessionSortMode::Manual { IconName::Check } else { IconName::ArrowUpDown },
+                match lang {
+                    Language::ZhCn => "手动排序",
+                    Language::English => "Manual Order",
+                },
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.state.set_session_sort(SessionSortMode::Manual);
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }),
@@ -150,11 +181,11 @@ impl AkironMuxApp
         )
     }
 
-    /// Anchored `⋯` menu on the sidebar "项目" header (`#20`).
+    /// Anchored `⋯` menu on the sidebar "项目" header (`#5`, `#20`).
     pub(in crate::ui) fn overlay_project_section_menu(&self, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
     {
         let lang = self.state.language;
-        let by_proj = self.state.project_sort == ProjectSortMode::ByProject;
+        let sort = self.state.project_sort;
         let all_collapsed = !self.state.projects.is_empty() && self.state.projects.iter().all(|pr| self.state.is_project_collapsed(&pr.id));
         let project_ids: Vec<String> = self
             .state
@@ -168,22 +199,56 @@ impl AkironMuxApp
             .popover_card(240., p)
             .child(self.menu_item_icon(
                 "psm-by-proj",
-                if by_proj { IconName::Check } else { IconName::Folder },
-                i18n::text(lang, "nav.sort_by_project"),
+                if sort == ProjectSortMode::ByProject { IconName::Check } else { IconName::ArrowDownAZ },
+                match lang {
+                    Language::ZhCn => "默认（按项目名称）",
+                    Language::English => "Default (By Name)",
+                },
                 p,
                 cx.listener(|this, _, _, cx| {
-                    this.state.project_sort = ProjectSortMode::ByProject;
+                    this.state.set_project_sort(ProjectSortMode::ByProject);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_icon(
+                "psm-by-activity",
+                if sort == ProjectSortMode::ByActivity { IconName::Check } else { IconName::Clock },
+                match lang {
+                    Language::ZhCn => "按项目活跃时间",
+                    Language::English => "Sort Projects by Activity",
+                },
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.state.set_project_sort(ProjectSortMode::ByActivity);
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }),
             ))
             .child(self.menu_item_icon(
                 "psm-by-recent",
-                if !by_proj { IconName::Check } else { IconName::Clock },
-                i18n::text(lang, "nav.sort_by_recent"),
+                if sort == ProjectSortMode::ByRecent { IconName::Check } else { IconName::Clock },
+                match lang {
+                    Language::ZhCn => "按时间平铺会话",
+                    Language::English => "Flat Recent Threads",
+                },
                 p,
                 cx.listener(|this, _, _, cx| {
-                    this.state.project_sort = ProjectSortMode::ByRecent;
+                    this.state.set_project_sort(ProjectSortMode::ByRecent);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_icon(
+                "psm-by-manual",
+                if sort == ProjectSortMode::Manual { IconName::Check } else { IconName::ArrowUpDown },
+                match lang {
+                    Language::ZhCn => "手动排序",
+                    Language::English => "Manual Order",
+                },
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.state.set_project_sort(ProjectSortMode::Manual);
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }),

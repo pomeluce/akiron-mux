@@ -25,6 +25,7 @@ pub(super) struct InMemoryHostData
     pub(super) vault: HostVaultStatus,
     pub(super) devices: Vec<AuthorizedDeviceInfo>,
     pub(super) pairing_seq: u64,
+    pub(super) staged_attachments: HashMap<(ThreadId, String), AttachmentRef>,
     pub(super) seq: u64,
     pub(super) events: VecDeque<RpcEventEnvelope>,
 }
@@ -259,6 +260,7 @@ pub(super) fn build_seeded_data(host_id: &str, display_name: &str, kind: HostKin
         threads: vec![t1, t2],
         turn_trees: HashMap::new(),
         branch_selections: HashMap::new(),
+        staged_attachments: HashMap::new(),
         providers,
         skills,
         workspace_settings: HostWorkspaceSettings {

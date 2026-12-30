@@ -39,6 +39,7 @@ impl WorkspaceState
                 } else {
                     self.workspace_dir_cache.insert(target_rel, entries.clone());
                 }
+                self.sync_watched_workspace();
                 Ok(entries)
             }
             _ => Ok(Vec::new()),
@@ -49,12 +50,14 @@ impl WorkspaceState
     {
         if self.workspace_expanded_dirs.contains(rel_path) {
             self.workspace_expanded_dirs.remove(rel_path);
+            self.sync_watched_workspace();
             return Ok(());
         }
         if !self.workspace_dir_cache.contains_key(rel_path) {
             let _ = self.refresh_workspace_dir(Some(rel_path.to_owned()))?;
         }
         self.workspace_expanded_dirs.insert(rel_path.to_owned());
+        self.sync_watched_workspace();
         Ok(())
     }
 
@@ -103,9 +106,78 @@ impl WorkspaceState
                 let preview = *preview;
                 self.workspace_file_preview = Some(preview.clone());
                 self.files_markdown_source_mode = false;
+                self.sync_watched_workspace();
                 Ok(preview)
             }
             _ => Err(RpcError::new(RpcErrorCode::Internal, "unexpected ReadWorkspaceFile response")),
+        }
+    }
+
+    /// Opens an arbitrary readable file on the active host outside the project directory
+    /// in the preview pane while keeping the file tree anchored to the active project (`#3`, `#12`).
+    pub fn open_external_host_file(&mut self, abs_path: &str) -> Result<WorkspaceFilePreview, RpcError>
+    {
+        let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
+        let res = client.call(RpcRequest::ReadHostFile {
+            path: abs_path.to_owned(),
+            max_bytes: None,
+        });
+        match self.record_error(res)? {
+            RpcResponse::WorkspaceFilePreview(preview) => {
+                let preview = *preview;
+                self.workspace_file_preview = Some(preview.clone());
+                self.files_markdown_source_mode = false;
+                Ok(preview)
+            }
+            _ => Err(RpcError::new(RpcErrorCode::Internal, "unexpected ReadHostFile response")),
+        }
+    }
+
+    /// Registers the active workspace directory + expanded folders + open file with `akmuxd`
+    /// so disk changes emit `RpcEvent::WorkspaceFilesChanged` for automatic refresh (`#15`).
+    pub fn sync_watched_workspace(&self)
+    {
+        let Some(client) = self.active_client() else {
+            return;
+        };
+        let cwd = self.active_cwd();
+        let open_rel = self.workspace_file_preview.as_ref().filter(|p| !p.is_external).map(|p| p.rel_path.clone());
+        let expanded_dirs: Vec<String> = self.workspace_expanded_dirs.iter().cloned().collect();
+        let _ = client.call(RpcRequest::SetWatchedWorkspace {
+            cwd,
+            open_rel_path: open_rel,
+            expanded_dirs,
+        });
+    }
+
+    /// Refreshes the workspace file tree and currently open preview without resetting
+    /// expanded directories or Markdown preview/source toggle (`#15`).
+    pub fn refresh_open_workspace_files_preserving_state(&mut self)
+    {
+        let _ = self.refresh_workspace_dir(None);
+        let prev_mode = self.files_markdown_source_mode;
+        let open_target = self.workspace_file_preview.as_ref().map(|p| (p.is_external, p.rel_path.clone(), p.full_path.clone()));
+        if let Some((is_ext, rel, full)) = open_target {
+            if is_ext {
+                if let Some(path) = full.or(Some(rel)) {
+                    if let Some(client) = self.active_client() {
+                        if let Ok(RpcResponse::WorkspaceFilePreview(preview)) = client.call(RpcRequest::ReadHostFile { path, max_bytes: None }) {
+                            self.workspace_file_preview = Some(*preview);
+                        }
+                    }
+                }
+            } else if let Some(cwd) = self.active_cwd() {
+                if let Some(client) = self.active_client() {
+                    if let Ok(RpcResponse::WorkspaceFilePreview(preview)) = client.call(RpcRequest::ReadWorkspaceFile(ReadWorkspaceFileParams {
+                        cwd,
+                        rel_path: rel,
+                        max_bytes: None,
+                    })) {
+                        self.workspace_file_preview = Some(*preview);
+                    }
+                }
+            }
+            self.files_markdown_source_mode = prev_mode;
         }
     }
 

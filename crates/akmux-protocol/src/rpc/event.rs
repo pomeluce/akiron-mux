@@ -106,4 +106,8 @@ pub enum RpcEvent
         #[serde(default)]
         exit_code: Option<i32>,
     },
+    WorkspaceFilesChanged
+    {
+        cwd: String,
+    },
 }

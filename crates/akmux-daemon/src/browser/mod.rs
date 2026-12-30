@@ -23,6 +23,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 mod types;
+pub(crate) mod xdg;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -50,10 +51,11 @@ impl BrowserManager
     {
         let profiles_root = profiles_root.into();
         let runtime_root = profiles_root.parent().map(|p| p.join("cef-runtime")).unwrap_or_else(|| profiles_root.join("cef-runtime"));
-        let downloads_root = profiles_root
+        let fallback_downloads = profiles_root
             .parent()
             .map(|p| p.join("browser-downloads"))
             .unwrap_or_else(|| profiles_root.join("downloads"));
+        let downloads_root = xdg::resolve_default_download_dir(&fallback_downloads);
         let (screencast_tx, _) = tokio::sync::broadcast::channel(16);
         Self {
             inner: Arc::new(BrowserManagerInner {
@@ -81,6 +83,22 @@ impl BrowserManager
                 screencast_tx,
             }),
         }
+    }
+
+    pub fn default_download_dir(&self) -> PathBuf
+    {
+        let fallback = self
+            .inner
+            .profiles_root
+            .parent()
+            .map(|p| p.join("browser-downloads"))
+            .unwrap_or_else(|| self.inner.profiles_root.join("downloads"));
+        xdg::resolve_default_download_dir(&fallback)
+    }
+
+    pub fn effective_downloads_root(&self) -> PathBuf
+    {
+        self.inner.downloads_root.lock().map(|g| g.clone()).unwrap_or_else(|_| self.default_download_dir())
     }
 
     pub fn apply_settings(&self, settings: &HostWorkspaceSettings)
@@ -128,6 +146,8 @@ impl BrowserManager
                 if pb.is_absolute() && !pb.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
                     *g = pb;
                 }
+            } else {
+                *g = self.default_download_dir();
             }
         }
         if let Ok(mut g) = self.inner.extensions_dirs.lock() {

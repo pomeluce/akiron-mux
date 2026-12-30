@@ -21,6 +21,9 @@ pub struct BrowserRuntimeStatus
     pub source: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Resolved host default download directory (honoring XDG user-dirs / OS standard).
+    #[serde(default)]
+    pub default_download_dir: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

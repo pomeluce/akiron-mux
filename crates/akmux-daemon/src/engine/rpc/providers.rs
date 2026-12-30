@@ -34,6 +34,20 @@ impl DaemonEngine
                         .map_err(map_join_err)??;
                 Ok(RpcResponse::ProviderSnapshots(snaps))
             }
+            RpcRequest::QueryOfficialQuotas { force_refresh } => {
+                let Some(providers) = self.providers.clone() else {
+                    return Ok(RpcResponse::OfficialQuotas(Vec::new()));
+                };
+                let counts = self.active_turn_counts_by_agent();
+                let enabled = self.enabled_agents_set();
+                let enabled_for_snaps = enabled.clone();
+                let snaps =
+                    tokio::task::spawn_blocking(move || providers.list_snapshots(false, |agent| counts.get(&agent).copied().unwrap_or(0), |a| enabled_for_snaps.contains(&a)))
+                        .await
+                        .map_err(map_join_err)??;
+                let quotas = crate::providers::query_official_quotas(&enabled, &snaps, &self.quota_cache, force_refresh).await;
+                Ok(RpcResponse::OfficialQuotas(quotas))
+            }
             RpcRequest::SaveProviderProfile(params) => {
                 let SaveProviderProfileParams {
                     agent,

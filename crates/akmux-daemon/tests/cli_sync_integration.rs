@@ -312,6 +312,7 @@ async fn live_compact_turn_emits_running_and_transitions_on_cancel_and_failure()
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();
@@ -362,6 +363,7 @@ async fn live_compact_turn_emits_running_and_transitions_on_cancel_and_failure()
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();

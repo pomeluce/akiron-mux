@@ -47,13 +47,21 @@ impl AkironMuxApp
             let is_kbd_focus = !using_other && oi == focused_idx;
             let q_click = q.clone();
             let lbl_click = opt.label.clone();
+            let has_desc = !opt.description.trim().is_empty();
             let indicator: AnyElement = if q.is_multi_select {
-                lucide(
-                    if is_sel { IconName::SquareCheck } else { IconName::Square },
-                    14.,
-                    if is_sel { p.accent_bg } else { p.text_secondary },
-                )
-                .into_any_element()
+                div()
+                    .w(px(18.))
+                    .h(px(18.))
+                    .rounded_md()
+                    .flex_shrink_0()
+                    .bg(if is_sel { rgb(p.accent_bg) } else { rgb(p.card_bg) })
+                    .border_1()
+                    .border_color(if is_sel { rgb(p.accent_bg) } else { rgb(p.border_strong) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(is_sel, |el| el.child(lucide(IconName::Check, 11., 0xFFFFFF)))
+                    .into_any_element()
             } else {
                 div()
                     .w(px(18.))
@@ -77,50 +85,56 @@ impl AkironMuxApp
                     .into_any_element()
             };
 
+            let mut row = div()
+                .id(SharedString::from(format!("qcard-opt-{step}-{oi}")))
+                .px_3()
+                .py_2()
+                .rounded_xl()
+                .cursor_pointer()
+                .bg(if is_sel || is_kbd_focus { rgb(p.active_bg) } else { rgb(p.sidebar_bg) })
+                .border_1()
+                .border_color(if is_sel {
+                    rgb(p.accent_bg)
+                } else if is_kbd_focus {
+                    rgb(p.border_strong)
+                } else {
+                    rgb(p.border)
+                })
+                .hover(|s| s.bg(rgb(p.hover_bg)))
+                .flex()
+                .gap_2p5();
+            row = if has_desc { row.items_start() } else { row.items_center() };
+
             options_col = options_col.child(
-                div()
-                    .id(SharedString::from(format!("qcard-opt-{step}-{oi}")))
-                    .px_3()
-                    .py_2()
-                    .rounded_xl()
-                    .cursor_pointer()
-                    .bg(if is_sel || is_kbd_focus { rgb(p.active_bg) } else { rgb(p.sidebar_bg) })
-                    .border_1()
-                    .border_color(if is_sel {
-                        rgb(p.accent_bg)
-                    } else if is_kbd_focus {
-                        rgb(p.border_strong)
-                    } else {
-                        rgb(p.border)
-                    })
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
-                    .flex()
-                    .items_start()
-                    .gap_2p5()
-                    .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                        if *entered && this.question_card_draft.focused_option_index != oi {
-                            this.question_card_draft.focused_option_index = oi;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                row.on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                    if *entered && this.question_card_draft.focused_option_index != oi {
                         this.question_card_draft.focused_option_index = oi;
-                        this.question_card_draft.toggle_option(&q_click, &lbl_click);
                         cx.notify();
-                    }))
-                    .child(div().pt_0p5().child(indicator))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_primary)).child(opt.label.clone()))
-                            .when(!opt.description.trim().is_empty(), |el| {
-                                el.child(div().text_xs().text_color(rgb(p.text_secondary)).child(opt.description.clone()))
-                            }),
-                    ),
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.question_card_draft.focused_option_index = oi;
+                    this.question_card_draft.toggle_option(&q_click, &lbl_click);
+                    cx.notify();
+                }))
+                .child(div().h(px(20.)).flex().items_center().justify_center().flex_shrink_0().child(indicator))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .line_height(px(20.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text_primary))
+                                .child(opt.label.clone()),
+                        )
+                        .when(has_desc, |el| el.child(div().text_xs().text_color(rgb(p.text_secondary)).child(opt.description.clone()))),
+                ),
             );
         }
 

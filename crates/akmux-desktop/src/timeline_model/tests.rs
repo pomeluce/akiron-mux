@@ -2,18 +2,28 @@ use serde_json::json;
 
 use super::*;
 
+fn test_turn(id: &str, status: TurnStatus, items: Vec<CanonicalTimelineItem>) -> Turn
+{
+    Turn {
+        id: id.into(),
+        parent_turn_id: None,
+        branch_info: None,
+        status,
+        started_at: "2026-12-28T00:00:00Z".into(),
+        completed_at: None,
+        items,
+        error: None,
+    }
+}
+
 #[test]
 fn groups_consecutive_reasoning_and_tool_calls_and_hides_ephemeral_commands()
 {
     let turns = vec![
-        Turn {
-            id: "t0".into(),
-            parent_turn_id: None,
-            branch_info: None,
-            status: TurnStatus::Completed,
-            started_at: "2026-12-26T00:00:00Z".into(),
-            completed_at: None,
-            items: vec![
+        test_turn(
+            "t0",
+            TurnStatus::Completed,
+            vec![
                 CanonicalTimelineItem::UserMessage {
                     id: "u0".into(),
                     text: "/model gpt-5.4".into(),
@@ -27,16 +37,11 @@ fn groups_consecutive_reasoning_and_tool_calls_and_hides_ephemeral_commands()
                     browser_annotations: vec![],
                 },
             ],
-            error: None,
-        },
-        Turn {
-            id: "t1".into(),
-            parent_turn_id: None,
-            branch_info: None,
-            status: TurnStatus::Completed,
-            started_at: "2026-12-26T00:01:00Z".into(),
-            completed_at: None,
-            items: vec![
+        ),
+        test_turn(
+            "t1",
+            TurnStatus::Completed,
+            vec![
                 CanonicalTimelineItem::UserMessage {
                     id: "u1".into(),
                     text: "<USER_REQUEST>\nFix bug\n</USER_REQUEST>\n<ADDITIONAL_METADATA>now</ADDITIONAL_METADATA>".into(),
@@ -74,8 +79,7 @@ fn groups_consecutive_reasoning_and_tool_calls_and_hides_ephemeral_commands()
                     markdown: "Fixed!".into(),
                 },
             ],
-            error: None,
-        },
+        ),
     ];
 
     let blocks = build_thread_display_blocks(&turns, ActivityDisplayMode::CompactCollapsed, Language::ZhCn);
@@ -108,14 +112,10 @@ fn groups_consecutive_reasoning_and_tool_calls_and_hides_ephemeral_commands()
 #[test]
 fn aggregates_turn_file_diffs_into_chatgpt_edited_files_card()
 {
-    let turn = Turn {
-        id: "turn-edit-1".into(),
-        parent_turn_id: None,
-        branch_info: None,
-        status: TurnStatus::Completed,
-        started_at: "2026-12-26T00:00:00Z".into(),
-        completed_at: None,
-        items: vec![
+    let turn = test_turn(
+        "turn-edit-1",
+        TurnStatus::Completed,
+        vec![
             CanonicalTimelineItem::AssistantMarkdown {
                 id: "a1".into(),
                 markdown: "Updated two files.".into(),
@@ -135,8 +135,7 @@ fn aggregates_turn_file_diffs_into_chatgpt_edited_files_card()
                 deletions: 28,
             },
         ],
-        error: None,
-    };
+    );
     let blocks = group_turn_items(&turn, ActivityDisplayMode::CompactCollapsed, Language::ZhCn);
     assert_eq!(blocks.len(), 2);
     match &blocks[1] {
@@ -159,53 +158,38 @@ fn aggregates_turn_file_diffs_into_chatgpt_edited_files_card()
 fn compact_divider_tracks_dynamic_running_completed_cancelled_and_failed_states()
 {
     let turns = vec![
-        Turn {
-            id: "t-run".into(),
-            parent_turn_id: None,
-            branch_info: None,
-            status: TurnStatus::Running,
-            started_at: "2026-12-28T00:00:00Z".into(),
-            completed_at: None,
-            items: vec![CanonicalTimelineItem::ContextCompaction {
+        test_turn(
+            "t-run",
+            TurnStatus::Running,
+            vec![CanonicalTimelineItem::ContextCompaction {
                 id: "cmp-run".into(),
                 status: ToolCallStatus::Running,
                 tokens_before: None,
                 tokens_after: None,
                 error: None,
             }],
-            error: None,
-        },
-        Turn {
-            id: "t-done".into(),
-            parent_turn_id: None,
-            branch_info: None,
-            status: TurnStatus::Completed,
-            started_at: "2026-12-28T00:01:00Z".into(),
-            completed_at: None,
-            items: vec![CanonicalTimelineItem::ContextCompaction {
+        ),
+        test_turn(
+            "t-done",
+            TurnStatus::Completed,
+            vec![CanonicalTimelineItem::ContextCompaction {
                 id: "cmp-done".into(),
                 status: ToolCallStatus::Completed,
                 tokens_before: Some(150_000),
                 tokens_after: Some(32_000),
                 error: None,
             }],
-            error: None,
-        },
-        Turn {
-            id: "t-cancel".into(),
-            parent_turn_id: None,
-            branch_info: None,
-            status: TurnStatus::Cancelled,
-            started_at: "2026-12-28T00:02:00Z".into(),
-            completed_at: None,
-            items: vec![CanonicalTimelineItem::UserMessage {
+        ),
+        test_turn(
+            "t-cancel",
+            TurnStatus::Cancelled,
+            vec![CanonicalTimelineItem::UserMessage {
                 id: "u-cancel".into(),
                 text: "/compact focus on tests".into(),
                 attachments: vec![],
                 browser_annotations: vec![],
             }],
-            error: None,
-        },
+        ),
         Turn {
             id: "t-fail".into(),
             parent_turn_id: None,
@@ -393,14 +377,10 @@ fn pending_question_floats_outside_timeline_and_resolved_question_renders_summar
 #[test]
 fn pending_approval_floats_above_composer_even_during_reasoning_and_wraps_long_tokens()
 {
-    let mut turns = vec![Turn {
-        id: "t-apr".into(),
-        parent_turn_id: None,
-        branch_info: None,
-        status: TurnStatus::WaitingApproval,
-        started_at: "2026-12-28T00:00:00Z".into(),
-        completed_at: None,
-        items: vec![
+    let mut turns = vec![test_turn(
+        "t-apr",
+        TurnStatus::WaitingApproval,
+        vec![
             CanonicalTimelineItem::Reasoning {
                 id: "r-1".into(),
                 summary: String::new(),
@@ -428,8 +408,7 @@ fn pending_approval_floats_above_composer_even_during_reasoning_and_wraps_long_t
                 resolution: None,
             },
         ],
-        error: None,
-    }];
+    )];
 
     // Unresolved approval MUST be surfaced by `find_pending_approval_request` and NOT trapped in timeline blocks.
     let pending = find_pending_approval_request(&turns).expect("pending approval detected");
@@ -439,7 +418,8 @@ fn pending_approval_floats_above_composer_even_during_reasoning_and_wraps_long_t
     assert_eq!(blocks.len(), 1);
     assert!(matches!(&blocks[0], TimelineDisplayBlock::ActivityGroup { .. }));
 
-    // Resolved approval leaves the floating card and appears inline as a summary row.
+    // Resolved approval leaves the floating card and converges into the SAME ActivityGroup
+    // along with subsequent tool calls & further approvals so the thinking chain stays 1 compact row (`#22`).
     if let CanonicalTimelineItem::ApprovalRequest { resolution, .. } = &mut turns[0].items[1] {
         *resolution = Some(ApprovalResolution {
             option_id: "accept".into(),
@@ -448,10 +428,56 @@ fn pending_approval_floats_above_composer_even_during_reasoning_and_wraps_long_t
             note: None,
         });
     }
+    turns[0].items.push(CanonicalTimelineItem::ToolCall {
+        id: "tc-after-apr".into(),
+        tool_name: "run_command".into(),
+        tool_kind: ToolCallKind::Command,
+        title: "cargo test --workspace".into(),
+        args: json!({"command": "cargo test --workspace"}),
+        output: "ok".into(),
+        status: ToolCallStatus::Completed,
+        duration_ms: Some(120),
+    });
+    turns[0].items.push(CanonicalTimelineItem::ApprovalRequest {
+        id: "apr-2".into(),
+        approval_id: "apr-2".into(),
+        scope: "item/fileChange/requestApproval".into(),
+        title: "Approve file changes".into(),
+        command_or_diff: "src/lib.rs".into(),
+        options: vec![],
+        resolution: Some(ApprovalResolution {
+            option_id: "acceptForSession".into(),
+            resolved_at: "2026-12-28T00:01:05Z".into(),
+            resolved_by: Some("user".into()),
+            note: None,
+        }),
+    });
+    turns[0].items.push(CanonicalTimelineItem::ToolCall {
+        id: "tc-edit".into(),
+        tool_name: "edit_file".into(),
+        tool_kind: ToolCallKind::FileWrite,
+        title: "src/lib.rs".into(),
+        args: json!({"path": "src/lib.rs"}),
+        output: String::new(),
+        status: ToolCallStatus::Completed,
+        duration_ms: Some(25),
+    });
+    turns[0].status = TurnStatus::Completed;
+
     assert!(find_pending_approval_request(&turns).is_none());
     let resolved_blocks = build_thread_display_blocks(&turns, ActivityDisplayMode::CompactCollapsed, Language::ZhCn);
-    assert_eq!(resolved_blocks.len(), 2);
-    assert!(matches!(&resolved_blocks[1], TimelineDisplayBlock::ApprovalRequest { resolution: Some(_), .. }));
+    assert_eq!(resolved_blocks.len(), 1, "reasoning + approvals + tool calls must converge into 1 ActivityGroup");
+    match &resolved_blocks[0] {
+        TimelineDisplayBlock::ActivityGroup { summary_label, steps, .. } => {
+            assert_eq!(steps.len(), 5);
+            assert!(summary_label.contains("已思考"));
+            assert!(summary_label.contains("修改 1 个文件"));
+            assert!(summary_label.contains("执行 1 条命令"));
+            assert!(summary_label.contains("已审批 2 项"));
+            assert!(matches!(steps[1].detail, ActivityStepKind::Approval { is_denied: false, .. }));
+        }
+        other => panic!("expected converged ActivityGroup, got {other:?}"),
+    }
 
     // Unbroken long command / path wrapping must split cleanly without panicking on UTF-8.
     let long_path = format!("/nix/store/{}-超长路径测试", "a".repeat(90));

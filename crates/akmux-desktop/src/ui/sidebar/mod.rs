@@ -4,6 +4,7 @@
 
 mod discovered;
 mod projects;
+mod quota;
 mod row;
 mod sessions;
 
@@ -221,9 +222,12 @@ impl AkironMuxApp
                     }),
             );
 
+        let sessions_expanded = self.state.sidebar_order.sessions_expanded;
+        let projects_expanded = self.state.sidebar_order.projects_expanded;
         let session_section = self.render_sidebar_sessions(&proj, active_tid.as_deref(), p, cx);
         let project_section = self.render_sidebar_projects(&proj, active_tid.as_deref(), p, cx);
         let discovered_section = self.render_sidebar_discovered(&proj, active_tid.as_deref(), p, cx);
+        let quota_card = self.render_sidebar_official_quota(p, cx);
 
         let sidebar_bg = translucent_sidebar_bg(p, translucent);
 
@@ -273,7 +277,7 @@ impl AkironMuxApp
                                 )),
                         )
                     })
-                    // 会话 Header: `[+]` New Session + `[⋯]` Session menu (New Group / Sort / Collapse) (`#3`, `#16`, `#20`)
+                    // 会话 Header: clickable collapse toggle + `[+]` New Session + `[⋯]` Session menu (`#3`, `#8`, `#16`, `#20`)
                     .child(
                         div()
                             .flex()
@@ -284,7 +288,26 @@ impl AkironMuxApp
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text_secondary))
-                            .child(i18n::text(lang, "nav.session_space"))
+                            .child(
+                                div()
+                                    .id("btn-toggle-sessions-section")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.toggle_sessions_expanded();
+                                        cx.notify();
+                                    }))
+                                    .child(lucide(
+                                        if sessions_expanded { IconName::ChevronDown } else { IconName::ChevronRight },
+                                        12.,
+                                        p.text_secondary,
+                                    ))
+                                    .child(i18n::text(lang, "nav.session_space")),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -324,8 +347,8 @@ impl AkironMuxApp
                                     ),
                             ),
                     )
-                    .child(session_section)
-                    // 项目 Header: `[+]` Built-in Cross-Host Folder Browser + `[⋯]` Project menu (`#8`, `#16`, `#20`)
+                    .when(sessions_expanded, |el| el.child(session_section))
+                    // 项目 Header: clickable collapse toggle + `[+]` Folder Browser + `[⋯]` Project menu (`#8`, `#16`, `#20`)
                     .child(
                         div()
                             .flex()
@@ -336,7 +359,26 @@ impl AkironMuxApp
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text_secondary))
-                            .child(i18n::text(lang, "nav.project_space"))
+                            .child(
+                                div()
+                                    .id("btn-toggle-projects-section")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.toggle_projects_expanded();
+                                        cx.notify();
+                                    }))
+                                    .child(lucide(
+                                        if projects_expanded { IconName::ChevronDown } else { IconName::ChevronRight },
+                                        12.,
+                                        p.text_secondary,
+                                    ))
+                                    .child(i18n::text(lang, "nav.project_space")),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -373,7 +415,7 @@ impl AkironMuxApp
                                     ),
                             ),
                     )
-                    .child(project_section)
+                    .when(projects_expanded, |el| el.child(project_section))
                     .child(discovered_section),
             )
             // Bottom bar: full-width Settings button ONLY (theme toggle lives inside Settings → Appearance, `8b`)
@@ -412,6 +454,7 @@ impl AkironMuxApp
                                 ),
                         )
                     })
+                    .when_some(quota_card, |el, card| el.child(card))
                     .child(
                         div().pt_2().border_t_1().border_color(rgb(p.border)).child(
                             div()

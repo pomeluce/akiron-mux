@@ -111,7 +111,10 @@ impl BrowserManager
 
         let ext_dirs = self.inner.extensions_dirs.lock().map(|g| g.clone()).unwrap_or_default();
         let proxy_url = self.inner.proxy_url.lock().ok().and_then(|g| g.clone());
+        let downloads_root = self.effective_downloads_root();
+        let downloads_root_str = downloads_root.to_string_lossy().into_owned();
         if !self.inner.disable_spawn {
+            super::xdg::seed_chromium_download_preferences(&profile_dir, &downloads_root);
             let (init_w, init_h, init_mobile) = match default_vp {
                 BrowserViewportPreset::Auto => (960, 760, false),
                 BrowserViewportPreset::Desktop => (1280, 800, false),
@@ -119,7 +122,7 @@ impl BrowserManager
                 BrowserViewportPreset::Mobile => (390, 844, true),
             };
             if let Some(override_exe) = self.discover_override_executable() {
-                match spawn_chromium_and_discover_page_ws(&override_exe, &profile_dir, &ext_dirs, proxy_url.as_deref()).await {
+                match spawn_chromium_and_discover_page_ws(&override_exe, &profile_dir, &ext_dirs, proxy_url.as_deref(), &downloads_root).await {
                     Ok((child, cdp_port, page_ws)) => {
                         self.register_internal_port(cdp_port);
                         match CdpConnection::connect(&page_ws, Arc::downgrade(&runtime), self.inner.screencast_tx.clone()).await {
@@ -128,6 +131,9 @@ impl BrowserManager
                                 let _ = cdp.call("Page.enable", json!({})).await;
                                 let _ = cdp.call("Runtime.enable", json!({})).await;
                                 let _ = cdp.call("Network.enable", json!({})).await;
+                                let _ = cdp
+                                    .call("Browser.setDownloadBehavior", json!({ "behavior": "allow", "downloadPath": downloads_root_str }))
+                                    .await;
                                 let _ = cdp
                                     .call(
                                         "Emulation.setDeviceMetricsOverride",
@@ -164,7 +170,18 @@ impl BrowserManager
             } else {
                 let (cef_dir, _) = self.discover_managed_cef_runtime().ok_or(BrowserError::ExecutableNotFound)?;
                 let shm_path = allocate_cef_shm_path(&session_id);
-                let spawned = spawn_cef_host_and_discover(&cef_dir, &profile_dir, &shm_path, &start_url, init_w, init_h, &ext_dirs, proxy_url.as_deref()).await?;
+                let spawned = spawn_cef_host_and_discover(
+                    &cef_dir,
+                    &profile_dir,
+                    &shm_path,
+                    &start_url,
+                    init_w,
+                    init_h,
+                    &ext_dirs,
+                    proxy_url.as_deref(),
+                    &downloads_root,
+                )
+                .await?;
                 self.register_internal_port(spawned.ctrl_port);
                 if spawned.cdp_port > 0 {
                     self.register_internal_port(spawned.cdp_port);
@@ -175,6 +192,9 @@ impl BrowserManager
                         let _ = cdp.call("Page.enable", json!({})).await;
                         let _ = cdp.call("Runtime.enable", json!({})).await;
                         let _ = cdp.call("Network.enable", json!({})).await;
+                        let _ = cdp
+                            .call("Browser.setDownloadBehavior", json!({ "behavior": "allow", "downloadPath": downloads_root_str }))
+                            .await;
                         Some(cdp)
                     } else {
                         None

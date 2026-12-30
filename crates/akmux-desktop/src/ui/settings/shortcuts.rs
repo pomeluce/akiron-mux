@@ -58,6 +58,34 @@ fn build_shortcuts_catalog() -> Vec<ShortcutEntry>
             keys: vec!["Enter".into(), "Shift+Enter".into()],
             placeholder: false,
         },
+        ShortcutEntry {
+            category: ShortcutCategory::Chat,
+            zh_label: "任务执行中立即发送（直达当前会话）",
+            en_label: "Send immediately during active turn (steer)",
+            keys: vec!["Alt+M".into()],
+            placeholder: false,
+        },
+        ShortcutEntry {
+            category: ShortcutCategory::Chat,
+            zh_label: "撤回最近一条排队消息",
+            en_label: "Recall latest queued follow-up",
+            keys: vec!["Alt+↑".into()],
+            placeholder: false,
+        },
+        ShortcutEntry {
+            category: ShortcutCategory::Chat,
+            zh_label: "停止当前执行中的任务",
+            en_label: "Stop running turn",
+            keys: vec![mk(".")],
+            placeholder: false,
+        },
+        ShortcutEntry {
+            category: ShortcutCategory::Chat,
+            zh_label: "重命名当前选中会话",
+            en_label: "Rename active thread",
+            keys: vec!["F2".into()],
+            placeholder: false,
+        },
         // 语音 (Voice - placeholder)
         ShortcutEntry {
             category: ShortcutCategory::Voice,
@@ -126,12 +154,40 @@ fn build_shortcuts_catalog() -> Vec<ShortcutEntry>
             keys: vec![mk_shift("F")],
             placeholder: false,
         },
+        ShortcutEntry {
+            category: ShortcutCategory::Documents,
+            zh_label: "刷新当前文件树 / 浏览器 / 变更视图",
+            en_label: "Refresh active Files / Browser / Diff panel",
+            keys: vec![mk("R"), "F5".into()],
+            placeholder: false,
+        },
+        ShortcutEntry {
+            category: ShortcutCategory::Navigation,
+            zh_label: "关闭当前右侧栏标签页",
+            en_label: "Close active right sidebar tab",
+            keys: vec![mk("W")],
+            placeholder: false,
+        },
         // 编程 (Coding)
         ShortcutEntry {
             category: ShortcutCategory::Coding,
             zh_label: "打开 / 切换 Git 变更与审查面板",
             en_label: "Toggle Git Changes & Diff panel",
             keys: vec![mk_shift("D")],
+            placeholder: false,
+        },
+        ShortcutEntry {
+            category: ShortcutCategory::Coding,
+            zh_label: "打开 / 切换内置终端",
+            en_label: "Toggle built-in PTY Terminal",
+            keys: vec![mk("J"), mk_shift("T")],
+            placeholder: false,
+        },
+        ShortcutEntry {
+            category: ShortcutCategory::Coding,
+            zh_label: "打开 / 切换侧栏副会话 (Side Chat)",
+            en_label: "Toggle Side Chat panel",
+            keys: vec![mk_shift("S")],
             placeholder: false,
         },
         ShortcutEntry {

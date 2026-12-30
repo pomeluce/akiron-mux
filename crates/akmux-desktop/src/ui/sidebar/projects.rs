@@ -19,7 +19,7 @@ impl AkironMuxApp
         let lang = self.state.language;
         let mut project_section = div().flex().flex_col().gap_0p5();
         match self.state.project_sort {
-            ProjectSortMode::ByProject => {
+            ProjectSortMode::ByProject | ProjectSortMode::ByActivity | ProjectSortMode::Manual => {
                 for (project, items) in &proj.project_buckets {
                     let pid = project.id.clone();
                     let pid_new = project.id.clone();

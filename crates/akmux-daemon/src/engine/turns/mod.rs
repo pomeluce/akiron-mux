@@ -31,9 +31,9 @@ impl DaemonEngine
         }
     }
 
-    pub(super) async fn handle_turn_finished(&self, thread_id: &str, turn_id: &str, status: TurnStatus, error: Option<String>) -> Option<DriverTurnInput>
+    pub(super) async fn handle_turn_finished(self: &Arc<Self>, thread_id: &str, turn_id: &str, status: TurnStatus, error: Option<String>) -> Option<DriverTurnInput>
     {
-        let (mut finished_turn, finalized_items, pre_snap, attention, next_queued, remaining_queued, session_to_restart, live_session_for_usage) = {
+        let (finished_turn, finalized_items, pre_snap, attention, next_queued, remaining_queued, session_to_restart, live_session_for_usage) = {
             let mut live = self.live_threads.lock().ok()?;
             let st = live.get_mut(thread_id)?;
             let mut finalized = Vec::new();
@@ -66,27 +66,6 @@ impl DaemonEngine
         if let Some(old_sess) = session_to_restart {
             let _ = old_sess.close().await;
         }
-        if status == TurnStatus::Completed {
-            if let Some(sess) = live_session_for_usage {
-                if let Ok(Some(mut fresh_usage)) = sess.refresh_context_usage().await {
-                    if fresh_usage.used_tokens > 0 {
-                        if let Ok(mut live) = self.live_threads.lock() {
-                            if let Some(st) = live.get_mut(thread_id) {
-                                if fresh_usage.context_window.is_none() {
-                                    fresh_usage.context_window = st.last_context_usage.as_ref().and_then(|u| u.context_window);
-                                }
-                                st.last_context_usage = Some(fresh_usage.clone());
-                            }
-                        }
-                        let _ = self.storage.set_thread_context_usage(thread_id, &fresh_usage);
-                        self.events.publish(RpcEvent::ThreadUsageUpdated {
-                            thread_id: thread_id.to_owned(),
-                            usage: fresh_usage,
-                        });
-                    }
-                }
-            }
-        }
         for item in finalized_items {
             self.events.publish(RpcEvent::TimelineItemUpserted {
                 thread_id: thread_id.to_owned(),
@@ -94,41 +73,11 @@ impl DaemonEngine
                 item,
             });
         }
-        if let (Some(ref mut turn), Some(pre)) = (&mut finished_turn, pre_snap) {
-            let undo_store = self.turn_undo.clone();
-            let tid_owned = thread_id.to_owned();
-            let turn_id_owned = turn_id.to_owned();
-            let diff_items = tokio::task::spawn_blocking(move || undo_store.finalize_turn(&tid_owned, &turn_id_owned, &pre))
-                .await
-                .unwrap_or_default();
-            let mut added_total = 0u32;
-            let mut deleted_total = 0u32;
-            for item in diff_items {
-                if let CanonicalTimelineItem::FileDiff { additions, deletions, .. } = &item {
-                    added_total = added_total.saturating_add(*additions);
-                    deleted_total = deleted_total.saturating_add(*deletions);
-                }
-                turn.upsert_item(item.clone());
-                self.events.publish(RpcEvent::TimelineItemUpserted {
-                    thread_id: thread_id.to_owned(),
-                    turn_id: turn_id.to_owned(),
-                    item,
-                });
-            }
-            if added_total > 0 || deleted_total > 0 {
-                if let Ok(Some(mut thr)) = self.storage.get_thread(thread_id) {
-                    thr.summary.additions = thr.summary.additions.saturating_add(added_total);
-                    thr.summary.deletions = thr.summary.deletions.saturating_add(deleted_total);
-                    let _ = self.storage.upsert_thread(&thr.summary, thr.model.as_deref(), thr.reasoning_effort.as_deref());
-                    self.decorate_live_summaries(std::slice::from_mut(&mut thr.summary));
-                    self.events.publish(RpcEvent::ThreadUpdated(thr.summary));
-                }
-            }
+        if let Some(ref turn) = finished_turn {
+            let _ = self.storage.save_turn(thread_id, turn);
         }
-        if let Some(turn) = finished_turn {
-            let _ = self.storage.save_turn(thread_id, &turn);
-        }
-        self.sync_native_fingerprint_after_own_turn(thread_id).await;
+        // Publish TurnFinished + AttentionChanged + ThreadUpdated IMMEDIATELY so sidebar badges
+        // never lag behind slow post-turn context usage RPCs or git diff snapshotting (`#6`).
         self.events.publish(RpcEvent::TurnFinished {
             thread_id: thread_id.to_owned(),
             turn_id: turn_id.to_owned(),
@@ -139,9 +88,78 @@ impl DaemonEngine
             thread_id: thread_id.to_owned(),
             attention,
         });
+        if let Ok(Some(mut thr)) = self.storage.get_thread(thread_id) {
+            self.decorate_live_summaries(std::slice::from_mut(&mut thr.summary));
+            self.events.publish(RpcEvent::ThreadUpdated(thr.summary));
+        }
         if attention == AttentionState::Completion && status == TurnStatus::Completed {
             self.notify_completion_push(thread_id);
         }
+
+        // Run post-turn usage refresh, git diff undo finalization, and native fingerprint sync asynchronously.
+        let eng = self.clone();
+        let tid_bg = thread_id.to_owned();
+        let turn_id_bg = turn_id.to_owned();
+        tokio::spawn(async move {
+            if status == TurnStatus::Completed {
+                if let Some(sess) = live_session_for_usage {
+                    if let Ok(Some(mut fresh_usage)) = sess.refresh_context_usage().await {
+                        if fresh_usage.used_tokens > 0 {
+                            if let Ok(mut live) = eng.live_threads.lock() {
+                                if let Some(st) = live.get_mut(&tid_bg) {
+                                    if fresh_usage.context_window.is_none() {
+                                        fresh_usage.context_window = st.last_context_usage.as_ref().and_then(|u| u.context_window);
+                                    }
+                                    st.last_context_usage = Some(fresh_usage.clone());
+                                }
+                            }
+                            let _ = eng.storage.set_thread_context_usage(&tid_bg, &fresh_usage);
+                            eng.events.publish(RpcEvent::ThreadUsageUpdated {
+                                thread_id: tid_bg.clone(),
+                                usage: fresh_usage,
+                            });
+                        }
+                    }
+                }
+            }
+            if let (Some(mut turn), Some(pre)) = (finished_turn, pre_snap) {
+                let undo_store = eng.turn_undo.clone();
+                let tid_for_undo = tid_bg.clone();
+                let turn_id_for_undo = turn_id_bg.clone();
+                let diff_items = tokio::task::spawn_blocking(move || undo_store.finalize_turn(&tid_for_undo, &turn_id_for_undo, &pre))
+                    .await
+                    .unwrap_or_default();
+                if !diff_items.is_empty() {
+                    let mut added_total = 0u32;
+                    let mut deleted_total = 0u32;
+                    for item in diff_items {
+                        if let CanonicalTimelineItem::FileDiff { additions, deletions, .. } = &item {
+                            added_total = added_total.saturating_add(*additions);
+                            deleted_total = deleted_total.saturating_add(*deletions);
+                        }
+                        turn.upsert_item(item.clone());
+                        eng.events.publish(RpcEvent::TimelineItemUpserted {
+                            thread_id: tid_bg.clone(),
+                            turn_id: turn_id_bg.clone(),
+                            item,
+                        });
+                    }
+                    let _ = eng.storage.save_turn(&tid_bg, &turn);
+                    if let Ok(Some(mut thr)) = eng.storage.get_thread(&tid_bg) {
+                        if added_total > 0 || deleted_total > 0 {
+                            thr.summary.additions = thr.summary.additions.saturating_add(added_total);
+                            thr.summary.deletions = thr.summary.deletions.saturating_add(deleted_total);
+                            let _ = eng.storage.upsert_thread(&thr.summary, thr.model.as_deref(), thr.reasoning_effort.as_deref());
+                        }
+                        let cwd = thr.summary.cwd.clone();
+                        eng.decorate_live_summaries(std::slice::from_mut(&mut thr.summary));
+                        eng.events.publish(RpcEvent::ThreadUpdated(thr.summary));
+                        eng.events.publish(RpcEvent::WorkspaceFilesChanged { cwd });
+                    }
+                }
+            }
+            eng.sync_native_fingerprint_after_own_turn(&tid_bg).await;
+        });
         next_queued
     }
 

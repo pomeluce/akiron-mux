@@ -40,6 +40,16 @@ pub enum ActivityStepKind
     {
         role: String, status: ToolCallStatus, summary: String
     },
+    /// Resolved mid-turn approval folded into the thinking chain so multiple approvals never
+    /// fragment reasoning & tool calls into dozens of vertical rows (`#22`).
+    Approval
+    {
+        scope: String,
+        title: String,
+        command_or_diff: String,
+        option_id: String,
+        is_denied: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,16 +119,6 @@ pub enum TimelineDisplayBlock
         files: Vec<EditedFileEntry>,
         total_additions: u32,
         total_deletions: u32,
-    },
-    ApprovalRequest
-    {
-        id: String,
-        approval_id: String,
-        scope: String,
-        title: String,
-        command_or_diff: String,
-        options: Vec<ApprovalOption>,
-        resolution: Option<ApprovalResolution>,
     },
     QuestionSummary
     {
@@ -397,4 +397,30 @@ fn truncate_middle(s: &str, max_chars: usize) -> String
 pub fn clean_user_display_text(raw: &str) -> String
 {
     akmux_protocol::sanitize_user_message(raw).unwrap_or_default()
+}
+
+pub fn is_denied_approval_option(option_id: &str) -> bool
+{
+    matches!(
+        option_id.trim(),
+        "deny" | "deny_once" | "deny_always" | "decline" | "reject_once" | "reject_always" | "cancel"
+    )
+}
+
+pub fn localized_approval_resolution_label(option_id: &str, lang: Language) -> String
+{
+    match option_id.trim() {
+        "allow" | "allow_once" | "accept" => crate::i18n::pick(lang, "已允许本次", "Allowed once").to_owned(),
+        "allow_always" | "acceptForSession" => crate::i18n::pick(lang, "本会话始终允许", "Allowed for session").to_owned(),
+        "deny" | "deny_once" | "decline" | "reject_once" => crate::i18n::pick(lang, "已拒绝", "Denied").to_owned(),
+        "deny_always" | "reject_always" => crate::i18n::pick(lang, "始终拒绝", "Always denied").to_owned(),
+        "cancel" => crate::i18n::pick(lang, "已取消", "Cancelled").to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub(super) fn compact_inline_title(raw: &str, max_chars: usize) -> String
+{
+    let first = raw.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    truncate_middle(first, max_chars)
 }

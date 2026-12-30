@@ -13,10 +13,16 @@ use super::window_chrome::{capture_window_bounds, persist_window_bounds, restore
 use super::{ActiveOverlay, AkironMuxApp};
 use crate::client::HostClient;
 use crate::preferences::{DesktopPreferences, WindowCloseAction};
+use crate::single_instance::SingleInstanceListener;
 use crate::theme;
 use crate::tray::{spawn_desktop_tray, DesktopTrayEvent, TrayMenuSnapshot};
 
 pub fn run_desktop(client: Arc<dyn HostClient>)
+{
+    run_desktop_with_instance(client, None);
+}
+
+pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener: Option<SingleInstanceListener>)
 {
     let init_prefs = DesktopPreferences::load_from(&DesktopPreferences::default_path());
     let (tray_rx, tray_handle) = spawn_desktop_tray(TrayMenuSnapshot {
@@ -149,15 +155,32 @@ pub fn run_desktop(client: Arc<dyn HostClient>)
 
             open_main_window(None, cx);
 
-            // Listen for Desktop Tray events (`ShowWindow` / `NewChat` / `OpenThread` / `QuitApp`) on the foreground App loop (`#1`, `#15b`, `P0-3`)
+            // Listen for Desktop Tray events (`ShowWindow` / `NewChat` / `OpenThread` / `QuitApp`)
+            // and secondary single-instance activation signals on the foreground App loop (`#1`, `#4`, `#15b`, `P0-3`).
             let win_slot_tray = active_window.clone();
             let app_slot_tray = active_app.clone();
             let fq_tray = force_quit.clone();
             cx.spawn(async move |cx| loop {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
+                let mut pending_events = Vec::new();
+                if instance_listener.as_ref().is_some_and(SingleInstanceListener::try_recv_activate) {
+                    pending_events.push(DesktopTrayEvent::ShowWindow);
+                }
                 loop {
                     match tray_rx.try_recv() {
-                        Ok(ev @ (DesktopTrayEvent::ShowWindow | DesktopTrayEvent::NewChat | DesktopTrayEvent::OpenThread(_))) => {
+                        Ok(ev) => pending_events.push(ev),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            if pending_events.is_empty() && instance_listener.is_none() {
+                                return;
+                            }
+                            break;
+                        }
+                    }
+                }
+                for ev in pending_events {
+                    match ev {
+                        ev @ (DesktopTrayEvent::ShowWindow | DesktopTrayEvent::NewChat | DesktopTrayEvent::OpenThread(_)) => {
                             cx.update(|cx| {
                                 let existing_win = *win_slot_tray.borrow();
                                 let existing_app = app_slot_tray.borrow().clone();
@@ -196,7 +219,7 @@ pub fn run_desktop(client: Arc<dyn HostClient>)
                                 open_main_window(Some(ev), cx);
                             });
                         }
-                        Ok(DesktopTrayEvent::QuitApp) => {
+                        DesktopTrayEvent::QuitApp => {
                             fq_tray.store(true, Ordering::SeqCst);
                             cx.update(|cx| {
                                 if let Some(handle) = *win_slot_tray.borrow() {
@@ -208,8 +231,6 @@ pub fn run_desktop(client: Arc<dyn HostClient>)
                             });
                             return;
                         }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                     }
                 }
             })

@@ -112,8 +112,26 @@ impl AkironMuxApp
                     cx.stop_propagation();
                     return;
                 }
+                if alt_only && k.eq_ignore_ascii_case("m") && self.state.active_thread.as_ref().is_some_and(|t| !t.queued_turns.is_empty()) {
+                    let _ = self.state.send_queued_turn_now(false, None);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if no_mods {
                     match k {
+                        "f2" => {
+                            if let Some((tid, title)) = self.state.active_thread.as_ref().map(|t| (t.summary.id.clone(), t.summary.title.clone())) {
+                                self.start_inline_rename(crate::ui::InlineRenameTarget::SidebarThread(tid), title, window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                        "f5" => {
+                            self.refresh_active_context_shortcut(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         "up" if self.step_floating_interaction_card(-1, cx) || self.try_recall_queued_turn_on_up(false, window, cx) => {
                             cx.stop_propagation();
                             return;
@@ -128,6 +146,19 @@ impl AkironMuxApp
                         }
                         _ => {}
                     }
+                }
+            }
+            // `F2` also triggers active thread rename when composer is empty or unfocused (`#17`).
+            if no_mods
+                && k == "f2"
+                && !other_input_focused
+                && self.state.shell_mode == ShellMode::Workspace
+                && self.active_overlay == ActiveOverlay::None
+                && self.inline_rename_target.is_none()
+            {
+                if let Some((tid, title)) = self.state.active_thread.as_ref().map(|t| (t.summary.id.clone(), t.summary.title.clone())) {
+                    self.start_inline_rename(crate::ui::InlineRenameTarget::SidebarThread(tid), title, window, cx);
+                    cx.stop_propagation();
                 }
             }
             return;
@@ -145,6 +176,14 @@ impl AkironMuxApp
                 }
                 "b" => {
                     self.toggle_inspector_tab(InspectorTab::Browser);
+                    cx.notify();
+                }
+                "t" => {
+                    self.toggle_inspector_tab(InspectorTab::Terminal);
+                    cx.notify();
+                }
+                "s" => {
+                    self.toggle_inspector_tab(InspectorTab::SideChat);
                     cx.notify();
                 }
                 _ => {}
@@ -178,6 +217,41 @@ impl AkironMuxApp
                 self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
                 cx.notify();
             }
+            "j" => {
+                self.toggle_inspector_tab(InspectorTab::Terminal);
+                cx.notify();
+            }
+            "r" => {
+                if self.state.shell_mode == ShellMode::Workspace && self.active_overlay == ActiveOverlay::None {
+                    self.refresh_active_context_shortcut(cx);
+                    cx.stop_propagation();
+                }
+            }
+            "w" => {
+                if self.state.shell_mode == ShellMode::Workspace && self.active_overlay == ActiveOverlay::None && self.state.inspector_open {
+                    if let Some(tid) = self.state.active_right_tab_id.clone() {
+                        let _ = self.state.close_right_tab(&tid);
+                    } else {
+                        self.state.inspector_open = false;
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }
+            "." => {
+                if self.state.shell_mode == ShellMode::Workspace
+                    && self.state.active_thread.as_ref().is_some_and(|t| {
+                        matches!(
+                            t.summary.active_turn_status,
+                            Some(akmux_protocol::TurnStatus::Running | akmux_protocol::TurnStatus::WaitingApproval)
+                        )
+                    })
+                {
+                    let _ = self.state.cancel_active_turn();
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }
             "," => {
                 self.active_overlay = ActiveOverlay::None;
                 if self.state.shell_mode == ShellMode::Settings {
@@ -189,5 +263,26 @@ impl AkironMuxApp
             }
             _ => {}
         }
+    }
+
+    fn refresh_active_context_shortcut(&mut self, cx: &mut Context<Self>)
+    {
+        if self.state.inspector_open {
+            match self.state.inspector_tab {
+                InspectorTab::Files => self.state.refresh_open_workspace_files_preserving_state(),
+                InspectorTab::Diff => {
+                    let _ = self.state.refresh_active_diff();
+                }
+                InspectorTab::Browser => {
+                    let _ = self.state.browser_reload();
+                }
+                _ => {
+                    let _ = self.state.refresh_active_host();
+                }
+            }
+        } else if let Some(tid) = self.state.active_thread.as_ref().map(|t| t.summary.id.clone()) {
+            let _ = self.state.reload_thread(&tid);
+        }
+        cx.notify();
     }
 }

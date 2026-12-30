@@ -16,7 +16,7 @@ use crate::timeline_model::{build_thread_display_blocks, TimelineDisplayBlock};
 pub struct StreamingRevealState
 {
     thread_id: Option<String>,
-    revealed_bytes: HashMap<(TurnId, String), usize>,
+    per_thread: HashMap<String, HashMap<(TurnId, String), usize>>,
     has_lagging: bool,
 }
 
@@ -25,8 +25,21 @@ impl StreamingRevealState
     pub fn reset(&mut self)
     {
         self.thread_id = None;
-        self.revealed_bytes.clear();
+        self.per_thread.clear();
         self.has_lagging = false;
+    }
+
+    /// Leaves the currently viewed thread (e.g. entering New Thread Draft) without discarding
+    /// previously revealed offsets for background threads so returning never replays them.
+    pub fn deactivate(&mut self)
+    {
+        self.thread_id = None;
+        self.has_lagging = false;
+    }
+
+    pub fn active_thread_id(&self) -> Option<&str>
+    {
+        self.thread_id.as_deref()
     }
 
     pub fn has_pending(&self) -> bool
@@ -34,17 +47,52 @@ impl StreamingRevealState
         self.has_lagging
     }
 
-    /// Returns a compact signature of current revealed lengths so timeline cache invalidates
-    /// on every smooth frame advancement.
+    /// Marks all currently loaded text in `thread_id`'s active turn as already revealed so
+    /// switching into a thread never replays historical or already-rendered streaming content;
+    /// only fresh deltas arriving after this point will stream smoothly.
+    pub fn snap_to_thread(&mut self, thread_id: &str, turns: &[Turn])
+    {
+        self.thread_id = Some(thread_id.to_owned());
+        self.has_lagging = false;
+        let Some(last_turn) = turns.last().filter(|t| matches!(t.status, TurnStatus::Running | TurnStatus::WaitingApproval)) else {
+            self.per_thread.remove(thread_id);
+            return;
+        };
+        if self.per_thread.len() > 64 && !self.per_thread.contains_key(thread_id) {
+            self.per_thread.clear();
+        }
+        let map = self.per_thread.entry(thread_id.to_owned()).or_default();
+        let mut active_keys = Vec::new();
+        for item in &last_turn.items {
+            let (item_id, full_text) = match item {
+                CanonicalTimelineItem::AssistantMarkdown { id, markdown } => (id, markdown.as_str()),
+                CanonicalTimelineItem::Reasoning { id, content_markdown, .. } => (id, content_markdown.as_str()),
+                _ => continue,
+            };
+            if full_text.is_empty() {
+                continue;
+            }
+            let key = (last_turn.id.clone(), item_id.clone());
+            active_keys.push(key.clone());
+            map.insert(key, full_text.len());
+        }
+        map.retain(|k, _| active_keys.contains(k));
+    }
+
+    /// Returns a compact signature of current revealed lengths for the active thread so timeline
+    /// cache invalidates on every smooth frame advancement.
     pub fn signature(&self) -> u64
     {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
-        self.revealed_bytes.len().hash(&mut h);
-        let mut pairs: Vec<(&str, &str, usize)> = self.revealed_bytes.iter().map(|((tid, iid), &len)| (tid.as_str(), iid.as_str(), len)).collect();
-        pairs.sort_unstable();
-        for p in pairs {
-            p.hash(&mut h);
+        self.thread_id.hash(&mut h);
+        if let Some(map) = self.thread_id.as_deref().and_then(|id| self.per_thread.get(id)) {
+            map.len().hash(&mut h);
+            let mut pairs: Vec<(&str, &str, usize)> = map.iter().map(|((tid, iid), &len)| (tid.as_str(), iid.as_str(), len)).collect();
+            pairs.sort_unstable();
+            for p in pairs {
+                p.hash(&mut h);
+            }
         }
         h.finish()
     }
@@ -54,25 +102,27 @@ impl StreamingRevealState
     pub fn step_for_thread(&mut self, thread_id: &str, turns: &[Turn], reduce_motion: bool) -> bool
     {
         let mut changed = false;
+        let switched_from_other = self.thread_id.as_deref().is_some_and(|prev| prev != thread_id);
+        let returning_known = self.thread_id.is_none() && self.per_thread.contains_key(thread_id);
+        if switched_from_other || returning_known {
+            // Switching between threads or returning to an already-seen thread must snap existing
+            // text immediately instead of replaying from byte 0 (`#21`).
+            self.snap_to_thread(thread_id, turns);
+            return false;
+        }
         if self.thread_id.as_deref() != Some(thread_id) {
             self.thread_id = Some(thread_id.to_owned());
-            if !self.revealed_bytes.is_empty() {
-                self.revealed_bytes.clear();
-                changed = true;
-            }
         }
         if reduce_motion {
             self.has_lagging = false;
-            if !self.revealed_bytes.is_empty() {
-                self.revealed_bytes.clear();
+            if self.per_thread.remove(thread_id).is_some_and(|m| !m.is_empty()) {
                 return true;
             }
             return changed;
         }
         let Some(last_turn) = turns.last() else {
             self.has_lagging = false;
-            if !self.revealed_bytes.is_empty() {
-                self.revealed_bytes.clear();
+            if self.per_thread.remove(thread_id).is_some_and(|m| !m.is_empty()) {
                 return true;
             }
             return changed;
@@ -81,13 +131,16 @@ impl StreamingRevealState
         // never replays already-shown text from byte 0 (`#1`). Clear only on terminal/non-active states.
         if !matches!(last_turn.status, TurnStatus::Running | TurnStatus::WaitingApproval) {
             self.has_lagging = false;
-            if !self.revealed_bytes.is_empty() {
-                self.revealed_bytes.clear();
+            if self.per_thread.remove(thread_id).is_some_and(|m| !m.is_empty()) {
                 return true;
             }
             return changed;
         }
 
+        if self.per_thread.len() > 64 && !self.per_thread.contains_key(thread_id) {
+            self.per_thread.clear();
+        }
+        let revealed_bytes = self.per_thread.entry(thread_id.to_owned()).or_default();
         let mut active_keys = Vec::new();
         let mut any_lagging = false;
 
@@ -104,10 +157,10 @@ impl StreamingRevealState
             let key = (last_turn.id.clone(), item_id.clone());
             active_keys.push(key.clone());
 
-            let cur = *self.revealed_bytes.get(&key).unwrap_or(&0);
+            let cur = *revealed_bytes.get(&key).unwrap_or(&0);
             if cur >= target_len {
                 if cur > target_len {
-                    self.revealed_bytes.insert(key, target_len);
+                    revealed_bytes.insert(key, target_len);
                     changed = true;
                 }
                 continue;
@@ -126,7 +179,7 @@ impl StreamingRevealState
                 rem_chars.div_ceil(6).max(18)
             };
             let next_byte = advance_chars_byte(full_text, cur_safe, step_chars);
-            self.revealed_bytes.insert(key, next_byte);
+            revealed_bytes.insert(key, next_byte);
             if next_byte < target_len {
                 any_lagging = true;
             }
@@ -135,9 +188,9 @@ impl StreamingRevealState
             }
         }
 
-        let before_len = self.revealed_bytes.len();
-        self.revealed_bytes.retain(|k, _| active_keys.contains(k));
-        if self.revealed_bytes.len() != before_len {
+        let before_len = revealed_bytes.len();
+        revealed_bytes.retain(|k, _| active_keys.contains(k));
+        if revealed_bytes.len() != before_len {
             changed = true;
         }
         self.has_lagging = any_lagging;
@@ -148,9 +201,9 @@ impl StreamingRevealState
     /// active tail turn so historical turns incur zero extra cloning.
     pub fn build_display_blocks(&self, turns: &[Turn], mode: ActivityDisplayMode, lang: Language) -> Vec<TimelineDisplayBlock>
     {
-        if self.revealed_bytes.is_empty() {
+        let Some(revealed_bytes) = self.thread_id.as_deref().and_then(|id| self.per_thread.get(id)).filter(|m| !m.is_empty()) else {
             return build_thread_display_blocks(turns, mode, lang);
-        }
+        };
         let Some(last) = turns.last() else {
             return Vec::new();
         };
@@ -162,7 +215,7 @@ impl StreamingRevealState
         for item in &mut adjusted_last.items {
             match item {
                 CanonicalTimelineItem::AssistantMarkdown { id, markdown } => {
-                    if let Some(&lim) = self.revealed_bytes.get(&(adjusted_last.id.clone(), id.clone())) {
+                    if let Some(&lim) = revealed_bytes.get(&(adjusted_last.id.clone(), id.clone())) {
                         if lim < markdown.len() {
                             let safe = floor_char_boundary(markdown, lim);
                             markdown.truncate(safe);
@@ -171,7 +224,7 @@ impl StreamingRevealState
                     }
                 }
                 CanonicalTimelineItem::Reasoning { id, content_markdown, .. } => {
-                    if let Some(&lim) = self.revealed_bytes.get(&(adjusted_last.id.clone(), id.clone())) {
+                    if let Some(&lim) = revealed_bytes.get(&(adjusted_last.id.clone(), id.clone())) {
                         if lim < content_markdown.len() {
                             let safe = floor_char_boundary(content_markdown, lim);
                             content_markdown.truncate(safe);
@@ -318,5 +371,88 @@ mod tests
             first_len > initial_len,
             "already-revealed prefix ({initial_len} bytes) must NEVER restart from 0 after approval; got {first_len}"
         );
+    }
+
+    #[test]
+    fn switching_threads_never_replays_already_rendered_streaming_output()
+    {
+        let mut reveal = StreamingRevealState::default();
+        let text_a = "会话 A 已经流式输出完毕的一段长回复内容。".repeat(3);
+        let text_b = "会话 B 在后台运行中已经收到的一段输出内容。".repeat(3);
+        let mut turn_a = Turn {
+            id: "ta1".into(),
+            parent_turn_id: None,
+            branch_info: None,
+            status: TurnStatus::Running,
+            started_at: "2026-12-30T10:00:00Z".into(),
+            completed_at: None,
+            items: vec![CanonicalTimelineItem::AssistantMarkdown {
+                id: "ma1".into(),
+                markdown: text_a.clone(),
+            }],
+            error: None,
+        };
+        let mut turn_b = Turn {
+            id: "tb1".into(),
+            parent_turn_id: None,
+            branch_info: None,
+            status: TurnStatus::Running,
+            started_at: "2026-12-30T10:00:01Z".into(),
+            completed_at: None,
+            items: vec![CanonicalTimelineItem::AssistantMarkdown {
+                id: "mb1".into(),
+                markdown: text_b.clone(),
+            }],
+            error: None,
+        };
+
+        // Stream Thread A to 100%.
+        while reveal.step_for_thread("thr-a", std::slice::from_ref(&turn_a), false) {}
+        assert!(!reveal.has_pending());
+
+        // Switch to Thread B (which already has output): snaps immediately, never replays from 0!
+        assert!(!reveal.step_for_thread("thr-b", std::slice::from_ref(&turn_b), false));
+        assert!(!reveal.has_pending());
+        let blocks_b = reveal.build_display_blocks(std::slice::from_ref(&turn_b), ActivityDisplayMode::default(), Language::ZhCn);
+        let len_b = match &blocks_b[0] {
+            TimelineDisplayBlock::AssistantMarkdown { markdown, .. } => markdown.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(len_b, text_b.len());
+
+        // Only NEW delta arriving on Thread B after switch animates smoothly.
+        if let CanonicalTimelineItem::AssistantMarkdown { markdown, .. } = &mut turn_b.items[0] {
+            markdown.push_str("后续新到达的增量流式片段。".repeat(2).as_str());
+        }
+        assert!(reveal.step_for_thread("thr-b", std::slice::from_ref(&turn_b), false));
+        let blocks_b2 = reveal.build_display_blocks(std::slice::from_ref(&turn_b), ActivityDisplayMode::default(), Language::ZhCn);
+        let len_b2 = match &blocks_b2[0] {
+            TimelineDisplayBlock::AssistantMarkdown { markdown, .. } => markdown.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(len_b2 > text_b.len(), "existing prefix must never rewind");
+
+        // Leave to New Draft (`deactivate`) and switch back to Thread A: MUST NOT replay!
+        reveal.deactivate();
+        assert!(!reveal.step_for_thread("thr-a", std::slice::from_ref(&turn_a), false));
+        assert!(!reveal.has_pending());
+        let blocks_a = reveal.build_display_blocks(std::slice::from_ref(&turn_a), ActivityDisplayMode::default(), Language::ZhCn);
+        let len_a = match &blocks_a[0] {
+            TimelineDisplayBlock::AssistantMarkdown { markdown, .. } => markdown.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(len_a, text_a.len());
+
+        // Verify a fresh delta on Thread A after returning starts from text_a.len(), not 0.
+        if let CanonicalTimelineItem::AssistantMarkdown { markdown, .. } = &mut turn_a.items[0] {
+            markdown.push_str("切回后新产生的流式补充内容。".repeat(2).as_str());
+        }
+        assert!(reveal.step_for_thread("thr-a", std::slice::from_ref(&turn_a), false));
+        let blocks_a2 = reveal.build_display_blocks(std::slice::from_ref(&turn_a), ActivityDisplayMode::default(), Language::ZhCn);
+        let len_a2 = match &blocks_a2[0] {
+            TimelineDisplayBlock::AssistantMarkdown { markdown, .. } => markdown.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(len_a2 > text_a.len());
     }
 }

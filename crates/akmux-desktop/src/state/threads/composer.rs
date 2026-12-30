@@ -91,8 +91,18 @@ impl WorkspaceState
     /// - Expands `@` / `$` / `#` mention chips into structured context preamble
     pub fn submit_composer_input(&mut self, raw_text: String) -> Result<ComposerSubmitOutcome, RpcError>
     {
+        self.submit_composer_input_with_mode(raw_text, false)
+    }
+
+    pub fn submit_composer_input_with_mode(&mut self, raw_text: String, immediate: bool) -> Result<ComposerSubmitOutcome, RpcError>
+    {
         let trimmed = raw_text.trim();
-        if trimmed.is_empty() {
+        let has_attachments = !self.current_attachments().is_empty();
+        let has_browser_annos = match &self.active_thread {
+            Some(t) => self.drafts.get(&t.summary.id).is_some_and(|d| !d.browser_annotations.is_empty()),
+            None => !self.new_thread_draft.browser_annotations.is_empty(),
+        };
+        if trimmed.is_empty() && !has_attachments && !has_browser_annos {
             return Ok(ComposerSubmitOutcome::Empty);
         }
         if let Some(cmd_rest) = trimmed.strip_prefix('/') {
@@ -209,7 +219,8 @@ impl WorkspaceState
             };
             let initial_title = akmux_protocol::sanitize_user_message(&raw_text)
                 .and_then(|s| s.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(60).collect::<String>()))
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty())
+                .or_else(|| draft.attachments.first().map(|a| a.file_name.clone()));
             let created = self.create_thread_with_options_and_title(
                 agent,
                 initial_title,
@@ -229,7 +240,7 @@ impl WorkspaceState
             td.browser_annotations = std::mem::take(&mut self.new_thread_draft.browser_annotations);
         }
 
-        if let Err(err) = self.send_turn(raw_text) {
+        if let Err(err) = self.send_turn_with_mode(raw_text, immediate) {
             // If sending the very first message fails before a real CLI session exists,
             // clean up the just-created empty thread so no orphan `"New ... Thread"` remains!
             if let Some(tid) = created_fresh_thread_id {
@@ -248,9 +259,11 @@ impl WorkspaceState
 
     pub fn send_turn(&mut self, text: String) -> Result<(), RpcError>
     {
-        if text.trim().is_empty() {
-            return Ok(());
-        }
+        self.send_turn_with_mode(text, false)
+    }
+
+    pub fn send_turn_with_mode(&mut self, text: String, force_immediate: bool) -> Result<(), RpcError>
+    {
         let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
         let thread_id = self
             .active_thread
@@ -258,7 +271,7 @@ impl WorkspaceState
             .map(|t| t.summary.id.clone())
             .ok_or_else(|| RpcError::new(RpcErrorCode::InvalidRequest, "no active thread selected"))?;
 
-        let (attachments_backup, browser_annotations, mentions, model, reasoning_effort) = self
+        let (mut attachments_backup, browser_annotations, mentions, model, reasoning_effort) = self
             .drafts
             .get_mut(&thread_id)
             .map(|d| {
@@ -268,7 +281,21 @@ impl WorkspaceState
                 (atts, annos, ments, d.model.clone(), d.reasoning_effort.clone())
             })
             .unwrap_or_default();
-        let attachment_ids: Vec<String> = attachments_backup.iter().map(|a| a.id.clone()).collect();
+        if text.trim().is_empty() && attachments_backup.is_empty() && browser_annotations.is_empty() {
+            return Ok(());
+        }
+        let attachment_ids = match self.stage_draft_attachments(client.as_ref(), &thread_id, &mut attachments_backup) {
+            Ok(ids) => ids,
+            Err(err) => {
+                let d = self.drafts.entry(thread_id).or_default();
+                d.attachments = attachments_backup;
+                d.browser_annotations = browser_annotations;
+                d.mentions = mentions;
+                d.text = text;
+                let _ = self.record_error::<()>(Err(err.clone()));
+                return Err(err);
+            }
+        };
 
         if mentions.iter().any(|m| matches!(m.kind, ComposerMentionKind::GitDiff)) && self.diff_patch.is_empty() {
             let _ = self.refresh_active_diff();
@@ -289,6 +316,7 @@ impl WorkspaceState
         let final_text = assemble_prompt_with_mentions(&text, &mentions, &self.diff_patch, browser_url, &browser_errs);
 
         let permission_mode = Some(self.selected_composer_permission());
+        let immediate = force_immediate || self.preferences.follow_up_mode == crate::preferences::FollowUpMode::Steer;
         let res = client.call(RpcRequest::SendTurn(Box::new(SendTurnParams {
             thread_id: thread_id.clone(),
             text: final_text.clone(),
@@ -297,6 +325,7 @@ impl WorkspaceState
             model,
             reasoning_effort,
             permission_mode,
+            immediate,
         })));
         let resp = match self.record_error(res) {
             Ok(resp) => resp,
@@ -339,91 +368,57 @@ impl WorkspaceState
                 }
                 return Ok(());
             }
+            // Optimistically update active thread + sidebar immediately without a blocking GetThread
+            // round-trip (`#6`, `#7`); live daemon events smoothly reconcile streaming deltas.
+            let steered_in_place = immediate
+                && self
+                    .active_thread
+                    .as_ref()
+                    .filter(|t| t.summary.id == thread_id)
+                    .is_some_and(|t| matches!(t.summary.active_turn_status, Some(TurnStatus::Running | TurnStatus::WaitingApproval)));
+            if !steered_in_place {
+                let is_compact = akmux_protocol::extract_compact_instructions(&final_text).is_some() && attachments_backup.is_empty() && browser_annotations.is_empty();
+                let item = if is_compact {
+                    CanonicalTimelineItem::ContextCompaction {
+                        id: format!("cmp-{turn_id}"),
+                        status: ToolCallStatus::Running,
+                        tokens_before: None,
+                        tokens_after: None,
+                        error: None,
+                    }
+                } else {
+                    CanonicalTimelineItem::UserMessage {
+                        id: format!("u-{turn_id}"),
+                        text: final_text,
+                        attachments: attachments_backup,
+                        browser_annotations,
+                    }
+                };
+                if let Some(active) = self.active_thread.as_mut().filter(|t| t.summary.id == thread_id) {
+                    if !active.turns.iter().any(|t| t.id == turn_id) {
+                        active.turns.push(Turn {
+                            id: turn_id,
+                            parent_turn_id: None,
+                            branch_info: None,
+                            status: TurnStatus::Running,
+                            started_at: chrono::Utc::now().to_rfc3339(),
+                            completed_at: None,
+                            items: vec![item],
+                            error: None,
+                        });
+                    }
+                    active.summary.active_turn_status = Some(TurnStatus::Running);
+                    active.summary.is_live = true;
+                }
+                if let Some(sum) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                    sum.active_turn_status = Some(TurnStatus::Running);
+                    sum.is_live = true;
+                    sum.attention = AttentionState::None;
+                }
+            }
         }
         self.pending_scroll_to_bottom = true;
-        let _ = self.reload_thread(&thread_id);
+        let _ = self.poll_events();
         Ok(())
-    }
-
-    /// Returns the raw user-typed text for a locally queued turn when available, falling back
-    /// to the daemon's stored prompt text for remote/reconnected queued entries.
-    pub fn queued_turn_display_text<'a>(&'a self, item: &'a QueuedTurnPreview) -> &'a str
-    {
-        self.queued_draft_overrides.get(&item.turn_id).map(|(raw, _)| raw.as_str()).unwrap_or(&item.text)
-    }
-
-    fn pop_queued_turn_for_thread(&mut self, is_side_chat: bool, turn_id: Option<String>) -> Result<Option<(ThreadId, QueuedTurnPreview)>, RpcError>
-    {
-        let target = if is_side_chat { self.side_chat_thread.as_ref() } else { self.active_thread.as_ref() };
-        let (thread_id, has_queued) = match target {
-            Some(t) => (t.summary.id.clone(), !t.queued_turns.is_empty() || t.queued_turn_count > 0),
-            None => return Ok(None),
-        };
-        if !has_queued && turn_id.is_none() {
-            return Ok(None);
-        }
-        let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
-        let res = client.call(RpcRequest::RecallQueuedTurn {
-            thread_id: thread_id.clone(),
-            turn_id,
-        });
-        let RpcResponse::QueuedTurnRecalled { recalled, queued_turns, .. } = self.record_error(res)? else {
-            return Ok(None);
-        };
-        self.thread_cache.remove(&thread_id);
-        let slot = if is_side_chat { self.side_chat_thread.as_mut() } else { self.active_thread.as_mut() };
-        if let Some(thr) = slot {
-            if thr.summary.id == thread_id {
-                thr.queued_turn_count = queued_turns.len() as u32;
-                thr.queued_turns = queued_turns;
-            }
-        }
-        Ok(recalled.map(|item| (thread_id, item)))
-    }
-
-    /// Atomically recalls an unconsumed queued turn from the active thread's daemon queue
-    /// (LIFO when `turn_id` is `None`) and restores its raw text + chips into the draft.
-    pub fn recall_queued_turn(&mut self, turn_id: Option<String>) -> Result<Option<String>, RpcError>
-    {
-        let Some((thread_id, item)) = self.pop_queued_turn_for_thread(false, turn_id)? else {
-            return Ok(None);
-        };
-        let (raw_text, restored_mentions) = self.queued_draft_overrides.remove(&item.turn_id).unwrap_or((item.text, Vec::new()));
-        let draft = self.drafts.entry(thread_id).or_default();
-        for m in restored_mentions {
-            if !draft.mentions.iter().any(|existing| existing.kind == m.kind) {
-                draft.mentions.push(m);
-            }
-        }
-        for att in item.attachments {
-            if !draft.attachments.iter().any(|a| a.id == att.id) {
-                draft.attachments.push(att);
-            }
-        }
-        draft.browser_annotations.extend(item.browser_annotations);
-        Ok(Some(raw_text))
-    }
-
-    /// Atomically removes an unconsumed queued turn from the active thread without modifying the composer draft.
-    pub fn discard_queued_turn(&mut self, turn_id: String) -> Result<bool, RpcError>
-    {
-        if let Some((_, item)) = self.pop_queued_turn_for_thread(false, Some(turn_id))? {
-            self.queued_draft_overrides.remove(&item.turn_id);
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    /// Atomically recalls an unconsumed queued turn from the Side Chat thread (`↑` in Side Chat).
-    pub fn recall_side_chat_queued_turn(&mut self, turn_id: Option<String>) -> Result<Option<String>, RpcError>
-    {
-        Ok(self.pop_queued_turn_for_thread(true, turn_id)?.map(|(_, item)| item.text))
-    }
-
-    /// Atomically discards a queued turn from the Side Chat thread without modifying the composer input.
-    pub fn discard_side_chat_queued_turn(&mut self, turn_id: String) -> Result<bool, RpcError>
-    {
-        Ok(self.pop_queued_turn_for_thread(true, Some(turn_id))?.is_some())
     }
 }

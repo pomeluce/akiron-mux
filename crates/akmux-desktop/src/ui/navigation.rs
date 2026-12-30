@@ -270,6 +270,9 @@ impl AkironMuxApp
 
     fn finish_thread_switch_ui(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>)
     {
+        if let Some(t) = self.state.active_thread.as_ref().filter(|t| t.summary.id == thread_id) {
+            self.streaming_reveal.snap_to_thread(&t.summary.id, &t.turns);
+        }
         self.state.update_preferences(|pr| pr.last_opened_thread_id = Some(thread_id.to_owned()));
         if let Some(saved) = self.thread_scroll_positions.get(thread_id).copied() {
             self.state.pending_scroll_to_bottom = false;
@@ -409,11 +412,21 @@ impl AkironMuxApp
 
     pub(in crate::ui) fn submit_composer_from_ui(&mut self, window: &mut Window, cx: &mut Context<Self>)
     {
+        self.submit_composer_from_ui_with_mode(false, window, cx);
+    }
+
+    pub(in crate::ui) fn submit_composer_from_ui_with_mode(&mut self, immediate: bool, window: &mut Window, cx: &mut Context<Self>)
+    {
         let raw = self.composer_input.read(cx).value().to_string();
-        if raw.trim().is_empty() {
+        let has_attachments = !self.state.current_attachments().is_empty();
+        let has_browser_annos = match &self.state.active_thread {
+            Some(t) => self.state.drafts.get(&t.summary.id).is_some_and(|d| !d.browser_annotations.is_empty()),
+            None => !self.state.new_thread_draft.browser_annotations.is_empty(),
+        };
+        if raw.trim().is_empty() && !has_attachments && !has_browser_annos {
             return;
         }
-        match self.state.submit_composer_input(raw.clone()) {
+        match self.state.submit_composer_input_with_mode(raw.clone(), immediate) {
             Ok(ComposerSubmitOutcome::Empty) => {}
             Ok(ComposerSubmitOutcome::OpenScheduleModal) => {
                 self.composer_history.reset_browsing();

@@ -30,6 +30,9 @@ pub struct CliArgs
     pub proxy: Option<String>,
     #[arg(long)]
     pub extensions: Option<String>,
+    /// Preferred download directory (honoring XDG_DOWNLOAD_DIR or user preference).
+    #[arg(long)]
+    pub download_dir: Option<PathBuf>,
     /// Standalone Chrome-Style native window mode (no OSR / no control socket).
     #[arg(long)]
     pub chrome_window_url: Option<String>,

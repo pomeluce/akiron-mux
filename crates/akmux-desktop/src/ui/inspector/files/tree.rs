@@ -153,7 +153,17 @@ impl AkironMuxApp
                     ),
             );
 
-        let mut tree_list = div().id("files-tree-scroll").flex_1().min_h_0().overflow_y_scroll().p_1p5().flex().flex_col().gap_0p5();
+        let mut tree_list = div()
+            .id("files-tree-scroll")
+            .track_scroll(&self.files_tree_scroll_handle)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_1p5()
+            .pr_3()
+            .flex()
+            .flex_col()
+            .gap_0p5();
         if tree_rows.is_empty() {
             tree_list = tree_list.child(div().p_3().text_xs().text_color(rgb(p.text_secondary)).child(i18n::text(lang, "inspector.files_ready")));
         } else {
@@ -237,6 +247,7 @@ impl AkironMuxApp
             }
         }
 
+        let tree_scrollbar = self.render_vertical_scrollbar("files-tree", &self.files_tree_scroll_handle, p, cx);
         div()
             .w(px(tree_width))
             .flex_shrink_0()
@@ -245,6 +256,15 @@ impl AkironMuxApp
             .flex()
             .flex_col()
             .child(tree_toolbar)
-            .child(tree_list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(tree_list)
+                    .when_some(tree_scrollbar, |el, sb| el.child(sb)),
+            )
     }
 }

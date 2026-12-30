@@ -76,6 +76,7 @@ async fn edit_and_resend_and_switch_branch_work_end_to_end_via_daemon_rpc()
                     model: None,
                     reasoning_effort: None,
                     permission_mode: None,
+                    immediate: false,
                 })))
                 .await
                 .unwrap()
@@ -356,6 +357,7 @@ async fn branching_grouped_session_thread_preserves_group_title_and_never_create
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap()

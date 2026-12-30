@@ -139,6 +139,8 @@ impl AkironMuxApp
         let p2 = project_id.clone();
         let p3_alias = project_id.clone();
         let p3_hook = project_id.clone();
+        let p_up = project_id.clone();
+        let p_down = project_id.clone();
         let p4 = project_id;
         let pname4 = pname.clone();
         let proj_for_alias = proj.clone();
@@ -157,6 +159,34 @@ impl AkironMuxApp
                 p,
                 cx.listener(move |this, _, _, cx| {
                     let _ = this.state.update_project(&p1, None, Some(!is_pinned), None);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_icon(
+                "pm-move-up",
+                IconName::ArrowUp,
+                match lang {
+                    crate::i18n::Language::ZhCn => "上移项目",
+                    crate::i18n::Language::English => "Move Project Up",
+                },
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.move_project_manual_order(&p_up, true);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_icon(
+                "pm-move-down",
+                IconName::ArrowDown,
+                match lang {
+                    crate::i18n::Language::ZhCn => "下移项目",
+                    crate::i18n::Language::English => "Move Project Down",
+                },
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.move_project_manual_order(&p_down, false);
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }),

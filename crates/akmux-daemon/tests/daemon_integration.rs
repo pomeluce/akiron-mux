@@ -87,6 +87,7 @@ async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap()
@@ -107,6 +108,7 @@ async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap()
@@ -242,6 +244,7 @@ async fn streaming_approval_idempotency_queue_and_idempotent_session_reuse()
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();
@@ -318,6 +321,7 @@ async fn live_permission_switch_native_rename_and_post_compaction_usage_work_end
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();
@@ -378,6 +382,7 @@ async fn live_permission_switch_native_rename_and_post_compaction_usage_work_end
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();

@@ -177,6 +177,8 @@ pub struct DaemonEngine
     pub(crate) live_threads: Arc<Mutex<HashMap<ThreadId, LiveThreadState>>>,
     pub(crate) externally_locked_threads: Arc<Mutex<HashMap<ThreadId, String>>>,
     pub(crate) watched_thread: Arc<Mutex<Option<watch::WatchedThreadState>>>,
+    pub(crate) watched_workspace: Arc<Mutex<Option<watch::WatchedWorkspaceState>>>,
+    pub(crate) quota_cache: Arc<crate::providers::OfficialQuotaCache>,
     pub(crate) terminals: HostTerminalManager,
     pub(crate) events: EventLog,
     pub(crate) host_keypair: StaticKeypair,

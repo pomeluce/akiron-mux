@@ -64,6 +64,7 @@ impl DaemonEngine
             RpcRequest::SwitchTurnBranch(params) => self.handle_switch_turn_branch(params).await,
             RpcRequest::SendTurn(_)
             | RpcRequest::RecallQueuedTurn { .. }
+            | RpcRequest::SendQueuedTurnNow { .. }
             | RpcRequest::CancelTurn { .. }
             | RpcRequest::RespondApproval(_)
             | RpcRequest::RespondQuestion(_)
@@ -73,6 +74,7 @@ impl DaemonEngine
             RpcRequest::GetHostVaultStatus
             | RpcRequest::UnlockHostVault { .. }
             | RpcRequest::ListProviderSnapshots { .. }
+            | RpcRequest::QueryOfficialQuotas { .. }
             | RpcRequest::SaveProviderProfile(_)
             | RpcRequest::DeleteProviderProfile(_)
             | RpcRequest::ClearProviderSecret(_)

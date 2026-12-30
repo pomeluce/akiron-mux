@@ -231,9 +231,20 @@ impl AkironMuxApp
             }
         }
 
+        // External readable host file outside connected projects (`#3`, `#12`):
+        // open directly in the Inspector preview pane while keeping the file tree on the active project.
+        let is_abs_or_home = norm_path.starts_with('/') || norm_path.starts_with("~/") || (norm_path.len() >= 2 && norm_path.as_bytes()[1] == b':');
+        if is_abs_or_home {
+            let _ = self.state.open_right_tool(InspectorTab::Files);
+            if self.state.open_external_host_file(&norm_path).is_ok() {
+                cx.notify();
+                return;
+            }
+        }
+
         let msg = match self.state.language {
-            i18n::Language::ZhCn => format!("该文件不在已接入的项目工作区内：{norm_path}"),
-            i18n::Language::English => format!("File is outside connected workspaces: {norm_path}"),
+            i18n::Language::ZhCn => format!("无法打开外部文件：{norm_path}"),
+            i18n::Language::English => format!("Unable to open external file: {norm_path}"),
         };
         self.state.push_toast(ToastLevel::Info, msg);
         cx.notify();

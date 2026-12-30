@@ -54,6 +54,7 @@ impl BrowserManager
     {
         let enabled = self.is_runtime_enabled();
         let dl = self.inner.download_state.lock().map(|g| g.clone()).unwrap_or_default();
+        let default_download_dir = Some(self.default_download_dir().to_string_lossy().into_owned());
 
         if let Some((cef_dir, ver)) = self.discover_managed_cef_runtime() {
             return BrowserRuntimeStatus {
@@ -65,6 +66,7 @@ impl BrowserManager
                 executable_path: Some(cef_dir.to_string_lossy().into_owned()),
                 source: Some("managed_cef".into()),
                 error: dl.error,
+                default_download_dir,
             };
         }
         if let Some(custom) = self.inner.custom_executable.lock().ok().and_then(|g| g.clone()).filter(|p| p.is_file()) {
@@ -77,6 +79,7 @@ impl BrowserManager
                 executable_path: Some(custom.to_string_lossy().into_owned()),
                 source: Some("override".into()),
                 error: dl.error,
+                default_download_dir,
             };
         }
         BrowserRuntimeStatus {
@@ -88,6 +91,7 @@ impl BrowserManager
             executable_path: None,
             source: None,
             error: dl.error,
+            default_download_dir,
         }
     }
 

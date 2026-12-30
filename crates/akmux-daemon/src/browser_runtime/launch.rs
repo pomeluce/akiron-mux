@@ -38,6 +38,7 @@ pub(crate) async fn spawn_cef_host_and_discover(
     height: u32,
     ext_dirs: &[PathBuf],
     proxy_override: Option<&str>,
+    download_dir: &Path,
 ) -> BrowserResult<SpawnedCefHost>
 {
     let host_bin = discover_cef_host_binary().ok_or_else(|| BrowserError::Cdp("akmux-cef-host helper binary not found next to akmuxd or in PATH".into()))?;
@@ -46,6 +47,7 @@ pub(crate) async fn spawn_cef_host_and_discover(
     ensure_linux_elf_runtime_patched(&release_dir).map_err(BrowserError::Cdp)?;
 
     let mut cmd = build_cef_host_command(&host_bin, cef_dir);
+    cmd.env("XDG_DOWNLOAD_DIR", download_dir);
     cmd.args([
         "--cef-dir",
         &cef_dir.to_string_lossy(),
@@ -59,6 +61,8 @@ pub(crate) async fn spawn_cef_host_and_discover(
         &width.to_string(),
         "--height",
         &height.to_string(),
+        "--download-dir",
+        &download_dir.to_string_lossy(),
     ]);
 
     let effective_proxy = resolve_effective_proxy(proxy_override);
@@ -222,17 +226,20 @@ pub(crate) fn build_cef_host_command(host_bin: &Path, cef_dir: &Path) -> Command
 
 /// Launches a standalone Chrome-Style CEF window (used when opening `chrome://extensions` or
 /// `chrome://password-manager/passwords` before an OSR sidebar session is active).
-pub(crate) fn spawn_cef_chrome_window_standalone(cef_dir: &Path, profile_dir: &Path, url: &str, ext_dirs: &[PathBuf]) -> BrowserResult<Child>
+pub(crate) fn spawn_cef_chrome_window_standalone(cef_dir: &Path, profile_dir: &Path, url: &str, ext_dirs: &[PathBuf], download_dir: &Path) -> BrowserResult<Child>
 {
     let host_bin = discover_cef_host_binary().ok_or_else(|| BrowserError::Cdp("akmux-cef-host helper binary not found next to akmuxd or in PATH".into()))?;
     ensure_linux_cef_resources_linked(cef_dir).map_err(BrowserError::Cdp)?;
     ensure_linux_elf_runtime_patched(&cef_dir.join("Release")).map_err(BrowserError::Cdp)?;
     let mut cmd = build_cef_host_command(&host_bin, cef_dir);
+    cmd.env("XDG_DOWNLOAD_DIR", download_dir);
     cmd.args([
         "--cef-dir",
         &cef_dir.to_string_lossy(),
         "--profile-dir",
         &profile_dir.to_string_lossy(),
+        "--download-dir",
+        &download_dir.to_string_lossy(),
         "--chrome-window-url",
         url,
     ]);
@@ -267,7 +274,13 @@ fn resolve_effective_proxy(proxy_override: Option<&str>) -> Option<String>
 }
 
 /// Fallback CDP launcher used ONLY when the user explicitly configured `chromium_path_override`.
-pub(crate) async fn spawn_chromium_and_discover_page_ws(exe: &Path, profile_dir: &Path, ext_dirs: &[PathBuf], proxy_override: Option<&str>) -> BrowserResult<(Child, u16, String)>
+pub(crate) async fn spawn_chromium_and_discover_page_ws(
+    exe: &Path,
+    profile_dir: &Path,
+    ext_dirs: &[PathBuf],
+    proxy_override: Option<&str>,
+    download_dir: &Path,
+) -> BrowserResult<(Child, u16, String)>
 {
     let active_port_file = profile_dir.join("DevToolsActivePort");
     let _ = std::fs::remove_file(&active_port_file);
@@ -277,6 +290,7 @@ pub(crate) async fn spawn_chromium_and_discover_page_ws(exe: &Path, profile_dir:
     }
 
     let mut cmd = build_chromium_command(exe);
+    cmd.env("XDG_DOWNLOAD_DIR", download_dir);
     #[cfg(target_os = "linux")]
     if let Some(fc_conf) = super::fonts::ensure_linux_browser_fontconfig() {
         cmd.env("FONTCONFIG_FILE", fc_conf);

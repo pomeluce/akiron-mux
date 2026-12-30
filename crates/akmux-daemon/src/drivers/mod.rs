@@ -146,6 +146,14 @@ pub trait DriverSession: Send + Sync
 {
     fn native_session_id(&self) -> Option<String>;
     fn send_turn(&self, input: DriverTurnInput) -> BoxFuture<'_, Result<(), DriverError>>;
+    /// Immediately steers/injects a user message into the currently active turn when natively
+    /// supported by the agent CLI (e.g. Codex `turn/steer`, Pi `streamingBehavior: "steer"`).
+    /// Returns `Ok(true)` if handled natively in-place, or `Ok(false)` to fall back to
+    /// interrupt + immediate dispatch of the new turn.
+    fn steer_turn(&self, _input: DriverTurnInput) -> BoxFuture<'_, Result<bool, DriverError>>
+    {
+        Box::pin(async { Ok(false) })
+    }
     fn cancel_turn(&self, turn_id: &str) -> BoxFuture<'_, Result<(), DriverError>>;
     fn respond_approval(&self, approval_id: &str, decision: ApprovalDecision) -> BoxFuture<'_, Result<(), DriverError>>;
     fn respond_question(&self, question_request_id: &str, _response: QuestionResponse) -> BoxFuture<'_, Result<(), DriverError>>

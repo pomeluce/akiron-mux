@@ -26,6 +26,17 @@ impl AkironMuxApp
                     .text_color(rgb(p.text_secondary))
                     .child(i18n::text(lang, "composer.attach_title")),
             )
+            .child(self.menu_item_icon(
+                "att-local-files",
+                IconName::Paperclip,
+                i18n::pick(lang, "添加本地文件…（也可直接拖拽）", "Attach local files… (or drag & drop)"),
+                p,
+                cx.listener(|this, _, window, cx| {
+                    this.active_overlay = ActiveOverlay::None;
+                    this.open_local_file_attachment_picker(window, cx);
+                    cx.notify();
+                }),
+            ))
             .child(self.menu_item(
                 "att-diff",
                 i18n::text(lang, "composer.attach_diff"),

@@ -175,6 +175,86 @@ impl WorkspaceState
         self.persist_sidebar_collapse_state();
     }
 
+    pub fn toggle_sessions_expanded(&mut self)
+    {
+        self.sidebar_order.sessions_expanded = !self.sidebar_order.sessions_expanded;
+        self.persist_sidebar_collapse_state();
+    }
+
+    pub fn toggle_projects_expanded(&mut self)
+    {
+        self.sidebar_order.projects_expanded = !self.sidebar_order.projects_expanded;
+        self.persist_sidebar_collapse_state();
+    }
+
+    pub fn set_session_sort(&mut self, mode: crate::state::SessionSortMode)
+    {
+        self.session_sort = mode;
+        if mode == crate::state::SessionSortMode::Manual && self.sidebar_order.manual_session_order.is_empty() {
+            self.sidebar_order.manual_session_order = self.threads.iter().filter(|t| !t.archived).map(|t| t.id.clone()).collect();
+        }
+        self.persist_sidebar_collapse_state();
+    }
+
+    pub fn set_project_sort(&mut self, mode: crate::state::ProjectSortMode)
+    {
+        self.project_sort = mode;
+        if mode == crate::state::ProjectSortMode::Manual && self.sidebar_order.manual_project_order.is_empty() {
+            self.sidebar_order.manual_project_order = self.projects.iter().map(|p| p.id.clone()).collect();
+        }
+        self.persist_sidebar_collapse_state();
+    }
+
+    pub fn move_session_manual_order(&mut self, thread_id: &str, move_up: bool)
+    {
+        self.session_sort = crate::state::SessionSortMode::Manual;
+        let current_ids: Vec<String> = {
+            let proj = self.sidebar_projection();
+            let mut ids = Vec::new();
+            ids.extend(proj.pinned_sessions.into_iter().map(|t| t.id));
+            ids.extend(proj.ungrouped_sessions.into_iter().map(|t| t.id));
+            for (_, items) in proj.grouped_sessions {
+                ids.extend(items.into_iter().map(|t| t.id));
+            }
+            for (_, items) in proj.project_buckets {
+                ids.extend(items.into_iter().map(|t| t.id));
+            }
+            ids
+        };
+        for id in current_ids {
+            if !self.sidebar_order.manual_session_order.contains(&id) {
+                self.sidebar_order.manual_session_order.push(id);
+            }
+        }
+        if let Some(pos) = self.sidebar_order.manual_session_order.iter().position(|x| x == thread_id) {
+            if move_up && pos > 0 {
+                self.sidebar_order.manual_session_order.swap(pos, pos - 1);
+            } else if !move_up && pos + 1 < self.sidebar_order.manual_session_order.len() {
+                self.sidebar_order.manual_session_order.swap(pos, pos + 1);
+            }
+        }
+        self.persist_sidebar_collapse_state();
+    }
+
+    pub fn move_project_manual_order(&mut self, project_id: &str, move_up: bool)
+    {
+        self.project_sort = crate::state::ProjectSortMode::Manual;
+        let proj = self.sidebar_projection();
+        for (p, _) in proj.project_buckets {
+            if !self.sidebar_order.manual_project_order.contains(&p.id) {
+                self.sidebar_order.manual_project_order.push(p.id);
+            }
+        }
+        if let Some(pos) = self.sidebar_order.manual_project_order.iter().position(|x| x == project_id) {
+            if move_up && pos > 0 {
+                self.sidebar_order.manual_project_order.swap(pos, pos - 1);
+            } else if !move_up && pos + 1 < self.sidebar_order.manual_project_order.len() {
+                self.sidebar_order.manual_project_order.swap(pos, pos + 1);
+            }
+        }
+        self.persist_sidebar_collapse_state();
+    }
+
     pub fn toggle_discovered_expanded(&mut self)
     {
         self.discovered_expanded = !self.discovered_expanded;
@@ -196,10 +276,22 @@ impl WorkspaceState
         let mut expanded_disc: Vec<String> = self.expanded_discovered_groups.iter().cloned().collect();
         expanded_disc.sort();
         let disc_open = self.discovered_expanded;
+        let sess_open = self.sidebar_order.sessions_expanded;
+        let proj_open = self.sidebar_order.projects_expanded;
+        let sess_sort = self.session_sort.as_pref_key().to_owned();
+        let proj_sort = self.project_sort.as_pref_key().to_owned();
+        let manual_sess = self.sidebar_order.manual_session_order.clone();
+        let manual_proj = self.sidebar_order.manual_project_order.clone();
         self.update_preferences(|prefs| {
             prefs.sidebar_expanded_projects = expanded_projs;
+            prefs.sidebar_sessions_expanded = sess_open;
+            prefs.sidebar_projects_expanded = proj_open;
             prefs.sidebar_discovered_expanded = disc_open;
             prefs.sidebar_expanded_discovered_groups = expanded_disc;
+            prefs.session_sort_mode = sess_sort;
+            prefs.project_sort_mode = proj_sort;
+            prefs.manual_session_order = manual_sess;
+            prefs.manual_project_order = manual_proj;
         });
     }
 

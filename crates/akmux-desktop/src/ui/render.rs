@@ -260,6 +260,14 @@ impl Render for AkironMuxApp
                         this.diff_tree_width_px = (right_edge - f32::from(ev.position.x)).clamp(170.0, 440.0);
                         cx.notify();
                     }
+                } else if let Some((start_y, start_h)) = this.dragging_composer_resize {
+                    let max_h = (f32::from(this.get_window_size().height) * 0.65).max(260.0);
+                    let next_h = (start_h + (start_y - f32::from(ev.position.y))).clamp(72.0, max_h);
+                    this.composer_expanded = false;
+                    this.composer_custom_height_px = Some(next_h);
+                    cx.notify();
+                } else if this.handle_scrollbar_drag_move(f32::from(ev.position.y)) {
+                    cx.notify();
                 }
             }))
             .on_mouse_up(
@@ -277,6 +285,12 @@ impl Render for AkironMuxApp
                     }
                     if this.dragging_diff_splitter {
                         this.dragging_diff_splitter = false;
+                        cx.notify();
+                    }
+                    if this.dragging_composer_resize.take().is_some() {
+                        cx.notify();
+                    }
+                    if this.dragging_scrollbar.take().is_some() {
                         cx.notify();
                     }
                 }),

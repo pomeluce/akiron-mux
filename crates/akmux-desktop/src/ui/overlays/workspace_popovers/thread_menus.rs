@@ -15,7 +15,9 @@ impl AkironMuxApp
     fn append_thread_group_and_tail_items(&self, mut card: Div, id_prefix: &'static str, thread_id: &str, title: String, p: NeutralPalette, cx: &mut Context<Self>) -> Div
     {
         let lang = self.state.language;
-        if !self.state.session_groups.is_empty() {
+        let is_session_space = self.state.threads.iter().find(|t| t.id == thread_id).is_some_and(|t| t.space == ThreadSpace::Session);
+        // Project threads belong strictly to their Project folder — never expose "Move to group" (`#16`).
+        if is_session_space && !self.state.session_groups.is_empty() {
             let t_ung = thread_id.to_owned();
             card = card
                 .child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
@@ -52,6 +54,40 @@ impl AkironMuxApp
                 ));
             }
         }
+
+        // Manual reorder controls (`#5`)
+        let tid_up = thread_id.to_owned();
+        let tid_down = thread_id.to_owned();
+        card = card
+            .child(div().my_0p5().h(px(1.)).bg(rgb(p.border)))
+            .child(self.menu_item_icon(
+                SharedString::from(format!("{id_prefix}-move-up")),
+                IconName::ArrowUp,
+                match lang {
+                    crate::i18n::Language::ZhCn => "上移",
+                    crate::i18n::Language::English => "Move Up",
+                },
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.move_session_manual_order(&tid_up, true);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ))
+            .child(self.menu_item_icon(
+                SharedString::from(format!("{id_prefix}-move-down")),
+                IconName::ArrowDown,
+                match lang {
+                    crate::i18n::Language::ZhCn => "下移",
+                    crate::i18n::Language::English => "Move Down",
+                },
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.move_session_manual_order(&tid_down, false);
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }),
+            ));
 
         let t_arch = thread_id.to_owned();
         let t_del = thread_id.to_owned();

@@ -1,10 +1,14 @@
 //! Thread lifecycle, metadata, and turn query controllers.
 
 mod actions;
+mod attachments;
 mod branches;
 mod catalogs;
 mod composer;
 mod groups_projects;
+mod queue;
+
+pub use attachments::{format_attachment_size, MAX_COMPOSER_ATTACHMENT_BYTES};
 
 use akmux_protocol::*;
 
@@ -69,7 +73,18 @@ impl WorkspaceState
             self.acknowledged_completion_threads.insert(thread_id.clone());
         }
         if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
-            if t.attention == AttentionState::Completion {
+            let had_completion = t.attention == AttentionState::Completion || thread.summary.attention == AttentionState::Completion;
+            // Sync live status/metadata from fetched thread so advancing `last_event_seq`
+            // never drops `TurnStarted` / status updates for the sidebar (`#6`).
+            t.title = thread.summary.title.clone();
+            t.updated_at = thread.summary.updated_at.clone();
+            t.is_live = thread.summary.is_live;
+            t.active_turn_status = thread.summary.active_turn_status;
+            t.pending_interaction = thread.summary.pending_interaction;
+            t.additions = thread.summary.additions;
+            t.deletions = thread.summary.deletions;
+            t.attention = thread.summary.attention;
+            if had_completion {
                 t.attention = AttentionState::None;
                 self.acknowledged_completion_threads.insert(thread_id.clone());
             }

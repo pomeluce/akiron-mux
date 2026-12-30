@@ -146,6 +146,10 @@ impl WorkspaceState
         self.skills.clear();
         self.scheduled_tasks.clear();
         self.automation_inbox.clear();
+        self.official_quota.loading = false;
+        self.official_quota.quotas.clear();
+        self.official_quota.fetched_host_id = None;
+        self.workspace_files_dirty = false;
         self.active_pairing_offer = None;
         self.active_pairing_uri = None;
         self.pairing_qr_matrix = None;

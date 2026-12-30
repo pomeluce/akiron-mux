@@ -199,6 +199,7 @@ async fn interactive_question_sets_interaction_attention_and_resumes_turn_after_
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();

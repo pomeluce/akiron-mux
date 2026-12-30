@@ -6,6 +6,7 @@ use gpui_kit::component::input::{Editor, GutterStyle};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::open_path_in_system_app;
 use crate::i18n::{self, Language};
 use crate::theme::{self, NeutralPalette};
 use crate::ui::icons::lucide;
@@ -62,67 +63,133 @@ impl AkironMuxApp
                 let rel = prev.rel_path.clone();
                 let rel_cite = rel.clone();
                 let rel_diff = rel.clone();
+                let is_external = prev.is_external;
+                let doc_fmt = prev.document_format.clone();
+                let open_sys_path = prev
+                    .full_path
+                    .clone()
+                    .filter(|_| self.state.active_host_info().is_some_and(|h| h.kind == akmux_protocol::HostKind::Local));
+                let display_name = if is_external {
+                    std::path::Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or(&rel).to_owned()
+                } else {
+                    rel.clone()
+                };
                 let text_copy = prev.text.clone().unwrap_or_default();
-                let has_git_change = prev.git_status != WorkspaceFileGitStatus::None;
+                let has_git_change = !is_external && prev.git_status != WorkspaceFileGitStatus::None;
+                let is_svg = prev.kind == WorkspaceFileContentKind::Image && prev.mime_type.as_deref() == Some("image/svg+xml");
                 let is_markdown = is_markdown_file(&rel, prev.language.as_deref());
+                let supports_source_toggle = is_markdown || is_svg;
                 let show_md_source = self.state.files_markdown_source_mode;
+                let preview_scrollbar = self.render_vertical_scrollbar("files-preview", &self.files_preview_scroll_handle, p, cx);
+
+                let render_code_editor = |mono: String| -> AnyElement {
+                    let code_surface = theme::resolve_code_block_theme(self.state.preferences.code_block_theme, p.is_dark);
+                    let gutter_style = GutterStyle::default()
+                        .with_gap(px(14.))
+                        .with_line_number_color(Hsla::from(rgb(code_surface.muted_fg)).opacity(0.68))
+                        .with_active_line_number_color(Hsla::from(rgb(code_surface.fg)))
+                        .with_line_number_font_family(SharedString::from(mono.clone()))
+                        .with_line_number_font_size(px((code_px - 1.0).max(10.0)));
+                    div()
+                        .id("file-preview-code-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .bg(rgb(code_surface.bg))
+                        .child(
+                            Editor::new(&self.file_preview_editor)
+                                .readonly(true)
+                                .appearance(false)
+                                .bordered(false)
+                                .h(relative(1.))
+                                .size_full()
+                                .font_family(SharedString::from(mono))
+                                .text_size(px(code_px))
+                                .text_color(rgb(code_surface.fg))
+                                .gutter_style(gutter_style),
+                        )
+                        .into_any_element()
+                };
 
                 let body: AnyElement = match prev.kind {
                     WorkspaceFileContentKind::Text => {
                         let content = prev.text.as_deref().unwrap_or("");
                         if is_markdown && !show_md_source {
-                            // Rendered Markdown Preview (`#5`)
                             div()
-                                .id("file-preview-md-scroll")
+                                .relative()
                                 .flex_1()
                                 .min_h_0()
-                                .overflow_y_scroll()
-                                .p_5()
-                                .text_color(rgb(p.text_primary))
-                                .child(self.render_markdown_view(SharedString::from(format!("file-md-preview-{rel}")), content.to_owned(), p, cx))
-                                .into_any_element()
-                        } else {
-                            let code_surface = theme::resolve_code_block_theme(self.state.preferences.code_block_theme, p.is_dark);
-                            let gutter_style = GutterStyle::default()
-                                .with_gap(px(14.))
-                                .with_line_number_color(Hsla::from(rgb(code_surface.muted_fg)).opacity(0.68))
-                                .with_active_line_number_color(Hsla::from(rgb(code_surface.fg)))
-                                .with_line_number_font_family(SharedString::from(mono_font.clone()))
-                                .with_line_number_font_size(px((code_px - 1.0).max(10.0)));
-                            div()
-                                .id("file-preview-code-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
                                 .flex()
                                 .flex_col()
-                                .overflow_hidden()
-                                .bg(rgb(code_surface.bg))
                                 .child(
-                                    Editor::new(&self.file_preview_editor)
-                                        .readonly(true)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .h(relative(1.))
-                                        .size_full()
-                                        .font_family(SharedString::from(mono_font))
-                                        .text_size(px(code_px))
-                                        .text_color(rgb(code_surface.fg))
-                                        .gutter_style(gutter_style),
+                                    div()
+                                        .id("file-preview-md-scroll")
+                                        .track_scroll(&self.files_preview_scroll_handle)
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .p_5()
+                                        .pr_6()
+                                        .text_color(rgb(p.text_primary))
+                                        .child(self.render_rich_markdown(SharedString::from(format!("file-md-preview-{rel}")), content.to_owned(), false, p, cx)),
                                 )
+                                .when_some(preview_scrollbar, |el, sb| el.child(sb))
                                 .into_any_element()
+                        } else {
+                            render_code_editor(mono_font)
                         }
                     }
+                    WorkspaceFileContentKind::Document => {
+                        let content = prev.text.as_deref().unwrap_or("");
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("file-preview-doc-scroll")
+                                    .track_scroll(&self.files_preview_scroll_handle)
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p_5()
+                                    .pr_6()
+                                    .text_color(rgb(p.text_primary))
+                                    .child(self.render_rich_markdown(SharedString::from(format!("file-doc-preview-{rel}")), content.to_owned(), false, p, cx)),
+                            )
+                            .when_some(preview_scrollbar, |el, sb| el.child(sb))
+                            .into_any_element()
+                    }
                     WorkspaceFileContentKind::Image => {
-                        if let Some(arc_img) = self.cached_file_image.clone() {
+                        if is_svg && show_md_source {
+                            render_code_editor(mono_font)
+                        } else if let Some(arc_img) = self.cached_file_image.clone() {
                             div()
+                                .relative()
                                 .flex_1()
                                 .min_h_0()
-                                .p_3()
                                 .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(img(arc_img).max_w_full().max_h(px(420.)).object_fit(ObjectFit::Contain))
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .id("file-preview-img-scroll")
+                                        .track_scroll(&self.files_preview_scroll_handle)
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .p_4()
+                                        .pr_6()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(img(arc_img).max_w_full().object_fit(ObjectFit::Contain)),
+                                )
+                                .when_some(preview_scrollbar, |el, sb| el.child(sb))
                                 .into_any_element()
                         } else {
                             div()
@@ -141,8 +208,11 @@ impl AkironMuxApp
                         .text_xs()
                         .text_color(rgb(p.text_secondary))
                         .child(match lang {
-                            Language::ZhCn => format!("二进制文件（{}）— 安全起见已禁用文本预览。", format_bytes(prev.size_bytes)),
-                            Language::English => format!("Binary file ({}) — text preview disabled for safety.", format_bytes(prev.size_bytes)),
+                            Language::ZhCn => format!("二进制文件（{}）— 安全起见已禁用文本预览，可点击右上角用系统默认应用打开。", format_bytes(prev.size_bytes)),
+                            Language::English => format!(
+                                "Binary file ({}) — text preview disabled; use Open to launch with system app.",
+                                format_bytes(prev.size_bytes)
+                            ),
                         })
                         .into_any_element(),
                     WorkspaceFileContentKind::TooLarge => div()
@@ -150,8 +220,8 @@ impl AkironMuxApp
                         .text_xs()
                         .text_color(rgb(p.text_secondary))
                         .child(match lang {
-                            Language::ZhCn => format!("文件超过 512 KB 预览上限（{}）。", format_bytes(prev.size_bytes)),
-                            Language::English => format!("File exceeds 512 KB preview limit ({}).", format_bytes(prev.size_bytes)),
+                            Language::ZhCn => format!("文件超过预览大小上限（{}）。", format_bytes(prev.size_bytes)),
+                            Language::English => format!("File exceeds preview size limit ({}).", format_bytes(prev.size_bytes)),
                         })
                         .into_any_element(),
                 };
@@ -181,13 +251,46 @@ impl AkironMuxApp
                                     .items_center()
                                     .gap_1p5()
                                     .child(lucide(IconName::FileText, 13., p.text_secondary))
+                                    .when(is_external, |el| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(rgb(p.inline_code_bg))
+                                                .text_size(px(10.))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child(match lang {
+                                                    Language::ZhCn => "外部",
+                                                    Language::English => "Ext",
+                                                }),
+                                        )
+                                    })
+                                    .when_some(doc_fmt, |el, fmt| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(rgb(p.inline_code_bg))
+                                                .text_size(px(10.))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child(fmt.to_ascii_uppercase()),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(p.text_primary))
                                             .truncate()
-                                            .child(format!("{} ({}L)", rel, prev.line_count)),
+                                            .child(if prev.line_count > 0 {
+                                                format!("{display_name} ({}L)", prev.line_count)
+                                            } else {
+                                                format!("{display_name} ({})", format_bytes(prev.size_bytes))
+                                            }),
                                     ),
                             )
                             .child(
@@ -196,8 +299,8 @@ impl AkironMuxApp
                                     .items_center()
                                     .gap_1()
                                     .flex_shrink_0()
-                                    // Markdown Preview / Source segmented toggle (`#5`)
-                                    .when(is_markdown, |el| {
+                                    // Markdown / SVG Preview vs Source segmented toggle (`#5`, `#13`)
+                                    .when(supports_source_toggle, |el| {
                                         el.child(
                                             div()
                                                 .flex()
@@ -295,6 +398,22 @@ impl AkironMuxApp
                                                     this.copy_to_clipboard(text_copy.clone(), copied_msg, cx);
                                                 }))
                                                 .child(lucide(IconName::Copy, 12., p.text_primary)),
+                                        )
+                                    })
+                                    .when_some(open_sys_path, |el, sys_path| {
+                                        el.child(
+                                            div()
+                                                .id("btn-file-open-system")
+                                                .p_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(rgb(p.border))
+                                                .hover(|s| s.bg(rgb(p.hover_bg)))
+                                                .on_click(cx.listener(move |_, _, _, _| {
+                                                    open_path_in_system_app(&sys_path);
+                                                }))
+                                                .child(lucide(IconName::ExternalLink, 12., p.text_primary)),
                                         )
                                     })
                                     .when(has_git_change, |el| {

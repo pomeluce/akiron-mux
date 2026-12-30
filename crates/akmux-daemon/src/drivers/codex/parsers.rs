@@ -267,3 +267,30 @@ pub(super) fn parse_codex_elicitation(params: &Value) -> (Vec<UserQuestionItem>,
     }
     (questions, field_types)
 }
+
+pub(super) fn build_codex_elicitation_response(response: QuestionResponse, field_types: &HashMap<String, String>) -> Value
+{
+    if response.cancelled {
+        return json!({ "action": "cancel", "content": Value::Null, "_meta": Value::Null });
+    }
+    let mut content = serde_json::Map::new();
+    for entry in response.answers {
+        let kind = field_types.get(&entry.question_id).map(String::as_str).unwrap_or("string");
+        let val = match kind {
+            "array" => json!(entry.answers),
+            "boolean" => {
+                let first = entry.answers.first().map(String::as_str).unwrap_or("");
+                json!(matches!(first.to_ascii_lowercase().as_str(), "true" | "yes" | "allow" | "是" | "确认"))
+            }
+            "number" | "integer" => entry
+                .answers
+                .first()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|n| json!(n))
+                .unwrap_or_else(|| json!(entry.answers.first().cloned().unwrap_or_default())),
+            _ => json!(entry.answers.first().cloned().unwrap_or_default()),
+        };
+        content.insert(entry.question_id, val);
+    }
+    json!({ "action": "accept", "content": Value::Object(content), "_meta": Value::Null })
+}

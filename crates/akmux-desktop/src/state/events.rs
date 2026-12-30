@@ -391,6 +391,11 @@ impl WorkspaceState
                     }
                 }
             }
+            RpcEvent::WorkspaceFilesChanged { cwd } => {
+                if self.active_cwd().as_deref() == Some(cwd.as_str()) {
+                    self.workspace_files_dirty = true;
+                }
+            }
         }
     }
 }

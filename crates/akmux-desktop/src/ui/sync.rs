@@ -119,12 +119,15 @@ impl AkironMuxApp
                 self.cached_timeline_blocks.clear();
                 self.cached_timeline_anchors.clear();
                 self.cached_timeline_key = None;
-                self.streaming_reveal.reset();
+                self.streaming_reveal.deactivate();
             }
             self.last_timeline_thread_id = None;
             self.last_timeline_block_count = 0;
             return;
         };
+        if self.streaming_reveal.active_thread_id() != Some(thread.summary.id.as_str()) {
+            self.streaming_reveal.snap_to_thread(&thread.summary.id, &thread.turns);
+        }
         let turns_sig = compute_turns_signature(&thread.turns);
         let reveal_sig = self.streaming_reveal.signature();
         let key = (thread.summary.id.clone(), turns_sig, reveal_sig, mode, lang);
@@ -271,6 +274,16 @@ impl AkironMuxApp
                     Some("image/webp") => ImageFormat::Webp,
                     Some("image/gif") => ImageFormat::Gif,
                     Some("image/svg+xml") => ImageFormat::Svg,
+                    Some("image/bmp") | Some("image/x-icon") => {
+                        if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                            let mut png_buf = std::io::Cursor::new(Vec::new());
+                            if dyn_img.write_to(&mut png_buf, image::ImageFormat::Png).is_ok() {
+                                self.cached_file_image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png_buf.into_inner())));
+                                return;
+                            }
+                        }
+                        ImageFormat::Png
+                    }
                     _ => ImageFormat::Png,
                 };
                 self.cached_file_image = Some(Arc::new(Image::from_bytes(fmt, bytes)));
@@ -290,7 +303,8 @@ impl AkironMuxApp
             }
             return;
         };
-        if preview.kind != WorkspaceFileContentKind::Text {
+        let is_svg_text = preview.kind == WorkspaceFileContentKind::Image && preview.mime_type.as_deref() == Some("image/svg+xml");
+        if preview.kind != WorkspaceFileContentKind::Text && !is_svg_text {
             if self.last_file_preview_code_key.take().is_some() {
                 self.file_preview_editor.update(cx, |ed, cx| {
                     ed.set_highlighter("plaintext", cx);

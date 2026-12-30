@@ -38,7 +38,8 @@ impl AkironMuxApp
                 if !*shift && !*secondary && this.try_accept_active_trigger_item(window, cx) {
                     return;
                 }
-                if !*shift && !*secondary && this.composer_input.read(cx).value().trim().is_empty() && this.try_confirm_floating_interaction_card(window, cx) {
+                // Approval / Question interaction cards always take priority over composer send (`#9`).
+                if !*shift && !*secondary && this.try_confirm_floating_interaction_card(window, cx) {
                     return;
                 }
                 let should_send = match this.state.preferences.send_shortcut {
@@ -424,7 +425,7 @@ impl AkironMuxApp
                         Some(t) => app.streaming_reveal.step_for_thread(&t.summary.id, &t.turns, reduce_motion),
                         None => {
                             let had = app.streaming_reveal.has_pending();
-                            app.streaming_reveal.reset();
+                            app.streaming_reveal.deactivate();
                             had
                         }
                     };
@@ -432,7 +433,7 @@ impl AkironMuxApp
                         Some(t) => app.side_chat_streaming_reveal.step_for_thread(&t.summary.id, &t.turns, reduce_motion),
                         None => {
                             let had = app.side_chat_streaming_reveal.has_pending();
-                            app.side_chat_streaming_reveal.reset();
+                            app.side_chat_streaming_reveal.deactivate();
                             had
                         }
                     };
@@ -452,13 +453,24 @@ impl AkironMuxApp
                             app.state.active_thread_needs_refresh = false;
                         }
                     }
+                    if ticks.is_multiple_of(slow_period) {
+                        app.ensure_official_quotas_loaded(cx);
+                    }
+                    let mut files_auto_refreshed = false;
+                    if app.state.workspace_files_dirty {
+                        app.state.workspace_files_dirty = false;
+                        if app.state.inspector_open && app.state.inspector_tab == InspectorTab::Files {
+                            app.state.refresh_open_workspace_files_preserving_state();
+                            files_auto_refreshed = true;
+                        }
+                    }
                     let pick_flash_tick = ticks.is_multiple_of(8)
                         && app
                             .state
                             .browser_last_picked_element
                             .as_ref()
                             .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(2400));
-                    if shm_frame_ready || minimap_tick || poll_events || reveal_tick || side_reveal_tick || qr_tick || pick_flash_tick {
+                    if shm_frame_ready || minimap_tick || poll_events || reveal_tick || side_reveal_tick || qr_tick || pick_flash_tick || files_auto_refreshed {
                         cx.notify();
                     }
                 });

@@ -168,6 +168,7 @@ async fn deleting_branched_thread_permanently_deletes_every_branch_native_sessio
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap()

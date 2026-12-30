@@ -117,10 +117,14 @@ impl AkironMuxApp
     {
         let lang = self.state.language;
         let ws = &self.state.host_workspace_settings;
-        let dl_dir_display = ws.browser_download_dir.as_deref().unwrap_or(match lang {
-            Language::ZhCn => "默认下载目录 (XDG Data)",
-            Language::English => "Default download folder (XDG Data)",
-        });
+        let dl_dir_display = ws
+            .browser_download_dir
+            .as_deref()
+            .or(self.state.browser_runtime_status.default_download_dir.as_deref())
+            .unwrap_or(match lang {
+                Language::ZhCn => "系统 XDG 默认下载目录",
+                Language::English => "System XDG default download directory",
+            });
 
         self.settings_card(p)
             .child(self.setting_row(

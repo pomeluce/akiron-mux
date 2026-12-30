@@ -9,8 +9,11 @@
 
 mod mapping;
 mod ops;
+pub(crate) mod quota;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use quota::{query_official_quotas, OfficialQuotaCache};
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

@@ -151,6 +151,10 @@ pub struct SendTurnParams
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub permission_mode: Option<ApprovalPermissionMode>,
+    /// When `true` and a turn is already active on this thread, immediately steer / interrupt-and-send
+    /// instead of appending to the pending queue.
+    #[serde(default)]
+    pub immediate: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

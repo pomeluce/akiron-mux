@@ -136,6 +136,7 @@ pub enum WorkspaceFileContentKind
     #[default]
     Text,
     Image,
+    Document,
     Binary,
     TooLarge,
 }
@@ -160,6 +161,15 @@ pub struct WorkspaceFilePreview
     pub mime_type: Option<String>,
     #[serde(default)]
     pub git_status: WorkspaceFileGitStatus,
+    /// `true` when loaded outside the active project/session directory via `ReadHostFile`.
+    #[serde(default)]
+    pub is_external: bool,
+    /// Canonical absolute host path when available (used for external display / Reveal / Open).
+    #[serde(default)]
+    pub full_path: Option<String>,
+    /// Document format label (e.g. `"docx"`, `"xlsx"`, `"pptx"`, `"odt"`, `"pdf"`, `"html"`).
+    #[serde(default)]
+    pub document_format: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

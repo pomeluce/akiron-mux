@@ -111,6 +111,7 @@ pub(super) fn handle_browser_and_plugin_request(data: &mut InMemoryHostData, now
             executable_path: None,
             source: None,
             error: None,
+            default_download_dir: Some("/home/user/Downloads".into()),
         })),
         RpcRequest::DownloadBrowserRuntime => Ok(RpcResponse::BrowserRuntimeStatus(BrowserRuntimeStatus {
             enabled: true,
@@ -121,6 +122,7 @@ pub(super) fn handle_browser_and_plugin_request(data: &mut InMemoryHostData, now
             executable_path: Some("/home/user/.local/share/akmux/cef-runtime/current".into()),
             source: Some("managed_cef".into()),
             error: None,
+            default_download_dir: Some("/home/user/Downloads".into()),
         })),
         RpcRequest::BrowserNewTab(BrowserNewTabParams { url, .. }) => {
             let mut sess = data.browser_session.clone().unwrap_or(BrowserSessionInfo {

@@ -359,6 +359,7 @@ async fn enabled_agents_gate_controls_history_threads_schedules_skills_models_an
                 model: None,
                 reasoning_effort: None,
                 permission_mode: None,
+                immediate: false,
             })))
             .await
             .unwrap_err()

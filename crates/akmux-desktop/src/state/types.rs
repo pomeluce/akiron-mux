@@ -23,7 +23,32 @@ pub enum ProjectSortMode
 {
     #[default]
     ByProject,
+    ByActivity,
     ByRecent,
+    Manual,
+}
+
+impl ProjectSortMode
+{
+    pub fn as_pref_key(self) -> &'static str
+    {
+        match self {
+            Self::ByProject => "by_project",
+            Self::ByActivity => "by_activity",
+            Self::ByRecent => "by_recent",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_pref_key(s: &str) -> Self
+    {
+        match s {
+            "by_activity" => Self::ByActivity,
+            "by_recent" => Self::ByRecent,
+            "manual" => Self::Manual,
+            _ => Self::ByProject,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,7 +56,65 @@ pub enum SessionSortMode
 {
     #[default]
     Recent,
+    Created,
     Name,
+    Manual,
+}
+
+impl SessionSortMode
+{
+    pub fn as_pref_key(self) -> &'static str
+    {
+        match self {
+            Self::Recent => "recent",
+            Self::Created => "created",
+            Self::Name => "name",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_pref_key(s: &str) -> Self
+    {
+        match s {
+            "created" => Self::Created,
+            "name" => Self::Name,
+            "manual" => Self::Manual,
+            _ => Self::Recent,
+        }
+    }
+}
+
+/// Official account quota panel state rendered above Settings in the left sidebar (`#1`).
+#[derive(Clone, Debug, Default)]
+pub struct OfficialQuotaState
+{
+    pub quotas: Vec<OfficialAccountQuotaDto>,
+    pub loading: bool,
+    pub expanded: bool,
+    pub fetched_host_id: Option<String>,
+}
+
+/// Persisted top-level sidebar folding & manual ordering state (`#5`, `#8`).
+#[derive(Clone, Debug)]
+pub struct SidebarOrderState
+{
+    pub sessions_expanded: bool,
+    pub projects_expanded: bool,
+    pub manual_session_order: Vec<String>,
+    pub manual_project_order: Vec<String>,
+}
+
+impl Default for SidebarOrderState
+{
+    fn default() -> Self
+    {
+        Self {
+            sessions_expanded: true,
+            projects_expanded: true,
+            manual_session_order: Vec::new(),
+            manual_project_order: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

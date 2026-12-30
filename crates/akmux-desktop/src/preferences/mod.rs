@@ -133,12 +133,30 @@ pub struct DesktopPreferences
     /// Project IDs expanded in the left sidebar (empty on first run => all projects start collapsed).
     #[serde(default)]
     pub sidebar_expanded_projects: Vec<String>,
+    /// Whether the top-level Sessions section is expanded in the left sidebar (expanded by default, `#8`).
+    #[serde(default = "default_true")]
+    pub sidebar_sessions_expanded: bool,
+    /// Whether the top-level Projects section is expanded in the left sidebar (expanded by default, `#8`).
+    #[serde(default = "default_true")]
+    pub sidebar_projects_expanded: bool,
     /// Whether the Discovered Native History section is expanded in the left sidebar (collapsed by default).
     #[serde(default)]
     pub sidebar_discovered_expanded: bool,
     /// Discovered Native History folder keys expanded in the left sidebar (collapsed by default).
     #[serde(default)]
     pub sidebar_expanded_discovered_groups: Vec<String>,
+    /// Persisted session list sort mode (`recent` | `created` | `name` | `manual`, `#5`).
+    #[serde(default)]
+    pub session_sort_mode: String,
+    /// Persisted project list sort mode (`by_project` | `by_activity` | `by_recent` | `manual`, `#5`).
+    #[serde(default)]
+    pub project_sort_mode: String,
+    /// Manual ordering of session thread IDs when `session_sort_mode == "manual"` (`#5`).
+    #[serde(default)]
+    pub manual_session_order: Vec<String>,
+    /// Manual ordering of project IDs when `project_sort_mode == "manual"` (`#5`).
+    #[serde(default)]
+    pub manual_project_order: Vec<String>,
     /// Persisted main desktop window size, position, and maximized state.
     #[serde(default)]
     pub window_bounds: Option<SavedWindowBounds>,
@@ -238,8 +256,14 @@ impl Default for DesktopPreferences
             inspector_width_px: default_inspector_width(),
             files_tree_width_px: default_files_tree_width(),
             sidebar_expanded_projects: Vec::new(),
+            sidebar_sessions_expanded: true,
+            sidebar_projects_expanded: true,
             sidebar_discovered_expanded: false,
             sidebar_expanded_discovered_groups: Vec::new(),
+            session_sort_mode: String::new(),
+            project_sort_mode: String::new(),
+            manual_session_order: Vec::new(),
+            manual_project_order: Vec::new(),
             window_bounds: None,
             enabled_wsl_distros: Vec::new(),
             last_active_host_id: None,

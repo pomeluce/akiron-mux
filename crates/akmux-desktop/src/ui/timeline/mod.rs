@@ -6,7 +6,7 @@ mod composer;
 mod minimap;
 mod welcome;
 
-pub(crate) use composer::{compact_single_line, localized_approval_resolution_label, ApprovalCardDraft, ComposerHistoryNavigator, QuestionCardDraft};
+pub(crate) use composer::{ApprovalCardDraft, ComposerHistoryNavigator, QuestionCardDraft};
 
 use akmux_protocol::*;
 use gpui_kit::assets::IconName;
@@ -472,6 +472,7 @@ impl AkironMuxApp
             });
 
         div()
+            .id("center-workspace-dropzone")
             .flex_1()
             .h_full()
             .min_h_0()
@@ -479,6 +480,10 @@ impl AkironMuxApp
             .flex()
             .flex_col()
             .bg(rgb(p.canvas_bg))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(rgb(p.accent_bg)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_paths_drop(paths, window, cx);
+            }))
             .child(header)
             .child(timeline_stage)
             .child(div().px_6().pb_4().child(self.render_composer(p, cx)))

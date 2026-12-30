@@ -150,6 +150,7 @@ async fn failed_session_start_rolls_back_turn_queue_and_staged_attachments_resol
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .is_err());
@@ -179,6 +180,7 @@ async fn failed_session_start_rolls_back_turn_queue_and_staged_attachments_resol
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         })))
         .await
         .unwrap();

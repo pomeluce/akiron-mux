@@ -71,6 +71,7 @@ async fn recall_queued_turns_atomically_prevents_execution_and_emits_queue_event
             model: None,
             reasoning_effort: None,
             permission_mode: None,
+            immediate: false,
         }))
     };
 

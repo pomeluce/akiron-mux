@@ -314,12 +314,41 @@ impl AkironMuxApp
                             .child(icons::lucide(IconName::ChevronDown, 12., p.text_secondary)),
                     ),
             )
-            // Right toolbar: [Progress Ring (only after chat starts)] + [Model ▾] + [Send/Stop] (`#3`)
+            // Right toolbar: [Expand/Collapse] + [Progress Ring (only after chat starts)] + [Model ▾] + [Send/Stop] (`#3`, `#20`)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1p5()
+                    .child(
+                        div()
+                            .id("btn-composer-expand")
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(if self.composer_expanded || self.composer_custom_height_px.is_some() {
+                                rgb(p.active_bg)
+                            } else {
+                                rgb(p.card_bg)
+                            })
+                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_composer_expanded(cx);
+                            }))
+                            .child(icons::lucide(
+                                if self.composer_expanded || self.composer_custom_height_px.is_some() {
+                                    IconName::Minimize2
+                                } else {
+                                    IconName::Maximize2
+                                },
+                                13.,
+                                p.text_secondary,
+                            )),
+                    )
                     .when_some(context_ring_el, |el, ring| el.child(ring))
                     .child(
                         div()

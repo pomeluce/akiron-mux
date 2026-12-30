@@ -418,12 +418,7 @@ impl AkironMuxApp
     pub(in crate::ui) fn submit_composer_from_ui_with_mode(&mut self, immediate: bool, window: &mut Window, cx: &mut Context<Self>)
     {
         let raw = self.composer_input.read(cx).value().to_string();
-        let has_attachments = !self.state.current_attachments().is_empty();
-        let has_browser_annos = match &self.state.active_thread {
-            Some(t) => self.state.drafts.get(&t.summary.id).is_some_and(|d| !d.browser_annotations.is_empty()),
-            None => !self.state.new_thread_draft.browser_annotations.is_empty(),
-        };
-        if raw.trim().is_empty() && !has_attachments && !has_browser_annos {
+        if !self.state.can_submit_composer(&raw) {
             return;
         }
         match self.state.submit_composer_input_with_mode(raw.clone(), immediate) {

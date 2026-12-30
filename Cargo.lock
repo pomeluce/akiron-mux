@@ -242,7 +242,6 @@ dependencies = [
  "cef-dll-sys",
  "clap",
  "libc",
- "serde",
  "serde_json",
  "tempfile",
 ]

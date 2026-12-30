@@ -11,7 +11,7 @@ use super::AkironMuxApp;
 use crate::browser_viewport::{bgra_bytes_to_render_image, decode_bytes_to_render_image, read_cef_shm_frame};
 use crate::i18n;
 use crate::theme::{self, NeutralPalette};
-use crate::timeline_model::extract_user_anchors;
+use crate::timeline_model::{compute_turns_signature, extract_user_anchors};
 use crate::tray::{DesktopTrayHandle, TrayMenuSnapshot, TrayRecentThread};
 
 impl AkironMuxApp
@@ -21,11 +21,28 @@ impl AkironMuxApp
     {
         let code_theme = self.state.preferences.code_block_theme;
         let reduce = self.state.preferences.effective_reduce_motion();
-        let custom_font = self.state.preferences.ui_font_family.trim().to_owned();
-        let mono_font = self.effective_code_font_family();
+        let custom_font_str = self.state.preferences.ui_font_family.trim();
+        let custom_code = self.state.preferences.code_font_family.trim();
+        let mono_font_str = if custom_code.is_empty() { self.resolved_mono_font.as_str() } else { custom_code };
         let code_px = u32::from(self.state.preferences.code_font_size_px);
         let contrast = self.state.preferences.contrast_level;
-        let key = (
+        if let Some((d, ct, r, bg, acc, con, cf, mf, cpx)) = self.last_theme_state.as_ref() {
+            if *d == p.is_dark
+                && *ct == code_theme
+                && *r == reduce
+                && *bg == p.canvas_bg
+                && *acc == p.accent_bg
+                && *con == contrast
+                && cf == custom_font_str
+                && mf == mono_font_str
+                && *cpx == code_px
+            {
+                return;
+            }
+        }
+        let custom_font = custom_font_str.to_owned();
+        let mono_font = mono_font_str.to_owned();
+        self.last_theme_state = Some((
             p.is_dark,
             code_theme,
             reduce,
@@ -35,11 +52,7 @@ impl AkironMuxApp
             custom_font.clone(),
             mono_font.clone(),
             code_px,
-        );
-        if self.last_theme_state.as_ref() == Some(&key) {
-            return;
-        }
-        self.last_theme_state = Some(key);
+        ));
         theme::apply_gpui_theme(
             p,
             code_theme,
@@ -54,11 +67,30 @@ impl AkironMuxApp
     pub(crate) fn set_tray_handle(&mut self, handle: DesktopTrayHandle)
     {
         self.tray_handle = handle;
+        self.last_tray_menu_sig = None;
         self.sync_tray_menu();
     }
 
-    pub(crate) fn sync_tray_menu(&self)
+    pub(crate) fn sync_tray_menu(&mut self)
     {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (self.state.language as u8).hash(&mut h);
+        self.state.enabled_agents.hash(&mut h);
+        self.state.threads.len().hash(&mut h);
+        for t in &self.state.threads {
+            t.archived.hash(&mut h);
+            t.agent.hash(&mut h);
+            t.id.hash(&mut h);
+            t.title.hash(&mut h);
+            t.updated_at.hash(&mut h);
+        }
+        let sig = h.finish();
+        if self.last_tray_menu_sig == Some(sig) {
+            return;
+        }
+        self.last_tray_menu_sig = Some(sig);
+
         let mut sorted: Vec<&ThreadSummary> = self.state.threads.iter().filter(|t| !t.archived && self.state.enabled_agents.contains(&t.agent)).collect();
         sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         let recent_threads = sorted
@@ -332,110 +364,6 @@ impl AkironMuxApp
             ed.set_value(text_owned, window, cx);
         });
     }
-}
-
-fn compute_turns_signature(turns: &[Turn]) -> u64
-{
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    turns.len().hash(&mut h);
-    for turn in turns {
-        turn.id.hash(&mut h);
-        turn.parent_turn_id.hash(&mut h);
-        if let Some(ref bi) = turn.branch_info {
-            1u8.hash(&mut h);
-            bi.sibling_index.hash(&mut h);
-            bi.sibling_count.hash(&mut h);
-            bi.prev_turn_id.hash(&mut h);
-            bi.next_turn_id.hash(&mut h);
-        } else {
-            0u8.hash(&mut h);
-        }
-        (turn.status as u8).hash(&mut h);
-        turn.error.hash(&mut h);
-        turn.items.len().hash(&mut h);
-        for item in &turn.items {
-            item.id().hash(&mut h);
-            match item {
-                CanonicalTimelineItem::UserMessage {
-                    text,
-                    attachments,
-                    browser_annotations,
-                    ..
-                } => {
-                    1u8.hash(&mut h);
-                    text.len().hash(&mut h);
-                    attachments.len().hash(&mut h);
-                    browser_annotations.len().hash(&mut h);
-                }
-                CanonicalTimelineItem::Reasoning { summary, content_markdown, .. } => {
-                    2u8.hash(&mut h);
-                    summary.len().hash(&mut h);
-                    content_markdown.len().hash(&mut h);
-                }
-                CanonicalTimelineItem::AssistantMarkdown { markdown, .. } => {
-                    3u8.hash(&mut h);
-                    markdown.len().hash(&mut h);
-                }
-                CanonicalTimelineItem::ToolCall { status, output, duration_ms, .. } => {
-                    4u8.hash(&mut h);
-                    (*status as u8).hash(&mut h);
-                    output.len().hash(&mut h);
-                    duration_ms.hash(&mut h);
-                }
-                CanonicalTimelineItem::FileDiff { path, additions, deletions, .. } => {
-                    5u8.hash(&mut h);
-                    path.hash(&mut h);
-                    additions.hash(&mut h);
-                    deletions.hash(&mut h);
-                }
-                CanonicalTimelineItem::ApprovalRequest { resolution, .. } => {
-                    6u8.hash(&mut h);
-                    resolution.is_some().hash(&mut h);
-                }
-                CanonicalTimelineItem::SubagentRun { status, summary, .. } => {
-                    7u8.hash(&mut h);
-                    (*status as u8).hash(&mut h);
-                    summary.len().hash(&mut h);
-                }
-                CanonicalTimelineItem::BrowserSnapshot { url, console_errors_count, .. } => {
-                    8u8.hash(&mut h);
-                    url.len().hash(&mut h);
-                    console_errors_count.hash(&mut h);
-                }
-                CanonicalTimelineItem::SystemNotice { level, message, .. } => {
-                    9u8.hash(&mut h);
-                    (*level as u8).hash(&mut h);
-                    message.len().hash(&mut h);
-                }
-                CanonicalTimelineItem::ContextCompaction {
-                    status,
-                    tokens_before,
-                    tokens_after,
-                    error,
-                    ..
-                } => {
-                    10u8.hash(&mut h);
-                    (*status as u8).hash(&mut h);
-                    tokens_before.hash(&mut h);
-                    tokens_after.hash(&mut h);
-                    error.hash(&mut h);
-                }
-                CanonicalTimelineItem::UserQuestionRequest {
-                    question_request_id,
-                    questions,
-                    resolution,
-                    ..
-                } => {
-                    11u8.hash(&mut h);
-                    question_request_id.hash(&mut h);
-                    questions.len().hash(&mut h);
-                    resolution.hash(&mut h);
-                }
-            }
-        }
-    }
-    h.finish()
 }
 
 fn normalize_diff_rel_path(raw: &str) -> String

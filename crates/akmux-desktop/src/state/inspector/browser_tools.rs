@@ -204,11 +204,7 @@ impl WorkspaceState
             screenshot_ref: None,
             styles: pick.styles.clone(),
         };
-        if let Some(tid) = self.active_thread.as_ref().map(|t| t.summary.id.clone()) {
-            self.drafts.entry(tid).or_default().browser_annotations.push(anno);
-        } else {
-            self.new_thread_draft.browser_annotations.push(anno);
-        }
+        self.push_composer_browser_annotation(anno);
         self.browser_pick_mode = false;
         self.browser_hovered_element = None;
         self.browser_last_picked_element = Some((pick.clone(), std::time::Instant::now()));

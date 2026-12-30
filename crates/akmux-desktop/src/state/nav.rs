@@ -71,7 +71,7 @@ impl WorkspaceState
         self.toasts.clear();
     }
 
-    pub(in crate::state) fn record_error<T>(&mut self, result: Result<T, RpcError>) -> Result<T, RpcError>
+    pub(crate) fn record_error<T>(&mut self, result: Result<T, RpcError>) -> Result<T, RpcError>
     {
         if let Err(ref err) = result {
             let msg = format_concise_rpc_error(err, self.language);

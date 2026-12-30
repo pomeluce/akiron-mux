@@ -43,7 +43,7 @@ impl DaemonEngine
                 let eng = self.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-                    eng.request_shutdown();
+                    eng.shutdown_gracefully().await;
                 });
                 Ok(RpcResponse::Ok)
             }

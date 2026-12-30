@@ -14,6 +14,7 @@ mod threads;
 
 pub use branches::{EditBranchContext, MAIN_BRANCH_ID};
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -114,10 +115,13 @@ pub struct NativeHistoryIndexRow
     pub native_archived: Option<bool>,
 }
 
+type ScheduleSummaryMap = HashMap<ThreadId, (u32, Option<String>)>;
+
 #[derive(Clone)]
 pub struct DaemonStorage
 {
     conn: Arc<Mutex<Connection>>,
+    schedule_summary_cache: Arc<Mutex<Option<ScheduleSummaryMap>>>,
 }
 
 impl DaemonStorage
@@ -128,7 +132,10 @@ impl DaemonStorage
             std::fs::create_dir_all(parent).map_err(|e| StorageError::Invalid(format!("cannot create db dir: {e}")))?;
         }
         let conn = Connection::open(path)?;
-        let storage = Self { conn: Arc::new(Mutex::new(conn)) };
+        let storage = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            schedule_summary_cache: Arc::new(Mutex::new(None)),
+        };
         storage.configure_and_migrate()?;
         Ok(storage)
     }
@@ -136,7 +143,10 @@ impl DaemonStorage
     pub fn open_in_memory() -> StorageResult<Self>
     {
         let conn = Connection::open_in_memory()?;
-        let storage = Self { conn: Arc::new(Mutex::new(conn)) };
+        let storage = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            schedule_summary_cache: Arc::new(Mutex::new(None)),
+        };
         storage.configure_and_migrate()?;
         Ok(storage)
     }

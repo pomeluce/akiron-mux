@@ -220,3 +220,120 @@ async fn recall_queued_turns_atomically_prevents_execution_and_emits_queue_event
     }
     assert!(saw_queue_updated, "daemon must publish ThreadQueueUpdated events");
 }
+
+#[tokio::test]
+async fn send_queued_turn_now_promotes_and_dispatches_ahead_of_other_queued_turns()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let codex_spawns = Arc::new(AtomicUsize::new(0));
+    let mut drivers: HashMap<AgentKind, Arc<dyn AgentDriver>> = HashMap::new();
+    drivers.insert(
+        AgentKind::Codex,
+        Arc::new(FakeDriver {
+            agent: AgentKind::Codex,
+            spawn_count: codex_spawns,
+            require_approval: true,
+            crash_on_turn: false,
+        }),
+    );
+    let engine = DaemonEngine::with_drivers_for_test(
+        "local",
+        dir.path().join("sessions"),
+        NativeHistoryRoots {
+            codex_home: dir.path().join(".codex"),
+            agy_home: dir.path().join(".agy"),
+            pi_home: dir.path().join(".pi/agent"),
+        },
+        None,
+        drivers,
+    );
+    let thread = match engine
+        .handle_rpc(RpcRequest::CreateThread(Box::new(CreateThreadParams {
+            agent: AgentKind::Codex,
+            title: Some("Steer now test".into()),
+            space: ThreadSpace::Session,
+            group_id: None,
+            project_id: None,
+            create_subdir: true,
+            use_worktree: false,
+            worktree_branch: None,
+            model: None,
+            reasoning_effort: None,
+            permission_mode: None,
+        })))
+        .await
+        .unwrap()
+    {
+        RpcResponse::Thread(t) => *t,
+        other => panic!("unexpected: {other:?}"),
+    };
+    let tid = thread.summary.id;
+    let send = |text: &str| {
+        RpcRequest::SendTurn(Box::new(SendTurnParams {
+            thread_id: tid.clone(),
+            text: text.into(),
+            attachment_ids: vec![],
+            browser_annotations: vec![],
+            model: None,
+            reasoning_effort: None,
+            permission_mode: None,
+            immediate: false,
+        }))
+    };
+
+    let _t1 = engine.handle_rpc(send("First active")).await.unwrap();
+    let t2_id = match engine.handle_rpc(send("Normal queued")).await.unwrap() {
+        RpcResponse::TurnQueued { turn_id, .. } => turn_id,
+        other => panic!("unexpected: {other:?}"),
+    };
+    let t3_id = match engine.handle_rpc(send("Urgent steer")).await.unwrap() {
+        RpcResponse::TurnQueued { turn_id, .. } => turn_id,
+        other => panic!("unexpected: {other:?}"),
+    };
+
+    wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t) if t.summary.attention == AttentionState::Interaction && t.queued_turn_count == 2 => Some(()),
+                _ => None,
+            }
+        },
+        "Turn 1 waiting with 2 queued turns",
+    )
+    .await;
+
+    // Immediately promote t3 ahead of t2 (FakeDriver doesn't implement native steer -> cancels t1 & runs t3 next).
+    engine
+        .handle_rpc(RpcRequest::SendQueuedTurnNow {
+            thread_id: tid.clone(),
+            turn_id: Some(t3_id.clone()),
+        })
+        .await
+        .unwrap();
+
+    let apr_t3 = format!("apr-{t3_id}");
+    let after_promote = wait_until(
+        Duration::from_secs(5),
+        || async {
+            match engine.handle_rpc(RpcRequest::GetThread { thread_id: tid.clone() }).await.ok()? {
+                RpcResponse::Thread(t)
+                    if t.turns.iter().any(|turn| {
+                        turn.id == t3_id
+                            && turn
+                                .items
+                                .iter()
+                                .any(|it| matches!(it, CanonicalTimelineItem::ApprovalRequest { approval_id, resolution: None, .. } if approval_id == &apr_t3))
+                    }) =>
+                {
+                    Some(*t)
+                }
+                _ => None,
+            }
+        },
+        "Promoted turn t3 started ahead of t2",
+    )
+    .await;
+    assert_eq!(after_promote.queued_turns.len(), 1);
+    assert_eq!(after_promote.queued_turns[0].turn_id, t2_id);
+}

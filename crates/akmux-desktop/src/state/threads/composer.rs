@@ -2,7 +2,7 @@
 
 use akmux_protocol::*;
 
-use crate::composer_triggers::{assemble_prompt_with_mentions, ComposerMentionChip, ComposerMentionKind};
+use crate::composer_triggers::{assemble_prompt_with_mentions, ComposerMentionKind};
 use crate::state::{ComposerSubmitOutcome, InspectorTab, ShellMode, ToastLevel, WorkspaceState};
 
 impl WorkspaceState
@@ -34,56 +34,6 @@ impl WorkspaceState
         }
     }
 
-    pub fn save_composer_text(&mut self, text: String)
-    {
-        if let Some(active) = &self.active_thread {
-            self.drafts.entry(active.summary.id.clone()).or_default().text = text;
-        } else {
-            self.new_thread_draft.text = text;
-        }
-    }
-
-    pub fn current_composer_text(&self) -> String
-    {
-        if let Some(active) = &self.active_thread {
-            self.drafts.get(&active.summary.id).map(|d| d.text.clone()).unwrap_or_default()
-        } else {
-            self.new_thread_draft.text.clone()
-        }
-    }
-
-    pub fn current_mentions(&self) -> &[ComposerMentionChip]
-    {
-        if let Some(active) = &self.active_thread {
-            self.drafts.get(&active.summary.id).map(|d| d.mentions.as_slice()).unwrap_or(&[])
-        } else {
-            &self.new_thread_draft.mentions
-        }
-    }
-
-    pub fn add_composer_mention(&mut self, chip: ComposerMentionChip)
-    {
-        let list = if let Some(active) = &self.active_thread {
-            &mut self.drafts.entry(active.summary.id.clone()).or_default().mentions
-        } else {
-            &mut self.new_thread_draft.mentions
-        };
-        if !list.iter().any(|c| c.kind == chip.kind) {
-            list.push(chip);
-        }
-    }
-
-    pub fn remove_composer_mention(&mut self, chip_id: &str)
-    {
-        if let Some(active) = &self.active_thread {
-            if let Some(d) = self.drafts.get_mut(&active.summary.id) {
-                d.mentions.retain(|c| c.id != chip_id);
-            }
-        } else {
-            self.new_thread_draft.mentions.retain(|c| c.id != chip_id);
-        }
-    }
-
     /// Unified Composer submit handler (`SB-03`, `CP-03`, `CP-04`, `CP-10`, `D5`):
     /// - Executes local workspace & ephemeral control commands (`/files`, `/diff`, `/browser`,
     ///   `/new`, `/fork`, `/schedule`, `/clear`, `/model`, `/thinking`, `/name`) without polluting chat bubbles
@@ -96,15 +46,10 @@ impl WorkspaceState
 
     pub fn submit_composer_input_with_mode(&mut self, raw_text: String, immediate: bool) -> Result<ComposerSubmitOutcome, RpcError>
     {
-        let trimmed = raw_text.trim();
-        let has_attachments = !self.current_attachments().is_empty();
-        let has_browser_annos = match &self.active_thread {
-            Some(t) => self.drafts.get(&t.summary.id).is_some_and(|d| !d.browser_annotations.is_empty()),
-            None => !self.new_thread_draft.browser_annotations.is_empty(),
-        };
-        if trimmed.is_empty() && !has_attachments && !has_browser_annos {
+        if !self.can_submit_composer(&raw_text) {
             return Ok(ComposerSubmitOutcome::Empty);
         }
+        let trimmed = raw_text.trim();
         if let Some(cmd_rest) = trimmed.strip_prefix('/') {
             let mut parts = cmd_rest.splitn(2, char::is_whitespace);
             let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -234,22 +179,14 @@ impl WorkspaceState
                 draft.thinking,
             )?;
             created_fresh_thread_id = Some(created.summary.id.clone());
-            let td = self.drafts.entry(created.summary.id.clone()).or_default();
-            td.mentions = std::mem::take(&mut self.new_thread_draft.mentions);
-            td.attachments = std::mem::take(&mut self.new_thread_draft.attachments);
-            td.browser_annotations = std::mem::take(&mut self.new_thread_draft.browser_annotations);
+            self.promote_new_draft_payload_to_thread(&created.summary.id);
         }
 
         if let Err(err) = self.send_turn_with_mode(raw_text, immediate) {
             // If sending the very first message fails before a real CLI session exists,
             // clean up the just-created empty thread so no orphan `"New ... Thread"` remains!
             if let Some(tid) = created_fresh_thread_id {
-                if let Some(draft) = self.drafts.remove(&tid) {
-                    self.new_thread_draft.text = draft.text;
-                    self.new_thread_draft.mentions = draft.mentions;
-                    self.new_thread_draft.attachments = draft.attachments;
-                    self.new_thread_draft.browser_annotations = draft.browser_annotations;
-                }
+                self.rollback_failed_new_thread_draft(&tid);
                 let _ = self.delete_thread_with_mode(&tid, false);
             }
             return Err(err);

@@ -118,11 +118,7 @@ impl AkironMuxApp
                             this.switch_to_new_draft(ThreadSpace::Session, None, None, window, cx);
                         }
                         None => {
-                            this.state.new_thread_draft.space = ThreadSpace::Session;
-                            this.state.new_thread_draft.group_id = None;
-                            this.state.new_thread_draft.project_id = None;
-                            this.state.new_thread_draft.use_worktree = false;
-                            this.state.prune_session_disallowed_right_tabs();
+                            this.state.set_new_draft_session_space(None);
                         }
                     }
                     this.active_overlay = ActiveOverlay::None;
@@ -147,11 +143,7 @@ impl AkironMuxApp
                             this.switch_to_new_draft(ThreadSpace::Session, Some(gid.clone()), None, window, cx);
                         }
                         None => {
-                            this.state.new_thread_draft.space = ThreadSpace::Session;
-                            this.state.new_thread_draft.group_id = Some(gid.clone());
-                            this.state.new_thread_draft.project_id = None;
-                            this.state.new_thread_draft.use_worktree = false;
-                            this.state.prune_session_disallowed_right_tabs();
+                            this.state.set_new_draft_session_space(Some(gid.clone()));
                         }
                     }
                     this.active_overlay = ActiveOverlay::None;

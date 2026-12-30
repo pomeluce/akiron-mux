@@ -79,8 +79,8 @@ impl DaemonEngine
 
     pub(crate) fn decorate_live_summaries(&self, summaries: &mut [ThreadSummary])
     {
-        // Always read SQLite before acquiring `live_threads` to keep lock ordering strictly acyclic.
-        let tasks = self.storage.list_scheduled_tasks().unwrap_or_default();
+        // Always read schedule summaries before acquiring `live_threads` to keep lock ordering strictly acyclic.
+        let schedule_map = self.storage.list_thread_schedule_summaries().unwrap_or_default();
         let Ok(live) = self.live_threads.lock() else {
             return;
         };
@@ -91,12 +91,48 @@ impl DaemonEngine
                 s.pending_interaction = st.attention.pending_interaction();
                 s.active_turn_status = st.active_turn.as_ref().map(|t| t.status);
             }
-            let bound: Vec<&ScheduledTask> = tasks
-                .iter()
-                .filter(|t| matches!(&t.target, ScheduleExecutionTarget::ThreadBound { thread_id, .. } if thread_id == &s.id))
-                .collect();
-            s.scheduled_task_count = bound.len() as u32;
-            s.next_schedule_run_at = bound.iter().filter_map(|t| t.next_run_at.clone()).min();
+            if let Some((count, next_run)) = schedule_map.get(&s.id) {
+                s.scheduled_task_count = *count;
+                s.next_schedule_run_at = next_run.clone();
+            } else {
+                s.scheduled_task_count = 0;
+                s.next_schedule_run_at = None;
+            }
+        }
+    }
+
+    /// Unified per-thread runtime teardown: closes live driver session, unregisters & drops
+    /// scoped MCP servers, and optionally clears thread MCP policy (`A4`).
+    pub(crate) async fn teardown_thread_runtime(&self, thread_id: &str, clear_policy: bool)
+    {
+        let session = self.live_threads.lock().ok().and_then(|mut m| m.remove(thread_id)).and_then(|s| s.session);
+        if let Some(sess) = session {
+            let _ = sess.close().await;
+        }
+        self.cleanup_thread_mcp_servers(thread_id);
+        if clear_policy {
+            if let Ok(mut policies) = self.thread_mcp_policies.lock() {
+                policies.remove(thread_id);
+            }
+        }
+    }
+
+    /// Persists a turn and logs any SQLite error instead of silently discarding it (`L10`).
+    pub(crate) fn save_turn_logged(&self, thread_id: &str, turn: &Turn)
+    {
+        if let Err(err) = self.storage.save_turn(thread_id, turn) {
+            eprintln!("akmuxd: failed to persist turn {} on thread {thread_id}: {err}", turn.id);
+        }
+    }
+
+    pub(crate) fn cleanup_all_mcp_servers(&self)
+    {
+        let all: Vec<Vec<crate::mcp::LocalMcpHttpServer>> = self.active_mcp_servers.lock().ok().map(|mut m| m.drain().map(|(_, v)| v).collect()).unwrap_or_default();
+        for servers in all {
+            for srv in servers {
+                self.browser.unregister_internal_port(srv.port());
+                drop(srv);
+            }
         }
     }
 

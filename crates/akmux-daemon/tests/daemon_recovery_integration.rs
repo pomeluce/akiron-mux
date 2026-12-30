@@ -17,6 +17,7 @@ struct FlakyStartDriver
 {
     fail_first: Arc<std::sync::atomic::AtomicBool>,
     seen_attachments: Arc<Mutex<Vec<AttachmentRef>>>,
+    session_closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AgentDriver for FlakyStartDriver
@@ -30,11 +31,12 @@ impl AgentDriver for FlakyStartDriver
     {
         let should_fail = self.fail_first.swap(false, Ordering::SeqCst);
         let seen = self.seen_attachments.clone();
+        let closed = self.session_closed.clone();
         Box::pin(async move {
             if should_fail {
                 return Err(DriverError::Io("transient spawn error".into()));
             }
-            Ok(Arc::new(RecordingSession { events, seen }) as Arc<dyn DriverSession>)
+            Ok(Arc::new(RecordingSession { events, seen, closed }) as Arc<dyn DriverSession>)
         })
     }
 
@@ -53,6 +55,7 @@ struct RecordingSession
 {
     events: mpsc::UnboundedSender<DriverEvent>,
     seen: Arc<Mutex<Vec<AttachmentRef>>>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DriverSession for RecordingSession
@@ -88,6 +91,7 @@ impl DriverSession for RecordingSession
 
     fn close(&self) -> BoxFuture<'_, Result<(), DriverError>>
     {
+        self.closed.store(true, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
 }
@@ -99,12 +103,14 @@ async fn failed_session_start_rolls_back_turn_queue_and_staged_attachments_resol
 
     let dir = tempfile::tempdir().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let session_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut drivers: HashMap<AgentKind, Arc<dyn AgentDriver>> = HashMap::new();
     drivers.insert(
         AgentKind::Codex,
         Arc::new(FlakyStartDriver {
             fail_first: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             seen_attachments: seen.clone(),
+            session_closed: session_closed.clone(),
         }),
     );
     let engine = DaemonEngine::with_drivers_for_test(
@@ -206,4 +212,9 @@ async fn failed_session_start_rolls_back_turn_queue_and_staged_attachments_resol
     assert_eq!(recorded[0].id, "att-design");
     assert_eq!(recorded[0].mime_type, "text/markdown");
     assert!(!recorded[0].sha256.is_empty());
+
+    // Graceful daemon shutdown MUST close all live DriverSessions cleanly (`L1`).
+    assert!(!session_closed.load(Ordering::SeqCst));
+    engine.shutdown_gracefully().await;
+    assert!(session_closed.load(Ordering::SeqCst));
 }

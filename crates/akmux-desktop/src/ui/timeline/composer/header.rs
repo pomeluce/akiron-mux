@@ -1,6 +1,6 @@
 //! Composer upper overlays: multi-trigger popup, attachment/annotation chips bar, and blank-draft Host/Space shelf (`#3`, `5`).
 
-use akmux_protocol::{BrowserAnnotation, ThreadSpace};
+use akmux_protocol::ThreadSpace;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -120,7 +120,6 @@ impl AkironMuxApp
     /// Browser element annotations & non-inline attachment chips (`P1-7`: keep WorkspaceFile chips visible if not already typed inline).
     pub(in crate::ui) fn render_composer_chips_bar(&self, p: NeutralPalette, cx: &mut Context<Self>) -> Option<Div>
     {
-        let active_thread = self.state.active_thread.as_ref();
         let cur_composer_val = self.composer_input.read(cx).value().to_string();
         let mentions: Vec<&ComposerMentionChip> = self
             .state
@@ -133,10 +132,7 @@ impl AkironMuxApp
             })
             .collect();
         let attachments = self.state.current_attachments();
-        let browser_annos: &[BrowserAnnotation] = match active_thread {
-            Some(t) => self.state.drafts.get(&t.summary.id).map(|d| d.browser_annotations.as_slice()).unwrap_or(&[]),
-            None => &self.state.new_thread_draft.browser_annotations,
-        };
+        let browser_annos = self.state.current_browser_annotations();
         if mentions.is_empty() && attachments.is_empty() && browser_annos.is_empty() {
             return None;
         }
@@ -228,15 +224,7 @@ impl AkironMuxApp
                             .id(SharedString::from(format!("rm-anno-{idx}")))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(t) = &this.state.active_thread {
-                                    if let Some(d) = this.state.drafts.get_mut(&t.summary.id) {
-                                        if idx < d.browser_annotations.len() {
-                                            d.browser_annotations.remove(idx);
-                                        }
-                                    }
-                                } else if idx < this.state.new_thread_draft.browser_annotations.len() {
-                                    this.state.new_thread_draft.browser_annotations.remove(idx);
-                                }
+                                this.state.remove_composer_browser_annotation(idx);
                                 cx.notify();
                             }))
                             .child(icons::lucide(IconName::X, 11., p.text_secondary)),

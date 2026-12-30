@@ -1,5 +1,7 @@
 //! SQLite storage operations for Scheduled Tasks, Schedule Runs, Authorized Devices, and Push Targets.
 
+use std::collections::HashMap;
+
 use akmux_protocol::*;
 use rusqlite::{params, OptionalExtension};
 
@@ -7,6 +9,42 @@ use super::{DaemonStorage, StorageError, StorageResult};
 
 impl DaemonStorage
 {
+    pub(super) fn invalidate_schedule_summary_cache(&self)
+    {
+        if let Ok(mut guard) = self.schedule_summary_cache.lock() {
+            *guard = None;
+        }
+    }
+
+    /// Cached thread-bound scheduled-task counts & earliest next run timestamps (`L4`).
+    /// Eliminates per-event full SQLite table scans in `decorate_live_summaries`.
+    pub fn list_thread_schedule_summaries(&self) -> StorageResult<HashMap<ThreadId, (u32, Option<String>)>>
+    {
+        if let Ok(guard) = self.schedule_summary_cache.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+        let tasks = self.list_scheduled_tasks()?;
+        let mut map: HashMap<ThreadId, (u32, Option<String>)> = HashMap::new();
+        for task in tasks {
+            if let ScheduleExecutionTarget::ThreadBound { thread_id, .. } = task.target {
+                let entry = map.entry(thread_id).or_insert((0, None));
+                entry.0 = entry.0.saturating_add(1);
+                if let Some(next_at) = task.next_run_at {
+                    let replace = entry.1.as_ref().is_none_or(|cur| next_at < *cur);
+                    if replace {
+                        entry.1 = Some(next_at);
+                    }
+                }
+            }
+        }
+        if let Ok(mut guard) = self.schedule_summary_cache.lock() {
+            *guard = Some(map.clone());
+        }
+        Ok(map)
+    }
+
     pub fn save_scheduled_task(&self, task: &ScheduledTask) -> StorageResult<()>
     {
         let conn = self.lock()?;
@@ -16,6 +54,8 @@ impl DaemonStorage
              ON CONFLICT(id) DO UPDATE SET json_data = excluded.json_data, updated_at = excluded.updated_at",
             params![task.id, data, task.updated_at],
         )?;
+        drop(conn);
+        self.invalidate_schedule_summary_cache();
         Ok(())
     }
 
@@ -39,6 +79,8 @@ impl DaemonStorage
         if changed == 0 {
             return Err(StorageError::NotFound(format!("scheduled task {task_id}")));
         }
+        drop(conn);
+        self.invalidate_schedule_summary_cache();
         Ok(())
     }
 

@@ -139,6 +139,7 @@ impl AkironMuxApp
             editing_message_target: None,
             _subscriptions: Vec::new(),
             last_theme_state: None,
+            last_tray_menu_sig: None,
             last_translucent_sidebar: None,
             is_window_maximized: window.is_maximized(),
             last_language: lang,

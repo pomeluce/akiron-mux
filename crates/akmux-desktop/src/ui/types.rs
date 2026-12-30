@@ -57,6 +57,7 @@ pub struct AkironMuxApp
 
     // Theme synchronization cache & system font catalog (`D1`, `D11`, `#13`, `#24`)
     pub(in crate::ui) last_theme_state: Option<ThemeSyncKey>,
+    pub(in crate::ui) last_tray_menu_sig: Option<u64>,
     pub(in crate::ui) last_translucent_sidebar: Option<(bool, bool)>,
     pub(in crate::ui) is_window_maximized: bool,
     pub(in crate::ui) last_language: i18n::Language,

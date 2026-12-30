@@ -314,7 +314,7 @@ impl HostClient for DirectOrRelayE2eeHostAdapter
 {
     fn host_info(&self) -> HostInfo
     {
-        self.info.lock().unwrap().clone()
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn call(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>

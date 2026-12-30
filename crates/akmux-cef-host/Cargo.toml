@@ -13,7 +13,6 @@ path = "src/main.rs"
 # across Linux/macOS/Windows with ZERO compile-time CEF download and ZERO link-time -lcef.
 cef-dll-sys = { version = "158.1.1", default-features = false, features = ["dox"] }
 clap = { version = "4", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]

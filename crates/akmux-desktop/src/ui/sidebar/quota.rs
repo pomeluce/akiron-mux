@@ -46,35 +46,20 @@ impl AkironMuxApp
         let host_id = self.state.active_host_id.clone();
         self.state.official_quota.loading = true;
         self.state.official_quota.fetched_host_id = Some(host_id.clone());
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let res = client.call(RpcRequest::QueryOfficialQuotas { force_refresh });
-            let _ = tx.send(res);
-        });
-        cx.spawn(async move |weak, cx| loop {
-            cx.background_executor().timer(std::time::Duration::from_millis(60)).await;
-            match rx.try_recv() {
-                Ok(res) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        if this.state.active_host_id == host_id {
-                            this.state.official_quota.loading = false;
-                            if let Ok(RpcResponse::OfficialQuotas(list)) = res {
-                                this.state.official_quota.quotas = list;
-                            }
-                            cx.notify();
-                        }
-                    });
-                    return;
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { client.call(RpcRequest::QueryOfficialQuotas { force_refresh }) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.state.active_host_id == host_id {
+                    this.state.official_quota.loading = false;
+                    if let Ok(RpcResponse::OfficialQuotas(list)) = res {
+                        this.state.official_quota.quotas = list;
+                    }
+                    cx.notify();
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => continue,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.state.official_quota.loading = false;
-                        cx.notify();
-                    });
-                    return;
-                }
-            }
+            });
         })
         .detach();
     }

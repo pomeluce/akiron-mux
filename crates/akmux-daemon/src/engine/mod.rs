@@ -195,7 +195,40 @@ impl DaemonEngine
     {
         self.terminals.close_all();
         self.browser.close_all_sessions();
+        self.cleanup_all_mcp_servers();
+        let sessions = self.drain_live_sessions();
+        if !sessions.is_empty() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    for sess in sessions {
+                        let _ = sess.close().await;
+                    }
+                });
+            }
+        }
         let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Gracefully shuts down all live agent CLI sessions, MCP servers, terminals, and browser
+    /// sessions before stopping the daemon loop (`L1`).
+    pub async fn shutdown_gracefully(&self)
+    {
+        self.terminals.close_all();
+        self.browser.close_all_sessions();
+        self.cleanup_all_mcp_servers();
+        for sess in self.drain_live_sessions() {
+            let _ = sess.close().await;
+        }
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    fn drain_live_sessions(&self) -> Vec<Arc<dyn DriverSession>>
+    {
+        self.live_threads
+            .lock()
+            .ok()
+            .map(|mut map| map.drain().filter_map(|(_, st)| st.session).collect())
+            .unwrap_or_default()
     }
 
     pub fn subscribe_shutdown(&self) -> tokio::sync::watch::Receiver<bool>

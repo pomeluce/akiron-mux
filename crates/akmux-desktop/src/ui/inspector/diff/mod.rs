@@ -148,7 +148,7 @@ impl AkironMuxApp
                             .border_color(rgb(p.secondary_btn_border))
                             .hover(|s| s.bg(rgb(p.secondary_btn_hover)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.state.refresh_active_diff();
+                                this.spawn_refresh_active_diff_async(cx);
                                 cx.notify();
                             }))
                             .child(lucide(IconName::RotateCw, 12., p.secondary_btn_fg)),

@@ -74,7 +74,7 @@ impl DaemonEngine
             });
         }
         if let Some(ref turn) = finished_turn {
-            let _ = self.storage.save_turn(thread_id, turn);
+            self.save_turn_logged(thread_id, turn);
         }
         // Publish TurnFinished + AttentionChanged + ThreadUpdated IMMEDIATELY so sidebar badges
         // never lag behind slow post-turn context usage RPCs or git diff snapshotting (`#6`).
@@ -144,7 +144,7 @@ impl DaemonEngine
                             item,
                         });
                     }
-                    let _ = eng.storage.save_turn(&tid_bg, &turn);
+                    eng.save_turn_logged(&tid_bg, &turn);
                     if let Ok(Some(mut thr)) = eng.storage.get_thread(&tid_bg) {
                         if added_total > 0 || deleted_total > 0 {
                             thr.summary.additions = thr.summary.additions.saturating_add(added_total);

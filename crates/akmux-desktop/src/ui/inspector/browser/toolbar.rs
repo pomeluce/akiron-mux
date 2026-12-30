@@ -38,9 +38,8 @@ impl AkironMuxApp
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let _ = this.state.browser_go_back();
-                        this.sync_browser_url_input_from_state(window, cx);
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.spawn_browser_nav_action_async(crate::ui::host_dispatch::BrowserNavAction::Back, cx);
                         cx.notify();
                     }))
                     .child(lucide(IconName::ArrowLeft, 14., p.text_primary)),
@@ -56,9 +55,8 @@ impl AkironMuxApp
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let _ = this.state.browser_go_forward();
-                        this.sync_browser_url_input_from_state(window, cx);
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.spawn_browser_nav_action_async(crate::ui::host_dispatch::BrowserNavAction::Forward, cx);
                         cx.notify();
                     }))
                     .child(lucide(IconName::ArrowRight, 14., p.text_primary)),
@@ -75,7 +73,7 @@ impl AkironMuxApp
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.state.browser_reload();
+                        this.spawn_browser_nav_action_async(crate::ui::host_dispatch::BrowserNavAction::Reload, cx);
                         cx.notify();
                     }))
                     .child(lucide(IconName::RotateCw, 14., p.text_primary)),

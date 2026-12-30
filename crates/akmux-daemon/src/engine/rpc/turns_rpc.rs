@@ -212,7 +212,7 @@ impl DaemonEngine
                     (st.session.clone(), att, st.active_turn.clone(), out_item)
                 };
                 if let Some(turn) = updated_turn {
-                    let _ = self.storage.save_turn(&thread_id, &turn);
+                    self.save_turn_logged(&thread_id, &turn);
                 }
                 if let Some((turn_id, item)) = resolved_item {
                     self.events.publish(RpcEvent::TimelineItemUpserted {
@@ -273,7 +273,7 @@ impl DaemonEngine
                     (st.session.clone(), att, st.active_turn.clone(), out_item)
                 };
                 if let Some(turn) = updated_turn {
-                    let _ = self.storage.save_turn(&thread_id, &turn);
+                    self.save_turn_logged(&thread_id, &turn);
                 }
                 if let Some((turn_id, item)) = resolved_item {
                     self.events.publish(RpcEvent::TimelineItemUpserted {
@@ -349,7 +349,7 @@ impl DaemonEngine
                     }
                 };
                 if let Some(turn) = updated_turn {
-                    let _ = self.storage.save_turn(thread_id, &turn);
+                    self.save_turn_logged(thread_id, &turn);
                 }
                 if let Some(tid) = parent_turn_id {
                     self.events.publish(RpcEvent::TimelineItemUpserted {

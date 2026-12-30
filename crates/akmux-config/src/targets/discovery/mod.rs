@@ -5,7 +5,7 @@ mod wsl;
 mod tests;
 
 pub use detect::detect_tool;
-pub use wsl::{decode_wsl_output, parse_wsl_list, WslDistro};
+pub use wsl::{decode_wsl_output, indicates_no_wsl_distros, parse_wsl_list, WslDistro};
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

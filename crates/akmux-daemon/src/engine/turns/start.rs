@@ -55,9 +55,11 @@ impl DaemonEngine
             error: None,
         };
         if let Some(ref bid) = input.branch_id {
-            let _ = self.storage.save_turn_on_branch(thread_id, &turn, input.parent_turn_id.as_deref(), bid);
+            if let Err(err) = self.storage.save_turn_on_branch(thread_id, &turn, input.parent_turn_id.as_deref(), bid) {
+                eprintln!("akmuxd: failed to persist branch turn {} on thread {thread_id}: {err}", turn.id);
+            }
         } else {
-            let _ = self.storage.save_turn(thread_id, &turn);
+            self.save_turn_logged(thread_id, &turn);
         }
         if let Ok(mut live) = self.live_threads.lock() {
             let st = live.entry(thread_id.to_owned()).or_default();

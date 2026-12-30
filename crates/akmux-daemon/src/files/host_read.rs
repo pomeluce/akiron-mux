@@ -45,3 +45,31 @@ fn expand_user_path(raw: &str) -> Result<PathBuf, RpcError>
         Ok(Path::new(raw).to_path_buf())
     }
 }
+
+#[cfg(test)]
+mod tests
+{
+    use super::*;
+
+    #[test]
+    fn read_host_file_validates_paths_and_previews_external_files()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("report.md");
+        std::fs::write(&note, "# External Report\nhello").unwrap();
+
+        let preview = read_host_file(&note.to_string_lossy(), None).unwrap();
+        assert!(preview.is_external);
+        assert_eq!(preview.kind, WorkspaceFileContentKind::Text);
+        assert!(preview.text.as_deref().unwrap_or("").contains("External Report"));
+
+        // Relative paths, parent traversal (`..`), directories, and missing files MUST be rejected.
+        assert!(read_host_file("relative/file.txt", None).is_err());
+        let traversal = format!("{}/../report.md", dir.path().display());
+        let err = read_host_file(&traversal, None).unwrap_err();
+        assert_eq!(err.code, RpcErrorCode::Unauthorized);
+        assert!(read_host_file(&dir.path().to_string_lossy(), None).is_err());
+        let missing = dir.path().join("missing.txt");
+        assert_eq!(read_host_file(&missing.to_string_lossy(), None).unwrap_err().code, RpcErrorCode::NotFound);
+    }
+}

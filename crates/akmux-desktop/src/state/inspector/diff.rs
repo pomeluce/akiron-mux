@@ -31,6 +31,31 @@ impl WorkspaceState
         Ok(self.diff_commits.clone())
     }
 
+    pub fn apply_git_diff_response(&mut self, resp: RpcResponse)
+    {
+        if let RpcResponse::GitDiff {
+            patch_unified,
+            additions,
+            deletions,
+            files,
+            ..
+        } = resp
+        {
+            self.diff_patch = patch_unified;
+            self.diff_additions = additions;
+            self.diff_deletions = deletions;
+            self.diff_files = files;
+            if let Some(sel) = self.diff_selected_file.as_deref() {
+                let norm_sel = sel.replace('\\', "/");
+                if let Some(matched) = self.diff_files.iter().find(|f| f.path == sel || f.path.replace('\\', "/") == norm_sel) {
+                    self.diff_selected_file = Some(matched.path.clone());
+                } else {
+                    self.diff_selected_file = None;
+                }
+            }
+        }
+    }
+
     pub fn refresh_active_diff(&mut self) -> Result<(), RpcError>
     {
         let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
@@ -42,30 +67,9 @@ impl WorkspaceState
             thread_id,
             turn_id: self.diff_target_turn_id.clone(),
         }));
-        match self.record_error(res)? {
-            RpcResponse::GitDiff {
-                patch_unified,
-                additions,
-                deletions,
-                files,
-                ..
-            } => {
-                self.diff_patch = patch_unified;
-                self.diff_additions = additions;
-                self.diff_deletions = deletions;
-                self.diff_files = files;
-                if let Some(sel) = self.diff_selected_file.as_deref() {
-                    let norm_sel = sel.replace('\\', "/");
-                    if let Some(matched) = self.diff_files.iter().find(|f| f.path == sel || f.path.replace('\\', "/") == norm_sel) {
-                        self.diff_selected_file = Some(matched.path.clone());
-                    } else {
-                        self.diff_selected_file = None;
-                    }
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+        let resp = self.record_error(res)?;
+        self.apply_git_diff_response(resp);
+        Ok(())
     }
 
     pub fn stage_diff_file(&mut self, path: String) -> Result<(), RpcError>

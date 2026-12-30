@@ -270,18 +270,14 @@ impl AkironMuxApp
         if self.state.inspector_open {
             match self.state.inspector_tab {
                 InspectorTab::Files => self.state.refresh_open_workspace_files_preserving_state(),
-                InspectorTab::Diff => {
-                    let _ = self.state.refresh_active_diff();
-                }
-                InspectorTab::Browser => {
-                    let _ = self.state.browser_reload();
-                }
+                InspectorTab::Diff => self.spawn_refresh_active_diff_async(cx),
+                InspectorTab::Browser => self.spawn_browser_nav_action_async(crate::ui::host_dispatch::BrowserNavAction::Reload, cx),
                 _ => {
                     let _ = self.state.refresh_active_host();
                 }
             }
         } else if let Some(tid) = self.state.active_thread.as_ref().map(|t| t.summary.id.clone()) {
-            let _ = self.state.reload_thread(&tid);
+            self.spawn_silent_thread_revalidation(&tid, cx);
         }
         cx.notify();
     }

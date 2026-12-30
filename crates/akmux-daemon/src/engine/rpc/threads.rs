@@ -293,10 +293,7 @@ impl DaemonEngine
                 }
                 if let Some(next_archived) = archived {
                     if next_archived {
-                        if let Some(session) = self.live_threads.lock().ok().and_then(|mut m| m.remove(&thread_id)).and_then(|s| s.session) {
-                            let _ = session.close().await;
-                        }
-                        self.cleanup_thread_mcp_servers(&thread_id);
+                        self.teardown_thread_runtime(&thread_id, false).await;
                         self.pause_orphan_schedules_for_thread(&thread_id, "Bound thread was archived");
                     }
                     let all_native_ids = self.storage.list_thread_native_session_ids(&thread_id).unwrap_or_default();
@@ -374,13 +371,7 @@ impl DaemonEngine
                         }
                     }
                 }
-                if let Some(session) = self.live_threads.lock().ok().and_then(|mut m| m.remove(&thread_id)).and_then(|s| s.session) {
-                    let _ = session.close().await;
-                }
-                self.cleanup_thread_mcp_servers(&thread_id);
-                if let Ok(mut policies) = self.thread_mcp_policies.lock() {
-                    policies.remove(&thread_id);
-                }
+                self.teardown_thread_runtime(&thread_id, true).await;
                 self.pause_orphan_schedules_for_thread(&thread_id, "Bound thread was deleted");
                 if delete_native {
                     for key in native_keys_to_drop {

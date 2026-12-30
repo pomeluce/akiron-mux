@@ -11,19 +11,127 @@ use gpui_kit::*;
 
 use super::AkironMuxApp;
 
-/// Tracks in-flight background requests so periodic timers deduplicate automatically.
+/// Tracks in-flight background requests so periodic timers and UI triggers deduplicate automatically (`A3`).
 #[derive(Default)]
 pub(in crate::ui) struct HostRequestDispatcher
 {
     pub thread_sync_in_flight: bool,
+    pub diff_refresh_in_flight: bool,
     pub browser_diag_in_flight: bool,
     pub browser_dl_in_flight: bool,
     pub terminal_opening_ptys: HashSet<String>,
     pub terminal_failed_ptys: HashMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum BrowserNavAction
+{
+    Back,
+    Forward,
+    Reload,
+}
+
 impl AkironMuxApp
 {
+    /// Refreshes active Git Diff off the GPUI UI thread so slow remote Hosts never stall rendering (`A3`).
+    pub(in crate::ui) fn spawn_refresh_active_diff_async(&mut self, cx: &mut Context<Self>)
+    {
+        if self.host_dispatch.diff_refresh_in_flight {
+            return;
+        }
+        let Some(client) = self.state.active_client() else {
+            return;
+        };
+        let Some(cwd) = self.state.active_cwd() else {
+            return;
+        };
+        let expected_host = self.state.active_host_id.clone();
+        let expected_scope = self.state.diff_scope.clone();
+        let thread_id = self.state.active_thread.as_ref().map(|t| t.summary.id.clone());
+        let turn_id = self.state.diff_target_turn_id.clone();
+        self.host_dispatch.diff_refresh_in_flight = true;
+
+        cx.spawn(async move |this, cx| {
+            let scope_rpc = expected_scope.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    client.call(RpcRequest::GetGitDiff(GetGitDiffParams {
+                        cwd,
+                        scope: scope_rpc,
+                        thread_id,
+                        turn_id,
+                    }))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.host_dispatch.diff_refresh_in_flight = false;
+                if app.state.active_host_id != expected_host || app.state.diff_scope != expected_scope {
+                    return;
+                }
+                if let Ok(resp) = app.state.record_error(res) {
+                    app.state.apply_git_diff_response(resp);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Dispatches Browser back/forward/reload off the GPUI UI thread and refreshes diagnostics (`A3`).
+    pub(in crate::ui) fn spawn_browser_nav_action_async(&mut self, action: BrowserNavAction, cx: &mut Context<Self>)
+    {
+        let Some(client) = self.state.active_client() else {
+            return;
+        };
+        let Some(sid) = self.state.browser_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let expected_host = self.state.active_host_id.clone();
+        let require_screencast = self.state.browser_requires_remote_screencast();
+        let req = match action {
+            BrowserNavAction::Back => RpcRequest::BrowserGoBack { session_id: sid.clone() },
+            BrowserNavAction::Forward => RpcRequest::BrowserGoForward { session_id: sid.clone() },
+            BrowserNavAction::Reload => RpcRequest::BrowserReload { session_id: sid.clone() },
+        };
+        cx.spawn(async move |this, cx| {
+            let sid_diag = sid.clone();
+            let (nav_res, diag_res) = cx
+                .background_executor()
+                .spawn(async move {
+                    let r = client.call(req);
+                    let d = if r.is_ok() {
+                        Some(client.call(RpcRequest::BrowserGetDiagnostics {
+                            session_id: sid_diag,
+                            require_screencast,
+                        }))
+                    } else {
+                        None
+                    };
+                    (r, d)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.state.active_host_id != expected_host {
+                    return;
+                }
+                let same_session = app.state.browser_session.as_ref().is_some_and(|s| s.session_id == sid);
+                if let Ok(RpcResponse::BrowserSession(sess)) = app.state.record_error(nav_res) {
+                    if same_session {
+                        app.state.browser_session = Some(*sess);
+                    }
+                }
+                if let Some(d_res) = diag_res {
+                    if app.state.browser_session.as_ref().is_some_and(|s| s.session_id == sid) {
+                        app.state.apply_browser_diagnostics_result(d_res);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Polls `BrowserGetDiagnostics` on a background executor with in-flight deduplication (`L2`).
     pub(in crate::ui) fn spawn_browser_diagnostics_poll(&mut self, cx: &mut Context<Self>)
     {

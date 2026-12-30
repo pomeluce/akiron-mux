@@ -26,30 +26,7 @@ fn next_attachment_id() -> String
 
 pub fn guess_attachment_mime(path: &Path) -> &'static str
 {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "pdf" => "application/pdf",
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "odt" => "application/vnd.oasis.opendocument.text",
-        "md" | "markdown" => "text/markdown",
-        "json" | "jsonl" => "application/json",
-        "html" | "htm" => "text/html",
-        "css" => "text/css",
-        "xml" => "application/xml",
-        "csv" => "text/csv",
-        "zip" => "application/zip",
-        "txt" | "log" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "sh" | "toml" | "yaml" | "yml" | "nix" => "text/plain",
-        _ => "application/octet-stream",
-    }
+    akmux_protocol::guess_mime_for_path(path)
 }
 
 pub fn format_attachment_size(bytes: u64) -> String
@@ -65,26 +42,6 @@ pub fn format_attachment_size(bytes: u64) -> String
 
 impl WorkspaceState
 {
-    pub fn current_attachments(&self) -> &[AttachmentRef]
-    {
-        if let Some(active) = &self.active_thread {
-            self.drafts.get(&active.summary.id).map(|d| d.attachments.as_slice()).unwrap_or(&[])
-        } else {
-            &self.new_thread_draft.attachments
-        }
-    }
-
-    pub fn remove_composer_attachment(&mut self, attachment_id: &str)
-    {
-        if let Some(active) = &self.active_thread {
-            if let Some(d) = self.drafts.get_mut(&active.summary.id) {
-                d.attachments.retain(|a| a.id != attachment_id);
-            }
-        } else {
-            self.new_thread_draft.attachments.retain(|a| a.id != attachment_id);
-        }
-    }
-
     /// Validates and attaches local OS files (from drag-and-drop, paste, or file picker) to the
     /// active thread draft or new blank draft. Returns the number of newly attached files.
     pub fn add_local_file_attachments(&mut self, paths: &[PathBuf]) -> usize
@@ -143,12 +100,7 @@ impl WorkspaceState
         }
 
         if !to_push.is_empty() {
-            let list = if let Some(active) = &self.active_thread {
-                &mut self.drafts.entry(active.summary.id.clone()).or_default().attachments
-            } else {
-                &mut self.new_thread_draft.attachments
-            };
-            list.extend(to_push);
+            self.push_composer_attachments(to_push);
         }
 
         if !oversized.is_empty() {

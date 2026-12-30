@@ -1,17 +1,20 @@
+#[cfg(any(windows, test))]
 use std::collections::BTreeSet;
 #[cfg(windows)]
 use std::sync::Arc;
 #[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
 use super::RefreshOptions;
 #[cfg(windows)]
 use crate::core::command::{CommandRunner, CommandSpec};
 #[cfg(windows)]
 use crate::core::model::Target;
+#[cfg(windows)]
 use crate::core::model::{AppConfig, TargetKind, TargetStatus, ToolId};
 
-#[allow(dead_code)]
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct WslMetadata
 {
@@ -22,8 +25,7 @@ pub(super) struct WslMetadata
     pub install_id: Option<String>,
 }
 
-#[allow(dead_code)]
-pub(super) fn indicates_no_wsl_distros(text: &str) -> bool
+pub fn indicates_no_wsl_distros(text: &str) -> bool
 {
     let lower = text.to_ascii_lowercase();
     lower.contains("no installed distributions")
@@ -34,14 +36,14 @@ pub(super) fn indicates_no_wsl_distros(text: &str) -> bool
         || text.contains("没有已安装的发行版")
 }
 
-#[allow(dead_code)]
+#[cfg(any(windows, test))]
 pub(super) fn indicates_no_running_wsl_distros(text: &str) -> bool
 {
     let lower = text.to_ascii_lowercase();
     lower.contains("no running distributions") || text.contains("没有正在运行的分发") || text.contains("没有正在运行的发行版")
 }
 
-#[allow(dead_code)]
+#[cfg(any(windows, test))]
 pub(super) fn parse_wsl_running_list(bytes: &[u8], known_distros: &BTreeSet<String>) -> BTreeSet<String>
 {
     let text = decode_wsl_output(bytes);
@@ -51,7 +53,7 @@ pub(super) fn parse_wsl_running_list(bytes: &[u8], known_distros: &BTreeSet<Stri
         .collect()
 }
 
-#[allow(dead_code)]
+#[cfg(any(windows, test))]
 pub(super) fn parse_wsl_metadata(stdout: &str) -> WslMetadata
 {
     let mut meta = WslMetadata::default();
@@ -81,7 +83,7 @@ pub(super) fn parse_wsl_metadata(stdout: &str) -> WslMetadata
     meta
 }
 
-#[allow(dead_code)]
+#[cfg(windows)]
 pub(super) fn cached_ready_wsl_distros(config: &AppConfig) -> BTreeSet<String>
 {
     config
@@ -98,7 +100,7 @@ pub(super) fn cached_ready_wsl_distros(config: &AppConfig) -> BTreeSet<String>
         .collect()
 }
 
-#[allow(dead_code)]
+#[cfg(any(windows, test))]
 pub(super) fn should_probe_wsl_distro(distro_name: &str, options: RefreshOptions, running_distros: Option<&BTreeSet<String>>, cached_distros: &BTreeSet<String>) -> bool
 {
     if options.probe_stopped_wsl || !cached_distros.contains(distro_name) {
@@ -269,10 +271,13 @@ pub fn parse_wsl_list(bytes: &[u8]) -> Vec<WslDistro>
         if tokens.len() < 3 {
             continue;
         }
-        let Some(version) = tokens.last().and_then(|token| token.parse::<u32>().ok()) else {
+        let Some(last_token) = tokens.last() else {
             continue;
         };
-        let without_version = line[..line.len() - tokens.last().unwrap().len()].trim_end();
+        let Ok(version) = last_token.parse::<u32>() else {
+            continue;
+        };
+        let without_version = line[..line.len() - last_token.len()].trim_end();
         let (name, state) = if let Some((left, right)) = without_version.rsplit_once("  ") {
             let trimmed_name = left.trim_end();
             let trimmed_state = right.trim();

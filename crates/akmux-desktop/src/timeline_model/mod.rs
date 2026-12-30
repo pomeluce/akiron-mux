@@ -10,6 +10,7 @@
 
 mod builder;
 mod compact;
+mod signature;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +20,7 @@ use crate::i18n::Language;
 use crate::preferences::ActivityDisplayMode;
 
 pub use builder::group_turn_items;
+pub use signature::compute_turns_signature;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActivityStepKind

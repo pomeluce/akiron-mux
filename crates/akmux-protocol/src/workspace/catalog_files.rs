@@ -330,3 +330,43 @@ fn default_true() -> bool
 {
     true
 }
+
+/// Shared MIME type lookup for previewable images across daemon & desktop (`L8`).
+pub fn image_mime_for_ext(ext: &str) -> Option<&'static str>
+{
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "svg" => Some("image/svg+xml"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+/// Shared MIME type inference for common attachments & workspace files (`L8`).
+pub fn guess_mime_for_path(path: &std::path::Path) -> &'static str
+{
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if let Some(img) = image_mime_for_ext(&ext) {
+        return img;
+    }
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "md" | "markdown" => "text/markdown",
+        "json" | "jsonl" => "application/json",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "xml" => "application/xml",
+        "csv" => "text/csv",
+        "zip" => "application/zip",
+        "txt" | "log" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "sh" | "toml" | "yaml" | "yml" | "nix" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}

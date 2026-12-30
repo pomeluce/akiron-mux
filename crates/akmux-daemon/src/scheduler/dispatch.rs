@@ -115,7 +115,7 @@ impl DaemonEngine
         let run_id = format!("srun-{}", uuid::Uuid::new_v4());
 
         let already_running = {
-            let mut rt = self.scheduler.lock().unwrap();
+            let mut rt = self.scheduler.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "scheduler lock poisoned"))?;
             if rt.active_tasks.contains(&task.id) {
                 if task.concurrency == ConcurrencyPolicy::Queue {
                     rt.queued_followups.insert(task.id.clone(), true);

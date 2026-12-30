@@ -71,16 +71,7 @@ pub(super) fn lookup_git_status(map: &HashMap<String, WorkspaceFileGitStatus>, r
 
 pub(super) fn image_mime_for_ext(ext: &str) -> Option<&'static str>
 {
-    match ext {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        "gif" => Some("image/gif"),
-        "svg" => Some("image/svg+xml"),
-        "bmp" => Some("image/bmp"),
-        "ico" => Some("image/x-icon"),
-        _ => None,
-    }
+    akmux_protocol::image_mime_for_ext(ext)
 }
 
 pub(super) fn infer_language_for_file(file_name: &str, ext: &str) -> Option<String>

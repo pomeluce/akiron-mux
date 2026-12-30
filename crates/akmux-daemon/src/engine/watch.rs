@@ -330,4 +330,28 @@ mod tests
         let fp2 = compute_roots_fingerprint(&roots);
         assert_ne!(fp1, fp2, "file content size change must alter root fingerprint");
     }
+
+    #[test]
+    fn compute_workspace_fingerprint_detects_open_file_and_expanded_dir_changes()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        let open_file = sub.join("lib.rs");
+        std::fs::write(&open_file, b"pub fn a() {}").unwrap();
+
+        let cwd = dir.path().to_string_lossy().to_string();
+        let expanded = vec!["src".to_owned()];
+        let fp1 = compute_workspace_fingerprint(&cwd, Some("src/lib.rs"), &expanded);
+
+        // Modifying the open file changes workspace fingerprint.
+        std::fs::write(&open_file, b"pub fn a() {}\npub fn b() {}").unwrap();
+        let fp2 = compute_workspace_fingerprint(&cwd, Some("src/lib.rs"), &expanded);
+        assert_ne!(fp1, fp2);
+
+        // Adding a new file inside an expanded directory changes workspace fingerprint.
+        std::fs::write(sub.join("extra.rs"), b"pub fn c() {}").unwrap();
+        let fp3 = compute_workspace_fingerprint(&cwd, Some("src/lib.rs"), &expanded);
+        assert_ne!(fp2, fp3);
+    }
 }

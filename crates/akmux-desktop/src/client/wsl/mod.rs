@@ -23,79 +23,28 @@ pub struct WslDistroInfo
     pub version: Option<u32>,
 }
 
-/// Decodes `wsl.exe` stdout/stderr which Windows often emits as UTF-16LE.
-pub fn decode_wsl_output(bytes: &[u8]) -> String
-{
-    let looks_utf16 = bytes.starts_with(&[0xFF, 0xFE]) || (bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).any(|&b| b == 0));
-    if looks_utf16 {
-        let start = if bytes.starts_with(&[0xFF, 0xFE]) { 2 } else { 0 };
-        let (chunks, _) = bytes[start..].as_chunks::<2>();
-        let units: Vec<u16> = chunks.iter().map(|c| u16::from_le_bytes(*c)).collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
-    }
-}
-
-fn indicates_no_wsl_distros(text: &str) -> bool
-{
-    let lower = text.to_ascii_lowercase();
-    lower.contains("no installed distributions")
-        || lower.contains("wsl.exe --install")
-        || lower.contains("wsl --install")
-        || lower.contains("aka.ms/wslstore")
-        || text.contains("没有已安装的分发")
-        || text.contains("没有已安装的发行版")
-}
+pub use akmux_config::targets::discovery::decode_wsl_output;
+#[cfg(windows)]
+use akmux_config::targets::discovery::indicates_no_wsl_distros;
 
 /// Parses `wsl.exe -l -v` output across English and localized Windows installations,
-/// excluding Docker Desktop internal distributions.
+/// excluding Docker Desktop internal distributions (reuses `akmux-config` parser, `A2`).
 pub fn parse_wsl_list_output(bytes: &[u8]) -> Vec<WslDistroInfo>
 {
-    let text = decode_wsl_output(bytes);
-    let mut distros = Vec::new();
-    let mut first_line = true;
-    for raw_line in text.lines() {
-        let line = raw_line.trim().trim_start_matches('*').trim();
-        if line.is_empty() {
-            continue;
-        }
-        if first_line {
-            first_line = false;
-            continue;
-        }
-        let tokens: Vec<_> = line.split_whitespace().collect();
-        if tokens.len() < 3 {
-            continue;
-        }
-        let Some(version) = tokens.last().and_then(|tok| tok.parse::<u32>().ok()) else {
-            continue;
-        };
-        let without_version = line[..line.len() - tokens.last().unwrap().len()].trim_end();
-        let (name, state) = if let Some((left, right)) = without_version.rsplit_once("  ") {
-            let trimmed_name = left.trim_end();
-            let trimmed_state = right.trim();
-            if !trimmed_name.is_empty() && !trimmed_state.is_empty() {
-                (trimmed_name.to_owned(), trimmed_state.to_owned())
-            } else {
-                (tokens[..tokens.len() - 2].join(" "), tokens[tokens.len() - 2].to_owned())
+    akmux_config::targets::discovery::parse_wsl_list(bytes)
+        .into_iter()
+        .filter(|d| !matches!(d.name.as_str(), "docker-desktop" | "docker-desktop-data"))
+        .map(|d| {
+            let lower_state = d.state.to_ascii_lowercase();
+            let is_running = lower_state == "running" || d.state.contains("正在运行");
+            WslDistroInfo {
+                name: d.name,
+                state: d.state,
+                is_running,
+                version: d.version,
             }
-        } else {
-            (tokens[..tokens.len() - 2].join(" "), tokens[tokens.len() - 2].to_owned())
-        };
-        if name.is_empty() || matches!(name.as_str(), "docker-desktop" | "docker-desktop-data") {
-            continue;
-        }
-        let lower_state = state.to_ascii_lowercase();
-        let is_running = lower_state == "running" || state.contains("正在运行");
-        distros.push(WslDistroInfo {
-            name,
-            state,
-            is_running,
-            version: Some(version),
-        });
-    }
-    distros
+        })
+        .collect()
 }
 
 /// Enumerates installed WSL distributions on Windows (returns empty list on non-Windows).
@@ -129,7 +78,6 @@ pub fn discover_wsl_distros() -> Result<Vec<WslDistroInfo>, RpcError>
     }
     #[cfg(not(windows))]
     {
-        let _ = indicates_no_wsl_distros;
         Ok(Vec::new())
     }
 }

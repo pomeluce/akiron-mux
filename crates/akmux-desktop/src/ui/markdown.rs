@@ -186,10 +186,11 @@ impl AkironMuxApp
             return;
         }
 
-        let canon_target = canonicalize_slash_path(&norm_path);
+        let is_local_host = self.state.active_host_info().is_none_or(|h| h.kind == akmux_protocol::HostKind::Local);
+        let canon_target = if is_local_host { canonicalize_slash_path(&norm_path) } else { None };
         let active_cwd = self.state.active_cwd().unwrap_or_default().replace('\\', "/");
 
-        if let Some(rel) = relative_under_root(&norm_path, canon_target.as_deref(), &active_cwd) {
+        if let Some(rel) = relative_under_root(&norm_path, canon_target.as_deref(), &active_cwd, is_local_host) {
             self.open_rel_file_in_active_workspace(&rel, cx);
             return;
         }
@@ -222,7 +223,7 @@ impl AkironMuxApp
         candidate_roots.dedup();
 
         for root in candidate_roots {
-            if let Some(rel) = relative_under_root(&norm_path, canon_target.as_deref(), &root.replace('\\', "/")) {
+            if let Some(rel) = relative_under_root(&norm_path, canon_target.as_deref(), &root.replace('\\', "/"), is_local_host) {
                 let _ = self.state.open_right_tool(InspectorTab::Files);
                 if self.state.open_workspace_file_in_cwd(&root, &rel).is_ok() {
                     cx.notify();
@@ -279,7 +280,7 @@ fn is_safe_rel_path(rel: &str) -> bool
     !rel.is_empty() && !rel.split('/').any(|seg| seg == ".." || seg == "." || seg.is_empty())
 }
 
-fn relative_under_root(norm_path: &str, canon_target: Option<&str>, root: &str) -> Option<String>
+fn relative_under_root(norm_path: &str, canon_target: Option<&str>, root: &str, allow_local_fs: bool) -> Option<String>
 {
     let root_trim = root.trim_end_matches('/');
     if root_trim.is_empty() {
@@ -287,6 +288,9 @@ fn relative_under_root(norm_path: &str, canon_target: Option<&str>, root: &str) 
     }
     if let Some(rel) = strip_root_prefix(norm_path, root_trim) {
         return Some(rel);
+    }
+    if !allow_local_fs {
+        return None;
     }
     let canon_root = canonicalize_slash_path(root_trim);
     if let (Some(ct), Some(cr)) = (canon_target, canon_root.as_deref()) {

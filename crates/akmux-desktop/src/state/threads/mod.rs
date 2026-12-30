@@ -5,6 +5,7 @@ mod attachments;
 mod branches;
 mod catalogs;
 mod composer;
+mod draft_slot;
 mod groups_projects;
 mod queue;
 

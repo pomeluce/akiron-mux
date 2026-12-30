@@ -426,3 +426,34 @@ pub(super) fn compact_inline_title(raw: &str, max_chars: usize) -> String
     let first = raw.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     truncate_middle(first, max_chars)
 }
+
+/// Detects whether a notice or error text reports a subscription quota exhaustion / HTTP 429 rate limit (`#23`).
+pub fn is_quota_or_rate_limit_text(raw: &str) -> bool
+{
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower.contains("individual quota reached")
+        || lower.contains("quota exceeded")
+        || lower.contains("insufficient_quota")
+        || lower.contains("usage limit")
+        || lower.contains("rate limit exceeded")
+        || lower.contains("rate limit reached")
+        || lower.contains("too many requests")
+        || (lower.contains("resource_exhausted") && (lower.contains("429") || lower.contains("quota") || lower.contains("limit")))
+        || (lower.contains("code 429") && (lower.contains("quota") || lower.contains("limit") || lower.contains("resets in")))
+}
+
+/// Conservative predicate for standalone CLI/provider quota alerts emitted as assistant text chunks:
+/// requires a short, non-code-fenced message (`<= 420` chars, `<= 4` non-empty lines) so ordinary
+/// multi-paragraph explanations or code mentioning rate limits stay normal Markdown (`#23`).
+pub fn is_standalone_quota_alert_markdown(markdown: &str) -> bool
+{
+    let trimmed = markdown.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 420 || trimmed.contains("```") {
+        return false;
+    }
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    non_empty_lines <= 4 && is_quota_or_rate_limit_text(trimmed)
+}

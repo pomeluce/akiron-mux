@@ -145,6 +145,13 @@ fn classify_known_error_text(raw: &str, lang: Language) -> Option<String>
             "Running akmuxd daemon is outdated; restart akmuxd and retry.",
         );
     }
+    if crate::timeline_model::is_quota_or_rate_limit_text(raw) {
+        let concise = truncate_error_text(raw.trim(), 200);
+        return Some(match lang {
+            Language::ZhCn => format!("订阅用量已达上限（已触发限流）：{concise}"),
+            Language::English => format!("Subscription quota / rate limit reached: {concise}"),
+        });
+    }
     if lower.contains("wsl_akmuxd_not_found") {
         return hit(
             "WSL 中未找到可执行的 akmuxd 或正在运行的 akmuxd.sock，请先在 WSL 中安装或启动 akmuxd。",
@@ -294,5 +301,29 @@ fn truncate_error_text(s: &str, max_chars: usize) -> String
         let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests
+{
+    use super::*;
+    use crate::timeline_model::{is_quota_or_rate_limit_text, is_standalone_quota_alert_markdown};
+
+    #[test]
+    fn classifies_and_formats_subscription_quota_rate_limit_messages()
+    {
+        let agy_quota = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h1m23s.";
+        assert!(is_quota_or_rate_limit_text(agy_quota));
+        assert!(is_standalone_quota_alert_markdown(agy_quota));
+
+        let zh = format_error_message(agy_quota, Language::ZhCn);
+        assert!(zh.contains("订阅用量已达上限"));
+        assert!(zh.contains("Individual quota reached"));
+        assert!(zh.contains("Resets in 1h1m23s"));
+
+        // Normal multi-line prose or fenced code mentioning rate limits must NOT be misclassified as an error card.
+        let code_reply = "Here is how to handle it:\n```rust\n// Individual quota reached\n```";
+        assert!(!is_standalone_quota_alert_markdown(code_reply));
     }
 }

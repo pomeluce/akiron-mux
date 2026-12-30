@@ -187,7 +187,12 @@ impl AkironMuxApp
             agent_box = agent_box.child(hdr);
 
             if let Some(err) = q.error.as_deref() {
-                agent_box = agent_box.child(div().text_xs().text_color(rgb(p.status_warn)).child(err.to_owned()));
+                let err_col = if crate::timeline_model::is_quota_or_rate_limit_text(err) {
+                    p.status_error
+                } else {
+                    p.status_warn
+                };
+                agent_box = agent_box.child(div().text_xs().text_color(rgb(err_col)).child(err.to_owned()));
             } else if q.groups.is_empty() {
                 agent_box = agent_box.child(div().text_xs().text_color(rgb(p.text_secondary)).child(match lang {
                     Language::ZhCn => "暂无余量数据",

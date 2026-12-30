@@ -180,7 +180,7 @@ pub fn discover_host_targets_with_options(existing: &AppConfig, options: Refresh
     #[cfg(windows)]
     let wsl_distros = {
         let cached = cached_ready_wsl_distros(existing);
-        let (wsl_targets, wsl_warnings, distros) = discover_wsl_targets(local_runner.clone(), options, &cached);
+        let (wsl_targets, wsl_warnings, distros) = discover_wsl_targets(local_runner, options, &cached);
         targets.extend(wsl_targets);
         warnings.extend(wsl_warnings);
         distros

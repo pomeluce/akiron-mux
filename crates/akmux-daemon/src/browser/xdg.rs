@@ -155,19 +155,23 @@ mod tests
     #[test]
     fn honors_xdg_env_and_user_dirs_without_falling_back_to_missing_home_downloads()
     {
+        #[cfg(windows)]
+        let home = Path::new(r"C:\Users\alice");
+        #[cfg(not(windows))]
         let home = Path::new("/home/alice");
-        let fallback = Path::new("/home/alice/.local/share/akmux/browser-downloads");
+        let fallback = home.join(".local/share/akmux/browser-downloads");
 
-        let from_env = resolve_default_download_dir_with(true, Some(home), Some("$HOME/dl-custom"), Some("XDG_DOWNLOAD_DIR=\"$HOME/other\""), None, fallback);
-        assert_eq!(from_env, PathBuf::from("/home/alice/dl-custom"));
+        let from_env = resolve_default_download_dir_with(true, Some(home), Some("$HOME/dl-custom"), Some("XDG_DOWNLOAD_DIR=\"$HOME/other\""), None, &fallback);
+        assert_eq!(from_env, home.join("dl-custom"));
 
         let user_dirs = "# XDG user dirs\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Files/Inbox\"\n";
-        let from_file = resolve_default_download_dir_with(true, Some(home), None, Some(user_dirs), Some(Path::new("/home/alice/Downloads")), fallback);
-        assert_eq!(from_file, PathBuf::from("/home/alice/Files/Inbox"));
+        let default_dl = home.join("Downloads");
+        let from_file = resolve_default_download_dir_with(true, Some(home), None, Some(user_dirs), Some(&default_dl), &fallback);
+        assert_eq!(from_file, home.join("Files/Inbox"));
 
         // Non-existent ~/Downloads on Linux falls back to XDG data dir instead of forcing ~/Downloads
-        let missing_dl = Path::new("/nonexistent/akmux-test-home/Downloads");
-        let from_fallback = resolve_default_download_dir_with(true, Some(home), None, None, Some(missing_dl), fallback);
+        let missing_dl = home.join("nonexistent-akmux-test-home/Downloads");
+        let from_fallback = resolve_default_download_dir_with(true, Some(home), None, None, Some(&missing_dl), &fallback);
         assert_eq!(from_fallback, fallback);
     }
 

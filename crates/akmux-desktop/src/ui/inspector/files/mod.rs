@@ -76,7 +76,7 @@ pub(super) fn open_path_in_system_app(path: &str)
         c.arg(path);
         c
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = {
         let mut c = std::process::Command::new("xdg-open");
         c.arg(path);
@@ -86,6 +86,7 @@ pub(super) fn open_path_in_system_app(path: &str)
     let mut cmd = {
         let mut c = std::process::Command::new("cmd");
         c.args(["/C", "start", "", path]);
+        crate::client::configure_background_command(&mut c);
         c
     };
     let _ = cmd

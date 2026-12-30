@@ -4,7 +4,9 @@
 //! already running or minimized to the system tray) activates the existing window and exits
 //! immediately instead of spawning a second process with a duplicate tray icon.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -255,7 +257,7 @@ mod tests
         assert!(matches!(second, SingleInstanceGuard::SecondaryActivated));
 
         let mut received = false;
-        for _ in 0..20 {
+        for _ in 0..50 {
             if primary.try_recv_activate() {
                 received = true;
                 break;

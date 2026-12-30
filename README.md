@@ -112,11 +112,16 @@ AkironMux 采用「客户端 (`akmux` / Mobile) ↔ 主机守护进程 (`akmuxd`
 
   services.akmuxd = {
     enable = true;
-    # 以下网络选项均可选；仅用于本地 / WSL2 / SSH 隧道接入时全部留空即可
+    # 默认已附带 `--no-tray`（与 deploy/daemon/akmuxd.service 一致，适配 WSL2 / SSH / 无头环境）；
+    # 以下选项均可选，仅用于本地 / WSL2 / SSH 隧道接入时全部留空即可
+    # noTray = true;
+    # socket = "/run/user/1000/akmux/akmuxd.sock";
     listenE2ee = "0.0.0.0:48291";
     advertiseEndpoints = [ "ws://100.64.0.10:48291" ];
     # relayUrl = "wss://relay.example.com";
     # pushBridgeUrl = "http://127.0.0.1:48292/push";
+    # extraArgs = [ ];
+    # environment = { AKMUX_HOST_VAULT = "1"; };
   };
 }
 ```
@@ -134,10 +139,14 @@ AkironMux 采用「客户端 (`akmux` / Mobile) ↔ 主机守护进程 (`akmuxd`
 
   services.akmuxd = {
     enable = true;
+    # noTray = true;
+    # socket = "/run/user/1000/akmux/akmuxd.sock";
     # listenE2ee = "0.0.0.0:48291";
     # advertiseEndpoints = [ "ws://100.64.0.10:48291" ];
     # relayUrl = "wss://relay.example.com";
     # pushBridgeUrl = "http://127.0.0.1:48292/push";
+    # extraArgs = [ ];
+    # environment = { AKMUX_HOST_VAULT = "1"; };
   };
 }
 ```
@@ -148,10 +157,14 @@ AkironMux 采用「客户端 (`akmux` / Mobile) ↔ 主机守护进程 (`akmuxd`
 | --- | --- | --- | --- |
 | `enable` | `bool` | `false` | 启用 `akmuxd` 的 `systemd --user` 常驻服务（随 `default.target` 启动，异常退出 3 秒后自动重启；可通过 `systemctl --user status akmuxd` 查看状态）。 |
 | `package` | `package` | `akmux.packages.<system>.akmuxd` | 指定运行的 `akmuxd` 软件包。默认包内置 `akmuxd` 与 `akmux-cef-host`，并自动包装 `patchelf`、`AKMUX_ELF_INTERPRETER` 与 `AKMUX_CHROMIUM_RPATH`，使内置浏览器在 NixOS 上无需 `steam-run` 即可运行。 |
+| `noTray` | `bool` | `true` | 默认为 `true`，对应 CLI `--no-tray`（与 `deploy/daemon/akmuxd.service` 保持一致），禁用守护进程托管的系统托盘，避免在 WSL2 / SSH / 无头主机或与桌面端共处时出现托盘异常；如需让守护进程托管 Linux SNI 托盘，可设为 `false`。 |
+| `socket` | `nullOr str` | `null` | 可选，对应 CLI `--socket`。指定自定义 Unix Domain Socket 监听路径。 |
 | `listenE2ee` | `nullOr str` | `null` | 可选，对应 CLI `--listen-e2ee`。指定 Direct E2EE WebSocket 监听地址（例如 `"0.0.0.0:48291"`），用于局域网、Tailscale/WireGuard 直连或移动端接入；为 `null` 时仅监听本机 Unix Socket（适合本机、WSL2 与 SSH 隧道）。 |
 | `advertiseEndpoints` | `listOf str` | `[ ]` | 可选，对应 CLI `--advertise-endpoint`（可多条）。声明对外可达的 Direct E2EE 地址列表（例如 `[ "ws://100.64.0.10:48291" ]`），生成配对码/二维码时会写入 Pairing Offer，供客户端自动直连。 |
 | `relayUrl` | `nullOr str` | `null` | 可选，对应 CLI `--relay-url`。指定自托管零知识中继 `akmux-relay` 的 WebSocket 地址（例如 `"wss://relay.example.com"`），在无法直连（NAT/公网穿透）时作为端到端加密转发通道。 |
 | `pushBridgeUrl` | `nullOr str` | `null` | 可选，对应 CLI `--push-bridge-url`。指定无状态零明文 HTTP 推送桥接地址（例如 `"http://127.0.0.1:48292/push"`），用于向移动端发送不暴露明文的加密推送通知。 |
+| `extraArgs` | `listOf str` | `[ ]` | 可选，附加到 `akmuxd serve` 末尾的额外命令行参数，无需自行覆盖 `ExecStart` 或二次封装。 |
+| `environment` | `attrsOf str` | `{ }` | 可选，注入到 `akmuxd` systemd 用户服务的额外环境变量（如 `AKMUX_HOST_VAULT`、`AKMUX_VAULT_KEY_FILE`、`AKMUX_BROWSER_PROXY` 等）。 |
 
 5. **NixOS 接入客户端与开发调试说明**：
    - **NixOS WSL2 接入**：启用上述 `services.akmuxd`（或在 `nix develop` 开发环境中运行 `cargo run -p akmux-daemon -- serve --no-tray`）后，在 Windows 桌面端 **设置 → 连接 → WSL** 打开对应发行版开关即可自动复用已监听的 `akmuxd.sock` 或本机 `akmuxd`。

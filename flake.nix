@@ -26,42 +26,31 @@
         "aarch64-darwin"
       ];
 
-      flake = {
-        nixosModules.akmuxd =
-          {
-            config,
-            lib,
-            pkgs,
-            ...
-          }:
-          let
-            cfg = config.services.akmuxd;
-            args =
-              [ "serve" ]
-              ++ lib.optionals (cfg.listenE2ee != null) [
-                "--listen-e2ee"
-                cfg.listenE2ee
-              ]
-              ++ lib.optionals (cfg.relayUrl != null) [
-                "--relay-url"
-                cfg.relayUrl
-              ]
-              ++ lib.optionals (cfg.pushBridgeUrl != null) [
-                "--push-bridge-url"
-                cfg.pushBridgeUrl
-              ]
-              ++ lib.concatMap (ep: [
-                "--advertise-endpoint"
-                ep
-              ]) cfg.advertiseEndpoints;
-          in
-          {
-            options.services.akmuxd = {
-              enable = lib.mkEnableOption "AkironMux v3 persistent Host Daemon (akmuxd) user service";
+      flake =
+        let
+          mkAkmuxdOptions =
+            {
+              lib,
+              pkgs,
+              serviceDescription,
+            }:
+            {
+              enable = lib.mkEnableOption serviceDescription;
               package = lib.mkOption {
                 type = lib.types.package;
                 default = self.packages.${pkgs.stdenv.hostPlatform.system}.akmuxd;
                 description = "The akmuxd package to run.";
+              };
+              noTray = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Pass `--no-tray` to `akmuxd serve` to disable the daemon-hosted system tray (recommended for systemd services, WSL, SSH, and headless hosts).";
+              };
+              socket = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "/run/user/1000/akmux/akmuxd.sock";
+                description = "Optional custom Unix domain socket path passed via `--socket`.";
               };
               listenE2ee = lib.mkOption {
                 type = lib.types.nullOr lib.types.str;
@@ -87,98 +76,124 @@
                 example = "http://127.0.0.1:48292/push";
                 description = "Optional stateless zero-plaintext HTTP Push Bridge endpoint.";
               };
-            };
-
-            config = lib.mkIf cfg.enable {
-              systemd.user.services.akmuxd = {
-                description = "AkironMux v3 Host Daemon (akmuxd)";
-                wantedBy = [ "default.target" ];
-                after = [ "network-online.target" ];
-                serviceConfig = {
-                  ExecStart = "${cfg.package}/bin/akmuxd ${lib.escapeShellArgs args}";
-                  Restart = "on-failure";
-                  RestartSec = "3s";
-                };
-              };
-            };
-          };
-
-        homeManagerModules.akmuxd =
-          {
-            config,
-            lib,
-            pkgs,
-            ...
-          }:
-          let
-            cfg = config.services.akmuxd;
-            args =
-              [ "serve" ]
-              ++ lib.optionals (cfg.listenE2ee != null) [
-                "--listen-e2ee"
-                cfg.listenE2ee
-              ]
-              ++ lib.optionals (cfg.relayUrl != null) [
-                "--relay-url"
-                cfg.relayUrl
-              ]
-              ++ lib.optionals (cfg.pushBridgeUrl != null) [
-                "--push-bridge-url"
-                cfg.pushBridgeUrl
-              ]
-              ++ lib.concatMap (ep: [
-                "--advertise-endpoint"
-                ep
-              ]) cfg.advertiseEndpoints;
-          in
-          {
-            options.services.akmuxd = {
-              enable = lib.mkEnableOption "AkironMux v3 persistent Host Daemon (akmuxd) Home Manager user service";
-              package = lib.mkOption {
-                type = lib.types.package;
-                default = self.packages.${pkgs.stdenv.hostPlatform.system}.akmuxd;
-                description = "The akmuxd package to run.";
-              };
-              listenE2ee = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
-                default = null;
-                description = "Optional TCP bind address for Direct E2EE WebSocket listener.";
-              };
-              advertiseEndpoints = lib.mkOption {
+              extraArgs = lib.mkOption {
                 type = lib.types.listOf lib.types.str;
                 default = [ ];
-                description = "Advertised Direct E2EE endpoints embedded in Pairing Offers.";
+                example = [ ];
+                description = "Extra command-line arguments appended to `akmuxd serve`.";
               };
-              relayUrl = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
-                default = null;
-                description = "Optional zero-knowledge akmux-relay WebSocket URL.";
-              };
-              pushBridgeUrl = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
-                default = null;
-                description = "Optional stateless zero-plaintext HTTP Push Bridge endpoint.";
+              environment = lib.mkOption {
+                type = lib.types.attrsOf lib.types.str;
+                default = { };
+                example = {
+                  AKMUX_HOST_VAULT = "1";
+                };
+                description = "Additional environment variables passed to the akmuxd systemd user service.";
               };
             };
 
-            config = lib.mkIf cfg.enable {
-              systemd.user.services.akmuxd = {
-                Unit = {
-                  Description = "AkironMux v3 Host Daemon (akmuxd)";
-                  After = [ "network-online.target" ];
-                };
-                Service = {
-                  ExecStart = "${cfg.package}/bin/akmuxd ${lib.escapeShellArgs args}";
-                  Restart = "on-failure";
-                  RestartSec = 3;
-                };
-                Install = {
-                  WantedBy = [ "default.target" ];
+          mkAkmuxdArgs =
+            lib: cfg:
+            [ "serve" ]
+            ++ lib.optionals cfg.noTray [ "--no-tray" ]
+            ++ lib.optionals (cfg.socket != null) [
+              "--socket"
+              cfg.socket
+            ]
+            ++ lib.optionals (cfg.listenE2ee != null) [
+              "--listen-e2ee"
+              cfg.listenE2ee
+            ]
+            ++ lib.optionals (cfg.relayUrl != null) [
+              "--relay-url"
+              cfg.relayUrl
+            ]
+            ++ lib.optionals (cfg.pushBridgeUrl != null) [
+              "--push-bridge-url"
+              cfg.pushBridgeUrl
+            ]
+            ++ lib.concatMap (ep: [
+              "--advertise-endpoint"
+              ep
+            ]) cfg.advertiseEndpoints
+            ++ cfg.extraArgs;
+        in
+        {
+          nixosModules.akmuxd =
+            {
+              config,
+              lib,
+              pkgs,
+              ...
+            }:
+            let
+              cfg = config.services.akmuxd;
+              args = mkAkmuxdArgs lib cfg;
+            in
+            {
+              options.services.akmuxd = mkAkmuxdOptions {
+                inherit lib pkgs;
+                serviceDescription = "AkironMux v3 persistent Host Daemon (akmuxd) user service";
+              };
+
+              config = lib.mkIf cfg.enable {
+                systemd.user.services.akmuxd = {
+                  description = "AkironMux v3 Host Daemon (akmuxd)";
+                  wantedBy = [ "default.target" ];
+                  after = [ "network-online.target" ];
+                  environment = cfg.environment;
+                  serviceConfig = {
+                    Type = "simple";
+                    ExecStart = "${cfg.package}/bin/akmuxd ${lib.escapeShellArgs args}";
+                    Restart = "on-failure";
+                    RestartSec = "3s";
+                  };
                 };
               };
             };
-          };
-      };
+
+          homeManagerModules.akmuxd =
+            {
+              config,
+              lib,
+              pkgs,
+              ...
+            }:
+            let
+              cfg = config.services.akmuxd;
+              args = mkAkmuxdArgs lib cfg;
+            in
+            {
+              options.services.akmuxd = mkAkmuxdOptions {
+                inherit lib pkgs;
+                serviceDescription = "AkironMux v3 persistent Host Daemon (akmuxd) Home Manager user service";
+              };
+
+              config = lib.mkIf cfg.enable {
+                systemd.user.services.akmuxd = {
+                  Unit = {
+                    Description = "AkironMux v3 Host Daemon (akmuxd)";
+                    After = [ "network-online.target" ];
+                  };
+                  Service =
+                    {
+                      Type = "simple";
+                      ExecStart = "${cfg.package}/bin/akmuxd ${lib.escapeShellArgs args}";
+                      Restart = "on-failure";
+                      RestartSec = 3;
+                    }
+                    // lib.optionalAttrs (cfg.environment != { }) {
+                      Environment = lib.mapAttrsToList (
+                        k: v: ''"${k}=${lib.replaceStrings [ "\\" "\"" ] [ "\\\\" "\\\"" ] v}"''
+                      ) cfg.environment;
+                    };
+                  Install = {
+                    WantedBy = [ "default.target" ];
+                  };
+                };
+              };
+            };
+        };
 
       perSystem =
         { system, ... }:
@@ -252,7 +267,9 @@
           linuxChromiumRpath = pkgs.lib.makeLibraryPath linuxChromiumRuntimeLibs;
           linuxElfInterpreter = pkgs.stdenv.cc.bintools.dynamicLinker;
 
-          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
+          buildInputs = [
+            pkgs.sqlite
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
 
           linuxHybridEglHook = ''
             if [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] &&
@@ -282,8 +299,9 @@
             inherit version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            nativeBuildInputs = [
               pkgs.pkg-config
+            ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.makeWrapper
             ];
             nativeCheckInputs = [ pkgs.git ];
@@ -351,10 +369,13 @@
             inherit version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            nativeBuildInputs = [
+              pkgs.pkg-config
+            ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.makeWrapper
             ];
             nativeCheckInputs = [ pkgs.git ];
+            buildInputs = [ pkgs.sqlite ];
             cargoBuildFlags = [
               "-p"
               "akmux-daemon"

@@ -119,7 +119,7 @@ pub(crate) fn detect_use_host_vault() -> bool
 }
 
 #[cfg(target_os = "linux")]
-fn is_wsl_linux_environment() -> bool
+pub(crate) fn is_wsl_linux_environment() -> bool
 {
     if std::env::var("WSL_DISTRO_NAME").ok().is_some_and(|v| !v.trim().is_empty()) || std::env::var("WSL_INTEROP").ok().is_some_and(|v| !v.trim().is_empty()) {
         return true;

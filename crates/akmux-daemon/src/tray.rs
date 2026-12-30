@@ -13,15 +13,39 @@ use std::sync::Arc;
 
 use crate::engine::DaemonEngine;
 
+/// Returns whether the Linux daemon-hosted SNI tray should be spawned for the given environment.
+/// Skips WSL (including WSLg where display/D-Bus vars may be set without an SNI host),
+/// SSH sessions, and headless environments lacking a graphical display or D-Bus session bus.
+#[cfg(target_os = "linux")]
+fn should_spawn_linux_tray(is_wsl: bool, ssh_connection: Option<&str>, ssh_tty: Option<&str>, wayland: Option<&str>, display: Option<&str>, dbus_addr: Option<&str>) -> bool
+{
+    let non_empty = |v: Option<&str>| v.is_some_and(|s| !s.trim().is_empty());
+    if is_wsl || non_empty(ssh_connection) || non_empty(ssh_tty) {
+        return false;
+    }
+    (non_empty(wayland) || non_empty(display)) && non_empty(dbus_addr)
+}
+
 /// Spawns the background system tray task if running in a graphical session.
 /// Automatically skips headless SSH/WSL/CI environments.
 pub fn spawn_daemon_tray(engine: Arc<DaemonEngine>)
 {
     #[cfg(target_os = "linux")]
     {
-        let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
-        let has_dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some();
-        if !has_display || !has_dbus {
+        let is_wsl = crate::engine::is_wsl_linux_environment();
+        let ssh_connection = std::env::var("SSH_CONNECTION").ok();
+        let ssh_tty = std::env::var("SSH_TTY").ok();
+        let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+        let display = std::env::var("DISPLAY").ok();
+        let dbus_addr = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+        if !should_spawn_linux_tray(
+            is_wsl,
+            ssh_connection.as_deref(),
+            ssh_tty.as_deref(),
+            wayland_display.as_deref(),
+            display.as_deref(),
+            dbus_addr.as_deref(),
+        ) {
             return;
         }
         tokio::spawn(async move {
@@ -464,6 +488,52 @@ mod linux_sni
             let (w128, h128, buf128) = decode_png_to_sni_argb32(TRAY_PNG_128).expect("128x128 PNG must decode cleanly");
             assert_eq!((w128, h128), (128, 128));
             assert_eq!(buf128.len(), 128 * 128 * 4);
+        }
+
+        #[test]
+        fn linux_tray_skips_wsl_ssh_and_empty_headless_envs()
+        {
+            assert!(super::super::should_spawn_linux_tray(
+                false,
+                None,
+                None,
+                Some("wayland-0"),
+                None,
+                Some("unix:path=/run/user/1000/bus")
+            ));
+            assert!(!super::super::should_spawn_linux_tray(
+                true,
+                None,
+                None,
+                Some("wayland-0"),
+                Some(":0"),
+                Some("unix:path=/run/user/1000/bus")
+            ));
+            assert!(!super::super::should_spawn_linux_tray(
+                false,
+                Some("10.0.0.1 54321 10.0.0.2 22"),
+                None,
+                None,
+                Some("localhost:10.0"),
+                Some("unix:path=/run/user/1000/bus")
+            ));
+            assert!(!super::super::should_spawn_linux_tray(
+                false,
+                None,
+                Some("/dev/pts/0"),
+                Some("wayland-0"),
+                None,
+                Some("unix:path=/run/user/1000/bus")
+            ));
+            assert!(!super::super::should_spawn_linux_tray(
+                false,
+                None,
+                None,
+                Some("   "),
+                Some(""),
+                Some("unix:path=/run/user/1000/bus")
+            ));
+            assert!(!super::super::should_spawn_linux_tray(false, None, None, Some("wayland-0"), None, Some("")));
         }
     }
 }

@@ -10,11 +10,14 @@ mod quota;
 mod quota_popover;
 mod row;
 mod sessions;
+mod surface;
 
 use akmux_protocol::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+
+use self::surface::SidebarSurface;
 
 use crate::i18n;
 use crate::state::{SettingsSection, ShellMode};
@@ -33,6 +36,7 @@ impl AkironMuxApp
         let host_status = self.state.active_host_info().map(|h| h.status).unwrap_or(HostStatus::Online);
         let is_connecting_host = host_status == HostStatus::Connecting;
         let translucent = self.state.preferences.translucent_sidebar;
+        let sb = SidebarSurface::resolve(p, translucent);
         let top_bar = self.render_sidebar_top_bar(p, cx);
         let host_banner = self.render_sidebar_host_status_banner(p, cx);
 
@@ -48,7 +52,7 @@ impl AkironMuxApp
                     .px_2p5()
                     .rounded_lg()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .hover(move |s| s.bg(sb.hover_bg))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -71,7 +75,7 @@ impl AkironMuxApp
                             .child(lucide(IconName::SquarePen, 15., p.text_secondary))
                             .child(i18n::text(lang, "nav.new_thread")),
                     )
-                    .child(div().text_xs().text_color(rgb(p.text_secondary)).child(i18n::shortcut_label("N"))),
+                    .child(div().text_xs().text_color(sb.text_secondary).child(i18n::shortcut_label("N"))),
             )
             .child(
                 div()
@@ -80,7 +84,7 @@ impl AkironMuxApp
                     .px_2p5()
                     .rounded_lg()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .hover(move |s| s.bg(sb.hover_bg))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -102,7 +106,7 @@ impl AkironMuxApp
                             .child(lucide(IconName::Search, 15., p.text_secondary))
                             .child(i18n::text(lang, "nav.search")),
                     )
-                    .child(div().text_xs().text_color(rgb(p.text_secondary)).child(i18n::shortcut_label("K"))),
+                    .child(div().text_xs().text_color(sb.text_secondary).child(i18n::shortcut_label("K"))),
             )
             .child(
                 div()
@@ -111,9 +115,15 @@ impl AkironMuxApp
                     .px_2p5()
                     .rounded_lg()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .border_1()
+                    .border_color(if self.state.shell_mode == ShellMode::Automations {
+                        sb.active_border
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(move |s| s.bg(sb.hover_bg))
                     .bg(if self.state.shell_mode == ShellMode::Automations {
-                        rgb(p.active_bg)
+                        sb.active_bg
                     } else {
                         rgba(0x00000000)
                     })
@@ -154,7 +164,7 @@ impl AkironMuxApp
             .justify_between()
             .bg(sidebar_bg)
             .border_r_1()
-            .border_color(rgb(p.border))
+            .border_color(sb.divider)
             .p_2p5()
             .gap_2()
             .child(top_bar)
@@ -174,13 +184,13 @@ impl AkironMuxApp
                             div()
                                 .p_3()
                                 .rounded_xl()
-                                .bg(rgb(p.card_bg))
+                                .bg(sb.card_bg)
                                 .border_1()
-                                .border_color(rgb(p.border))
+                                .border_color(sb.divider)
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .child(div().text_xs().text_color(rgb(p.text_secondary)).child(i18n::text(lang, "nav.no_enabled_agents")))
+                                .child(div().text_xs().text_color(sb.text_secondary).child(i18n::text(lang, "nav.no_enabled_agents")))
                                 .child(self.primary_btn(
                                     "btn-sidebar-enable-agents",
                                     i18n::text(lang, "composer.manage_agents"),
@@ -202,7 +212,7 @@ impl AkironMuxApp
                             .pt_1()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text_secondary))
+                            .text_color(sb.text_secondary)
                             .child(
                                 div()
                                     .id("btn-toggle-sessions-section")
@@ -215,7 +225,7 @@ impl AkironMuxApp
                                     .gap_1()
                                     .drag_over::<drag::DraggedThread>(move |style, dragged, _, _| {
                                         if dragged.space == ThreadSpace::Session {
-                                            style.bg(rgb(p.active_bg)).border_1().border_color(rgb(p.accent_bg))
+                                            style.bg(sb.active_bg).border_1().border_color(rgb(p.accent_bg))
                                         } else {
                                             style
                                         }
@@ -248,7 +258,7 @@ impl AkironMuxApp
                                             .p_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                                            .hover(move |s| s.bg(sb.icon_hover_bg))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.switch_to_new_draft(ThreadSpace::Session, None, None, window, cx);
                                                 this.active_overlay = ActiveOverlay::None;
@@ -264,7 +274,7 @@ impl AkironMuxApp
                                             .p_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                                            .hover(move |s| s.bg(sb.icon_hover_bg))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.active_overlay = ActiveOverlay::SessionSectionMenu {
                                                     anchor_key: "sidebar-session-more".into(),
@@ -287,7 +297,7 @@ impl AkironMuxApp
                             .pt_2()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text_secondary))
+                            .text_color(sb.text_secondary)
                             .child(
                                 div()
                                     .id("btn-toggle-projects-section")
@@ -319,7 +329,7 @@ impl AkironMuxApp
                                             .p_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                                            .hover(move |s| s.bg(sb.icon_hover_bg))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.open_add_project_folder_browser(window, cx);
                                             }))
@@ -332,7 +342,7 @@ impl AkironMuxApp
                                             .p_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                                            .hover(move |s| s.bg(sb.icon_hover_bg))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.active_overlay = ActiveOverlay::ProjectSectionMenu {
                                                     anchor_key: "sidebar-project-more".into(),
@@ -356,7 +366,7 @@ impl AkironMuxApp
                     .when_some(host_banner, |el, banner| el.child(banner))
                     .when_some(quota_card, |el, card| el.child(card))
                     .child(
-                        div().pt_2().border_t_1().border_color(rgb(p.border)).child(
+                        div().pt_2().border_t_1().border_color(sb.divider).child(
                             div()
                                 .id("btn-open-settings")
                                 .w_full()
@@ -364,7 +374,7 @@ impl AkironMuxApp
                                 .px_2p5()
                                 .rounded_lg()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgb(p.hover_bg)))
+                                .hover(move |s| s.bg(sb.hover_bg))
                                 .flex()
                                 .items_center()
                                 .gap_2()

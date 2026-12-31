@@ -1,6 +1,6 @@
 {
   "name": "akmux-mobile",
-  "version": "3.0.20",
+  "version": "3.0.21",
   "private": true,
   "engines": {
     "pnpm": ">=10"

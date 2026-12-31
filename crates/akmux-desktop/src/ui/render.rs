@@ -92,8 +92,10 @@ impl Render for AkironMuxApp
             self.last_translucent_sidebar = Some(backdrop_key);
             window.set_background_appearance(super::window_chrome::resolve_window_background_appearance(want_translucent, backdrop_material));
             super::window_chrome::sync_windows_native_backdrop(window, want_translucent, backdrop_material, p.is_dark);
+            window.refresh();
             if let Some(root_weak) = self.root_entity.clone() {
-                window.defer(cx, move |_window, cx| {
+                window.defer(cx, move |window, cx| {
+                    super::window_chrome::sync_windows_native_backdrop(window, want_translucent, backdrop_material, p.is_dark);
                     if let Some(root_ent) = root_weak.upgrade() {
                         let want_bg = if want_translucent { Some(transparent_black().into()) } else { None };
                         root_ent.update(cx, |r, cx| {
@@ -103,6 +105,7 @@ impl Render for AkironMuxApp
                             }
                         });
                     }
+                    window.refresh();
                 });
             }
         }

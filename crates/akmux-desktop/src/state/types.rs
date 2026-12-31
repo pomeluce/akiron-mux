@@ -92,6 +92,8 @@ pub struct OfficialQuotaState
     pub loading: bool,
     pub selected_agent: Option<AgentKind>,
     pub fetched_host_id: Option<String>,
+    pub last_fetched_at: Option<std::time::Instant>,
+    pub needs_refresh: bool,
 }
 
 /// Persisted top-level sidebar folding & manual ordering state (`#5`, `#8`).

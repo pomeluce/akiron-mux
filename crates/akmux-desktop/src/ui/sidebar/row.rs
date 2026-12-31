@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::drag::{DraggedThread, SidebarDragGhost};
+use super::surface::SidebarSurface;
 use crate::i18n;
 use crate::state::ShellMode;
 use crate::theme::NeutralPalette;
@@ -72,8 +73,8 @@ fn render_status_tag(status: SidebarThreadStatus, lang: i18n::Language, p: Neutr
     };
 
     div()
+        .h(px(18.))
         .px_1p5()
-        .py_0p5()
         .rounded_full()
         .flex_shrink_0()
         .bg(bg_color)
@@ -86,7 +87,7 @@ fn render_status_tag(status: SidebarThreadStatus, lang: i18n::Language, p: Neutr
         .child(
             div()
                 .text_size(px(10.))
-                .line_height(px(12.))
+                .line_height(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color)
                 .child(i18n::text(lang, label_key)),
@@ -98,6 +99,7 @@ impl AkironMuxApp
     pub(in crate::ui) fn render_thread_row(&self, t: &ThreadSummary, active_id: Option<&str>, depth: u8, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
     {
         let lang = self.state.language;
+        let sb = SidebarSurface::resolve(p, self.state.preferences.translucent_sidebar);
         let selected = active_id == Some(t.id.as_str()) && self.state.shell_mode == ShellMode::Workspace;
         let renaming = self.inline_rename_target.as_ref() == Some(&InlineRenameTarget::SidebarThread(t.id.clone()));
         let tid = t.id.clone();
@@ -113,7 +115,9 @@ impl AkironMuxApp
                 .pl(left_pad)
                 .pr_2()
                 .rounded_lg()
-                .bg(rgb(p.active_bg))
+                .bg(sb.active_bg)
+                .border_1()
+                .border_color(sb.active_border)
                 .flex()
                 .items_center()
                 .gap_1()
@@ -124,7 +128,7 @@ impl AkironMuxApp
                         .p_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.hover_bg)))
+                        .hover(move |s| s.bg(sb.icon_hover_bg))
                         .on_click(cx.listener(|this, _, window, cx| this.commit_inline_rename(window, cx)))
                         .child(lucide(IconName::Check, 13., p.text_primary)),
                 )
@@ -134,7 +138,7 @@ impl AkironMuxApp
                         .p_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.hover_bg)))
+                        .hover(move |s| s.bg(sb.icon_hover_bg))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_inline_rename(cx)))
                         .child(lucide(IconName::X, 13., p.text_secondary)),
                 )
@@ -155,8 +159,10 @@ impl AkironMuxApp
             .pl(left_pad)
             .pr_2()
             .rounded_lg()
-            .bg(if selected { rgb(p.active_bg) } else { rgba(0x00000000) })
-            .hover(|s| s.bg(rgb(p.hover_bg)))
+            .border_1()
+            .border_color(if selected { sb.active_border } else { rgba(0x00000000) })
+            .bg(if selected { sb.active_bg } else { rgba(0x00000000) })
+            .hover(move |s| s.bg(if selected { sb.active_bg } else { sb.hover_bg }))
             .flex()
             .items_center()
             .justify_between()
@@ -221,7 +227,7 @@ impl AkironMuxApp
                         .min_w_0()
                         .text_size(px(13.))
                         .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                        .text_color(if selected { rgb(p.text_primary) } else { rgb(p.text_secondary) })
+                        .text_color(if selected { rgb(p.text_primary) } else { sb.text_secondary })
                         .truncate()
                         .child(t.title.clone()),
                 ),
@@ -240,7 +246,7 @@ impl AkironMuxApp
                         .p_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.active_bg)))
+                        .hover(move |s| s.bg(sb.icon_hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.active_overlay = ActiveOverlay::ThreadMenu {
                                 thread_id: tid_menu.clone(),

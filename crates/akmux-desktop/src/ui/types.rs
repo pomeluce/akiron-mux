@@ -30,6 +30,16 @@ pub(crate) struct SavedThreadScroll
     pub pinned_to_bottom: bool,
 }
 
+/// Decoded high-fidelity rendered document page cached on the desktop UI (`#39`).
+#[derive(Clone)]
+pub(in crate::ui) struct CachedDocPage
+{
+    pub page_number: u32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub image: Arc<Image>,
+}
+
 /// Live desktop session snapshot preserved across tray hide/reopen on platforms that close the native window (`#27`).
 pub(in crate::ui) struct PreservedDesktopSession
 {
@@ -197,6 +207,8 @@ pub struct AkironMuxApp
     pub(in crate::ui) cached_browser_render_image: Option<Arc<RenderImage>>,
     pub(in crate::ui) cached_file_preview_key: String,
     pub(in crate::ui) cached_file_image: Option<Arc<Image>>,
+    pub(in crate::ui) cached_file_doc_pages: Vec<CachedDocPage>,
+    pub(in crate::ui) file_preview_loading_path: Option<String>,
     pub(in crate::ui) file_image_zoom: f32,
     pub(in crate::ui) file_xlsx_sheet_idx: usize,
 

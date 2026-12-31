@@ -142,6 +142,16 @@ pub enum WorkspaceFileContentKind
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDocumentPage
+{
+    pub page_number: u32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceFilePreview
 {
     pub rel_path: String,
@@ -170,6 +180,15 @@ pub struct WorkspaceFilePreview
     /// Document format label (e.g. `"docx"`, `"xlsx"`, `"pptx"`, `"odt"`, `"pdf"`, `"html"`).
     #[serde(default)]
     pub document_format: Option<String>,
+    /// High-fidelity rasterized document pages (PNG) rendered via native PDF/Office/Browser engines (`#39`).
+    #[serde(default)]
+    pub rendered_pages: Vec<WorkspaceDocumentPage>,
+    /// Total document page count when known (`#39`).
+    #[serde(default)]
+    pub total_pages: Option<u32>,
+    /// Name of the native visual renderer used (e.g. `"Poppler"`, `"WinRT PDF"`, `"LibreOffice"`, `"WPS Office"`).
+    #[serde(default)]
+    pub renderer_engine: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,10 +374,16 @@ pub fn guess_mime_for_path(path: &std::path::Path) -> &'static str
     }
     match ext.as_str() {
         "pdf" => "application/pdf",
+        "doc" => "application/msword",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "rtf" => "application/rtf",
         "md" | "markdown" => "text/markdown",
         "json" | "jsonl" => "application/json",
         "html" | "htm" => "text/html",

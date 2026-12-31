@@ -1,13 +1,20 @@
-//! Official account quota RPC loader and compact sidebar trigger row (`#1`, `#25`).
+//! Official account quota RPC loader, live periodic auto-refresh (`#41`), and compact sidebar trigger row (`#1`, `#25`, `#38`).
+
+use std::time::{Duration, Instant};
 
 use akmux_protocol::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
+use super::surface::SidebarSurface;
 use crate::i18n::Language;
 use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
 use crate::ui::{ActiveOverlay, AkironMuxApp};
+
+const QUOTA_AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(45);
+const QUOTA_POPOVER_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const QUOTA_OPEN_STALE_AFTER: Duration = Duration::from_secs(15);
 
 pub(super) fn quota_pct_color(pct: Option<u8>, p: NeutralPalette) -> u32
 {
@@ -48,10 +55,17 @@ impl AkironMuxApp
             return;
         }
         let active_host = self.state.active_host_id.clone();
-        if self.state.official_quota.fetched_host_id.as_deref() == Some(active_host.as_str()) {
+        let host_changed = self.state.official_quota.fetched_host_id.as_deref() != Some(active_host.as_str());
+        let popover_open = matches!(self.active_overlay, ActiveOverlay::OfficialQuotaPopover { .. });
+        let interval = if popover_open { QUOTA_POPOVER_REFRESH_INTERVAL } else { QUOTA_AUTO_REFRESH_INTERVAL };
+        let is_stale = self.state.official_quota.last_fetched_at.is_none_or(|ts| ts.elapsed() >= interval);
+        let turn_triggered = self.state.official_quota.needs_refresh && self.state.official_quota.last_fetched_at.is_none_or(|ts| ts.elapsed() >= Duration::from_secs(5));
+        if !host_changed && !is_stale && !turn_triggered {
             return;
         }
-        self.refresh_official_quotas_async(false, cx);
+        self.state.official_quota.needs_refresh = false;
+        let force = turn_triggered || popover_open;
+        self.refresh_official_quotas_async(force, cx);
     }
 
     pub(in crate::ui) fn refresh_official_quotas_async(&mut self, force_refresh: bool, cx: &mut Context<Self>)
@@ -62,6 +76,7 @@ impl AkironMuxApp
         let host_id = self.state.active_host_id.clone();
         self.state.official_quota.loading = true;
         self.state.official_quota.fetched_host_id = Some(host_id.clone());
+        self.state.official_quota.last_fetched_at = Some(Instant::now());
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_executor()
@@ -70,6 +85,7 @@ impl AkironMuxApp
             let _ = weak.update(cx, |this, cx| {
                 if this.state.active_host_id == host_id {
                     this.state.official_quota.loading = false;
+                    this.state.official_quota.last_fetched_at = Some(Instant::now());
                     if let Ok(RpcResponse::OfficialQuotas(list)) = res {
                         this.state.official_quota.quotas = list;
                     }
@@ -87,6 +103,7 @@ impl AkironMuxApp
             return None;
         }
         let lang = self.state.language;
+        let sb = SidebarSurface::resolve(p, self.state.preferences.translucent_sidebar);
         let qstate = &self.state.official_quota;
         let is_open = matches!(self.active_overlay, ActiveOverlay::OfficialQuotaPopover { .. });
 
@@ -113,15 +130,22 @@ impl AkironMuxApp
                 .gap_1p5()
                 .child(
                     div()
+                        .h(px(18.))
                         .px_1p5()
-                        .py_0p5()
                         .rounded_full()
                         .bg(rgba((col << 8) | if p.is_dark { 0x22 } else { 0x16 }))
                         .flex()
                         .items_center()
                         .gap_1()
                         .child(div().w(px(5.)).h(px(5.)).rounded_full().bg(rgb(col)))
-                        .child(div().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(col)).child(format!("{pct}%"))),
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .line_height(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(col))
+                                .child(format!("{pct}%")),
+                        ),
                 )
                 .child(lucide(IconName::ChevronRight, 13., p.text_secondary))
                 .into_any_element()
@@ -139,8 +163,10 @@ impl AkironMuxApp
                     .px_2p5()
                     .rounded_lg()
                     .cursor_pointer()
-                    .bg(if is_open { rgb(p.active_bg) } else { rgba(0x00000000) })
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .border_1()
+                    .border_color(if is_open { sb.active_border } else { rgba(0x00000000) })
+                    .bg(if is_open { sb.active_bg } else { rgba(0x00000000) })
+                    .hover(move |s| s.bg(if is_open { sb.active_bg } else { sb.hover_bg }))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -153,8 +179,9 @@ impl AkironMuxApp
                             this.active_overlay = ActiveOverlay::OfficialQuotaPopover {
                                 anchor_key: "sidebar-official-quota".into(),
                             };
-                            if this.state.official_quota.quotas.is_empty() && !this.state.official_quota.loading {
-                                this.refresh_official_quotas_async(false, cx);
+                            let stale = this.state.official_quota.last_fetched_at.is_none_or(|ts| ts.elapsed() >= QUOTA_OPEN_STALE_AFTER);
+                            if (this.state.official_quota.quotas.is_empty() || stale) && !this.state.official_quota.loading {
+                                this.refresh_official_quotas_async(true, cx);
                             }
                         } else {
                             this.active_overlay = ActiveOverlay::None;

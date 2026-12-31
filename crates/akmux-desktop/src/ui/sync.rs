@@ -286,17 +286,37 @@ impl AkironMuxApp
     {
         let Some(preview) = &self.state.workspace_file_preview else {
             self.cached_file_image = None;
+            self.cached_file_doc_pages.clear();
             self.cached_file_preview_key.clear();
             self.file_image_zoom = 1.0;
             self.file_xlsx_sheet_idx = 0;
             return;
         };
-        let key = format!("{}:{}:{:?}", preview.rel_path, preview.size_bytes, preview.kind);
+        let key = format!("{}:{}:{:?}:{}", preview.rel_path, preview.size_bytes, preview.kind, preview.rendered_pages.len());
         let key_changed = self.cached_file_preview_key != key;
         if key_changed {
             self.cached_file_preview_key = key;
             self.file_image_zoom = 1.0;
             self.file_xlsx_sheet_idx = 0;
+            self.cached_file_doc_pages.clear();
+        }
+        if preview.kind == WorkspaceFileContentKind::Document {
+            self.cached_file_image = None;
+            if key_changed && !preview.rendered_pages.is_empty() {
+                let mut decoded = Vec::with_capacity(preview.rendered_pages.len());
+                for pg in &preview.rendered_pages {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&pg.base64_data) {
+                        decoded.push(super::CachedDocPage {
+                            page_number: pg.page_number,
+                            width_px: pg.width_px,
+                            height_px: pg.height_px,
+                            image: Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
+                        });
+                    }
+                }
+                self.cached_file_doc_pages = decoded;
+            }
+            return;
         }
         if preview.kind != WorkspaceFileContentKind::Image {
             self.cached_file_image = None;

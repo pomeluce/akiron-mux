@@ -8,6 +8,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::surface::SidebarSurface;
 use crate::i18n::{self, Language};
 use crate::theme::{redact_for_streamer, NeutralPalette};
 use crate::ui::icons::lucide;
@@ -45,22 +46,7 @@ impl AkironMuxApp
         };
 
         let translucent = self.state.preferences.translucent_sidebar;
-        let host_pill_bg = if translucent {
-            let a = if cfg!(target_os = "windows") {
-                if p.is_dark {
-                    0x66
-                } else {
-                    0x88
-                }
-            } else if p.is_dark {
-                0x8C
-            } else {
-                0xA8
-            };
-            rgba((p.card_bg << 8) | a)
-        } else {
-            rgb(p.card_bg)
-        };
+        let sb = SidebarSurface::resolve(p, translucent);
 
         let status_indicator: AnyElement = if is_connecting {
             spinning_loader("sb-host-top-spin", 12., p.accent_bg, reduce)
@@ -88,7 +74,7 @@ impl AkironMuxApp
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .hover(move |s| s.bg(sb.hover_bg))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.sidebar_collapsed = true;
                         cx.notify();
@@ -106,9 +92,9 @@ impl AkironMuxApp
                     .rounded_lg()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(if is_connecting { rgba((p.accent_bg << 8) | 0x66) } else { rgb(p.border) })
-                    .bg(host_pill_bg)
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .border_color(if is_connecting { rgba((p.accent_bg << 8) | 0x66) } else { sb.host_pill_border })
+                    .bg(sb.host_pill_bg)
+                    .hover(move |s| s.bg(sb.hover_bg))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -183,12 +169,13 @@ impl AkironMuxApp
         }
 
         let hid = active_host.host_id.clone();
+        let sb = SidebarSurface::resolve(p, self.state.preferences.translucent_sidebar);
         Some(
             div()
                 .px_2p5()
                 .py_1p5()
                 .rounded_lg()
-                .bg(rgb(p.card_bg))
+                .bg(sb.card_bg)
                 .border_1()
                 .border_color(rgb(p.status_warn))
                 .flex()
@@ -203,7 +190,7 @@ impl AkironMuxApp
                         .p_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.hover_bg)))
+                        .hover(move |s| s.bg(sb.icon_hover_bg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(distro) = hid.strip_prefix("wsl:") {
                                 if !this.state.is_wsl_distro_connected(distro) {

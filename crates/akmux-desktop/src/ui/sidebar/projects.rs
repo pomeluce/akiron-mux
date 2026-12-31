@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::drag::{DraggedProject, SidebarDragGhost};
+use super::surface::SidebarSurface;
 use crate::i18n::Language;
 use crate::state::{ProjectSortMode, SidebarProjection};
 use crate::theme::NeutralPalette;
@@ -18,6 +19,7 @@ impl AkironMuxApp
     {
         const MAX_PROJECT_THREADS_PREVIEW: usize = 5;
         let lang = self.state.language;
+        let sb = SidebarSurface::resolve(p, self.state.preferences.translucent_sidebar);
         let mut project_section = div().flex().flex_col().gap_0p5();
         match self.state.project_sort {
             ProjectSortMode::ByProject | ProjectSortMode::ByActivity | ProjectSortMode::Manual => {
@@ -44,7 +46,7 @@ impl AkironMuxApp
                             .h(px(34.))
                             .px_2()
                             .rounded_lg()
-                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                            .hover(move |s| s.bg(sb.hover_bg))
                             .on_drag(
                                 DraggedProject {
                                     project_id: pid_drag,
@@ -96,18 +98,26 @@ impl AkironMuxApp
                                     .when(has_branch, |el| {
                                         el.child(
                                             div()
+                                                .h(px(18.))
                                                 .px_1p5()
-                                                .py_0p5()
                                                 .rounded_full()
                                                 .flex_shrink_0()
-                                                .bg(rgb(p.active_bg))
+                                                .bg(sb.pill_bg)
                                                 .border_1()
-                                                .border_color(rgb(p.border))
+                                                .border_color(sb.pill_border)
                                                 .flex()
                                                 .items_center()
                                                 .gap_1()
                                                 .child(lucide(IconName::GitBranch, 10., p.text_secondary))
-                                                .child(div().max_w(px(72.)).truncate().text_size(px(10.5)).text_color(rgb(p.text_secondary)).child(branch))
+                                                .child(
+                                                    div()
+                                                        .max_w(px(72.))
+                                                        .truncate()
+                                                        .text_size(px(10.5))
+                                                        .line_height(px(11.5))
+                                                        .text_color(sb.pill_text)
+                                                        .child(branch),
+                                                )
                                                 .when(dirty, |el2| el2.child(div().w(px(4.)).h(px(4.)).rounded_full().bg(rgb(p.status_warn)))),
                                         )
                                     }),
@@ -123,7 +133,7 @@ impl AkironMuxApp
                                             .p_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.active_bg)))
+                                            .hover(move |s| s.bg(sb.icon_hover_bg))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.switch_to_new_draft(ThreadSpace::Project, None, Some(pid_new.clone()), window, cx);
                                                 this.active_overlay = ActiveOverlay::None;
@@ -139,7 +149,7 @@ impl AkironMuxApp
                                             .p_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.active_bg)))
+                                            .hover(move |s| s.bg(sb.icon_hover_bg))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.active_overlay = ActiveOverlay::ProjectMenu {
                                                     project_id: pid_menu.clone(),
@@ -190,12 +200,12 @@ impl AkironMuxApp
                                     .pr_2()
                                     .rounded_lg()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                                    .hover(move |s| s.bg(sb.hover_bg))
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
                                     .text_xs()
-                                    .text_color(rgb(p.text_secondary))
+                                    .text_color(sb.text_secondary)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.state.expanded_projects_all.remove(&pid_more) {
                                             this.state.expanded_projects_all.insert(pid_more.clone());

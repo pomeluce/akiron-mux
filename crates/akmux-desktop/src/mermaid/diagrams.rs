@@ -1,4 +1,4 @@
-//! Pure-Rust Mermaid renderers for `stateDiagram`, `classDiagram`, `erDiagram`, `pie`, and `mindmap`/`timeline` (`#24`).
+//! Pure-Rust Mermaid renderers for `stateDiagram`, `classDiagram`, `erDiagram`, and `pie` (`#24`, `#40`).
 
 use std::collections::HashMap;
 
@@ -234,17 +234,17 @@ pub(super) fn render_pie_chart(src: &str, theme: SvgTheme) -> Option<MermaidSvgR
         return None;
     }
 
-    let palette = ["#3b82f6", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#06b6d4", "#f97316", "#84cc16"];
-    let r = 84.0f64;
-    let inner_r = 44.0f64;
+    let palette = ["#3B82F6", "#10B981", "#8B5CF6", "#F59E0B", "#EC4899", "#06B6D4", "#F97316", "#6366F1"];
+    let r = 82.0f64;
+    let inner_r = 46.0f64;
     let cx = 122.0f64;
-    let top_off = if title.is_empty() { 28.0 } else { 50.0 };
+    let top_off = if title.is_empty() { 26.0 } else { 48.0 };
     let cy = top_off + r;
-    let legend_x = 240.0f32;
+    let legend_x = 236.0f32;
     let legend_w = slices
         .iter()
         .map(|(l, v)| measure_text_px(&format!("{l}  {:.0}%", v * 100.0 / total), 12.5) + 42.0)
-        .fold(160.0f32, f32::max);
+        .fold(156.0f32, f32::max);
     let total_w = legend_x + legend_w + 26.0;
     let total_h = (cy as f32 + r as f32 + 28.0).max(top_off as f32 + (slices.len() as f32) * 28.0 + 30.0);
 
@@ -273,7 +273,7 @@ pub(super) fn render_pie_chart(src: &str, theme: SvgTheme) -> Option<MermaidSvgR
             let y2 = cy + r * end.sin();
             let large = if sweep > std::f64::consts::PI { 1 } else { 0 };
             svg.push_str(&format!(
-                r#"<path d="M {cx:.1} {cy:.1} L {x1:.1} {y1:.1} A {r:.1} {r:.1} 0 {large} 1 {x2:.1} {y2:.1} Z" fill="{color}" stroke="{bg}" stroke-width="2.2" stroke-linejoin="round"/>"#,
+                r#"<path d="M {cx:.1} {cy:.1} L {x1:.1} {y1:.1} A {r:.1} {r:.1} 0 {large} 1 {x2:.1} {y2:.1} Z" fill="{color}" stroke="{bg}" stroke-width="2" stroke-linejoin="round"/>"#,
                 bg = theme.bg
             ));
             angle = end;
@@ -300,7 +300,6 @@ pub(super) fn render_pie_chart(src: &str, theme: SvgTheme) -> Option<MermaidSvgR
             pct = frac * 100.0,
         ));
     }
-    // Modern Donut cutout with clean total indicator
     svg.push_str(&format!(
         r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{inner_r:.1}" fill="{bg}"/>
 <text x="{cx:.1}" y="{t1:.1}" text-anchor="middle" font-size="15" font-weight="700">{cnt}</text>
@@ -318,72 +317,5 @@ pub(super) fn render_pie_chart(src: &str, theme: SvgTheme) -> Option<MermaidSvgR
         width: total_w,
         height: total_h,
         kind_label: "Pie",
-    })
-}
-
-pub(super) fn render_outline_diagram(src: &str, theme: SvgTheme, kind_label: &'static str) -> Option<MermaidSvgResult>
-{
-    let items: Vec<(usize, String)> = src
-        .lines()
-        .skip(1)
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let indent = l.chars().take_while(|c| c.is_whitespace()).count() / 2;
-            let txt = l.trim().trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | '"')).to_owned();
-            (indent.min(6), txt)
-        })
-        .collect();
-    if items.is_empty() {
-        return None;
-    }
-    let row_h = 36.0f32;
-    let total_w = items
-        .iter()
-        .map(|(ind, t)| 32.0 + (*ind as f32) * 28.0 + measure_text_px(t, 13.0) + 38.0)
-        .fold(280.0f32, f32::max);
-    let total_h = 32.0 + (items.len() as f32) * row_h + 16.0;
-    let mut svg = svg_header(total_w, total_h, theme);
-
-    let level_strokes = [theme.accent_stroke, theme.start_stroke, theme.cylinder_stroke, theme.decision_stroke];
-    let mut last_at_depth: HashMap<usize, (f32, f32)> = HashMap::new();
-
-    for (i, (indent, text)) in items.iter().enumerate() {
-        let x = 24.0 + (*indent as f32) * 28.0;
-        let y = 20.0 + (i as f32) * row_h;
-        let cy = y + 14.0;
-        if *indent > 0 {
-            if let Some(&(px, py)) = last_at_depth.get(&(indent - 1)) {
-                let c1x = px + 6.0;
-                svg.push_str(&format!(
-                    r#"<path d="M {px:.1} {py:.1} C {c1x:.1} {cy:.1}, {c1x:.1} {cy:.1}, {x:.1} {cy:.1}" fill="none" stroke="{edge}" stroke-width="1.4" stroke-linecap="round"/>"#,
-                    edge = theme.edge,
-                ));
-                svg.push('\n');
-            }
-        }
-        let bw = measure_text_px(text, 12.5) + 26.0;
-        let fill = if *indent == 0 { theme.accent_fill } else { theme.node_fill };
-        let stroke = level_strokes[*indent % level_strokes.len()];
-        let weight = if *indent == 0 { r#" font-weight="600""# } else { r#" font-weight="500""# };
-        svg.push_str(&format!(
-            r#"<rect x="{x:.1}" y="{sy:.1}" width="{bw:.1}" height="28" rx="8" fill="{sh}" opacity="{op}"/>
-<rect x="{x:.1}" y="{y:.1}" width="{bw:.1}" height="28" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.4"/>
-<text x="{tx:.1}" y="{ty:.1}" font-size="12.5"{weight}>{lbl}</text>
-"#,
-            sy = y + 2.0,
-            sh = theme.shadow_fill,
-            op = theme.shadow_opacity,
-            tx = x + 13.0,
-            ty = y + 18.2,
-            lbl = escape_xml(text),
-        ));
-        last_at_depth.insert(*indent, (x + 12.0, y + 28.0));
-    }
-    svg.push_str("</g></svg>");
-    Some(MermaidSvgResult {
-        svg_bytes: svg.into_bytes(),
-        width: total_w,
-        height: total_h,
-        kind_label,
     })
 }

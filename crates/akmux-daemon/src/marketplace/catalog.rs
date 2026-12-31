@@ -1,9 +1,9 @@
-//! Built-in curated catalogs and remote GitHub/JSON marketplace fetchers (`#3`, `#7`, `#10`).
+//! Curated built-in fallback catalogs aligned with active official marketplaces (`#36`):
+//! - Plugins: `openai/plugins` (`.agents/plugins/marketplace.json`)
+//! - MCP: Official MCP Registry (`registry.modelcontextprotocol.io`) + core reference servers
+//! - Skills: `anthropics/skills` (active open Agent Skills standard; replaces deprecated `openai/skills`)
 
 use akmux_protocol::*;
-use serde_json::Value;
-
-const MAX_CATALOG_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) fn builtin_catalog_for(src: &MarketplaceSourceDto) -> Vec<MarketplaceCatalogItemDto>
 {
@@ -11,31 +11,35 @@ pub(super) fn builtin_catalog_for(src: &MarketplaceSourceDto) -> Vec<Marketplace
         "builtin-plugins-official" => vec![
             mk_plugin(
                 src,
-                "plugin-pr-review",
-                "PR Review Workflow",
-                "Automated pull-request diff summarization, lint checks, and review comment templates.",
-                "https://github.com/openai/codex",
+                "builtin-plugins-official-linear",
+                "Linear",
+                "Search, create, and update Linear issues, projects, and initiatives directly from agent workflows.",
+                "https://github.com/openai/plugins/tree/main/plugins/linear",
+                "OpenAI Plugins",
             ),
             mk_plugin(
                 src,
-                "plugin-release-changelog",
-                "Release & Changelog Assistant",
-                "Generates categorized changelogs, version bumps, and release verification checklists.",
-                "https://github.com/openai/codex",
+                "builtin-plugins-official-figma",
+                "Figma",
+                "Inspect Figma designs, extract component specs, and generate code from design frames.",
+                "https://github.com/openai/plugins/tree/main/plugins/figma",
+                "OpenAI Plugins",
             ),
             mk_plugin(
                 src,
-                "plugin-test-guardian",
-                "Test Coverage Guardian",
-                "Tracks failing tests, flaky suites, and missing regression coverage across commits.",
-                "https://github.com/openai/codex",
+                "builtin-plugins-official-notion",
+                "Notion",
+                "Read, search, and update Notion docs, specs, and project databases.",
+                "https://github.com/openai/plugins/tree/main/plugins/notion",
+                "OpenAI Plugins",
             ),
             mk_plugin(
                 src,
-                "plugin-security-audit",
-                "Security & Secret Audit",
-                "Scans workspace diffs for secret leaks, unsafe shell quoting, and permission regressions.",
-                "https://github.com/openai/codex",
+                "builtin-plugins-official-github",
+                "GitHub",
+                "Manage pull requests, review comments, issues, and repository workflows.",
+                "https://github.com/openai/plugins/tree/main/plugins/github",
+                "OpenAI Plugins",
             ),
         ],
         "builtin-mcp-official" => vec![
@@ -91,38 +95,58 @@ pub(super) fn builtin_catalog_for(src: &MarketplaceSourceDto) -> Vec<Marketplace
         "builtin-skills-official" => vec![
             mk_skill(
                 src,
-                "code-review-checklist",
-                "Structured Code Review",
-                "Two-axis code review checking architecture, edge cases, and test coverage.",
-                "https://github.com/openai/skills",
+                "skill-creator",
+                "Skill Creator",
+                "Guide and workflow for designing, structuring, and evaluating reusable Agent Skills.",
+                "https://github.com/anthropics/skills/tree/main/skills/skill-creator",
+                "Anthropic",
             ),
             mk_skill(
                 src,
-                "release-notes-writer",
-                "Release Notes & Changelog",
-                "Summarizes recent commits and PRs into clean user-facing release notes.",
-                "https://github.com/openai/skills",
+                "mcp-builder",
+                "MCP Builder",
+                "Step-by-step guide for building reliable Model Context Protocol (MCP) servers and tools.",
+                "https://github.com/anthropics/skills/tree/main/skills/mcp-builder",
+                "Anthropic",
             ),
             mk_skill(
                 src,
-                "bug-root-cause",
-                "Root Cause Diagnosis",
-                "Hypothesis-driven debugging loop with minimal repro and regression tests.",
-                "https://github.com/openai/skills",
+                "frontend-design",
+                "Frontend Design",
+                "Craft distinctive, production-grade web interfaces with strong typography and layout.",
+                "https://github.com/anthropics/skills/tree/main/skills/frontend-design",
+                "Anthropic",
             ),
             mk_skill(
                 src,
-                "refactor-deep-module",
-                "Deep Module Refactor",
-                "Identifies shallow wrappers, reduces duplication, and sharpens module seams.",
-                "https://github.com/openai/skills",
+                "doc-coauthoring",
+                "Doc Coauthoring",
+                "Structured collaborative workflow for drafting technical specs, RFCs, and release notes.",
+                "https://github.com/anthropics/skills/tree/main/skills/doc-coauthoring",
+                "Anthropic",
+            ),
+            mk_skill(
+                src,
+                "docx",
+                "DOCX Document Suite",
+                "Create, inspect, and edit Word (.docx) documents with preserved formatting and tables.",
+                "https://github.com/anthropics/skills/tree/main/skills/docx",
+                "Anthropic",
+            ),
+            mk_skill(
+                src,
+                "pdf",
+                "PDF Document Suite",
+                "Extract text/tables, fill forms, merge, split, and generate high-fidelity PDF files.",
+                "https://github.com/anthropics/skills/tree/main/skills/pdf",
+                "Anthropic",
             ),
         ],
         _ => Vec::new(),
     }
 }
 
-fn mk_plugin(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, url: &str) -> MarketplaceCatalogItemDto
+fn mk_plugin(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, url: &str, author: &str) -> MarketplaceCatalogItemDto
 {
     MarketplaceCatalogItemDto {
         id: id.into(),
@@ -132,7 +156,7 @@ fn mk_plugin(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, url: 
         name: name.into(),
         description: desc.into(),
         version: "1.0.0".into(),
-        author: "Official".into(),
+        author: author.into(),
         install_url: url.into(),
         mcp_command: None,
         mcp_args: Vec::new(),
@@ -164,7 +188,7 @@ fn mk_mcp(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, cmd: &st
     }
 }
 
-fn mk_skill(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, url: &str) -> MarketplaceCatalogItemDto
+fn mk_skill(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, url: &str, author: &str) -> MarketplaceCatalogItemDto
 {
     MarketplaceCatalogItemDto {
         id: id.into(),
@@ -174,7 +198,7 @@ fn mk_skill(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, url: &
         name: name.into(),
         description: desc.into(),
         version: "1.0.0".into(),
-        author: "Community".into(),
+        author: author.into(),
         install_url: url.into(),
         mcp_command: None,
         mcp_args: Vec::new(),
@@ -183,144 +207,4 @@ fn mk_skill(src: &MarketplaceSourceDto, id: &str, name: &str, desc: &str, url: &
         installed_agents: Vec::new(),
         installed_global: false,
     }
-}
-
-pub(super) fn fetch_remote_marketplace_items(src: &MarketplaceSourceDto) -> Result<Vec<MarketplaceCatalogItemDto>, RpcError>
-{
-    if let Some((owner, repo)) = parse_github_repo_slug(&src.url) {
-        for candidate in [
-            format!("https://raw.githubusercontent.com/{owner}/{repo}/main/.claude-plugin/marketplace.json"),
-            format!("https://raw.githubusercontent.com/{owner}/{repo}/main/marketplace.json"),
-            format!("https://raw.githubusercontent.com/{owner}/{repo}/master/marketplace.json"),
-        ] {
-            if let Ok(bytes) = crate::archive::download_https_bytes(&candidate, MAX_CATALOG_JSON_BYTES) {
-                if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
-                    let parsed = parse_marketplace_json(src, &val);
-                    if !parsed.is_empty() {
-                        return Ok(parsed);
-                    }
-                }
-            }
-        }
-        if src.kind == MarketplaceKind::Skill {
-            let api = format!("https://api.github.com/repos/{owner}/{repo}/contents/skills");
-            if let Ok(bytes) = crate::archive::download_https_bytes(&api, MAX_CATALOG_JSON_BYTES) {
-                if let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&bytes) {
-                    let mut out = Vec::new();
-                    for entry in arr.into_iter().take(60) {
-                        if entry["type"].as_str() == Some("dir") {
-                            if let Some(name) = entry["name"].as_str() {
-                                out.push(MarketplaceCatalogItemDto {
-                                    id: format!("{}-{name}", src.id),
-                                    kind: MarketplaceKind::Skill,
-                                    source_id: src.id.clone(),
-                                    source_name: src.name.clone(),
-                                    name: name.to_owned(),
-                                    description: format!("Skill from {owner}/{repo}"),
-                                    version: "main".into(),
-                                    author: owner.clone(),
-                                    install_url: format!("https://github.com/{owner}/{repo}/tree/main/skills/{name}"),
-                                    mcp_command: None,
-                                    mcp_args: Vec::new(),
-                                    mcp_url: None,
-                                    installed: false,
-                                    installed_agents: Vec::new(),
-                                    installed_global: false,
-                                });
-                            }
-                        }
-                    }
-                    return Ok(out);
-                }
-            }
-        }
-        return Ok(Vec::new());
-    }
-
-    let bytes = crate::archive::download_https_bytes(&src.url, MAX_CATALOG_JSON_BYTES)?;
-    let val: Value = serde_json::from_slice(&bytes).map_err(|_| RpcError::new(RpcErrorCode::InvalidRequest, "invalid marketplace JSON"))?;
-    Ok(parse_marketplace_json(src, &val))
-}
-
-fn parse_github_repo_slug(raw_url: &str) -> Option<(String, String)>
-{
-    let parsed = url::Url::parse(raw_url).ok()?;
-    if !parsed.host_str()?.eq_ignore_ascii_case("github.com") {
-        return None;
-    }
-    let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
-    if segs.len() < 2 {
-        return None;
-    }
-    Some((segs[0].to_owned(), segs[1].trim_end_matches(".git").to_owned()))
-}
-
-pub(super) fn parse_marketplace_json(src: &MarketplaceSourceDto, val: &Value) -> Vec<MarketplaceCatalogItemDto>
-{
-    let arr = val
-        .get("plugins")
-        .or_else(|| val.get("servers"))
-        .or_else(|| val.get("mcp_servers"))
-        .or_else(|| val.get("skills"))
-        .or_else(|| val.get("items"))
-        .and_then(Value::as_array)
-        .or_else(|| val.as_array());
-    let Some(entries) = arr else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.iter().take(120) {
-        let Some(name) = entry.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let id = entry
-            .get("id")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("{}-{name}", src.id));
-        let desc = entry.get("description").and_then(Value::as_str).unwrap_or("").to_owned();
-        let ver = entry.get("version").and_then(Value::as_str).unwrap_or("1.0.0").to_owned();
-        let author = entry
-            .get("author")
-            .and_then(|a| a.as_str().or_else(|| a.get("name").and_then(Value::as_str)))
-            .unwrap_or("")
-            .to_owned();
-        let install_url = entry
-            .get("source")
-            .or_else(|| entry.get("url"))
-            .or_else(|| entry.get("download_url"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| src.url.clone());
-        let mcp_command = entry
-            .pointer("/mcp/command")
-            .or_else(|| entry.get("command"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        let mcp_args = entry
-            .pointer("/mcp/args")
-            .or_else(|| entry.get("args"))
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-            .unwrap_or_default();
-        let mcp_url = entry.pointer("/mcp/url").or_else(|| entry.get("mcp_url")).and_then(Value::as_str).map(ToOwned::to_owned);
-        out.push(MarketplaceCatalogItemDto {
-            id,
-            kind: src.kind,
-            source_id: src.id.clone(),
-            source_name: src.name.clone(),
-            name: name.to_owned(),
-            description: desc,
-            version: ver,
-            author,
-            install_url,
-            mcp_command,
-            mcp_args,
-            mcp_url,
-            installed: false,
-            installed_agents: Vec::new(),
-            installed_global: false,
-        });
-    }
-    out
 }

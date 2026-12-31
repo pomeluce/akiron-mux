@@ -223,6 +223,8 @@ impl WorkspaceState
         self.official_quota.loading = false;
         self.official_quota.quotas.clear();
         self.official_quota.fetched_host_id = None;
+        self.official_quota.last_fetched_at = None;
+        self.official_quota.needs_refresh = false;
         self.workspace_files_dirty = false;
         self.active_pairing_offer = None;
         self.active_pairing_uri = None;

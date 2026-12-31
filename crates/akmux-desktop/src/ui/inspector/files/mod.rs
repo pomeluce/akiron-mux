@@ -5,6 +5,7 @@
 
 mod doc_viewer;
 mod local_preview_server;
+mod page_viewer;
 pub(in crate::ui) mod preview;
 mod scrollbar;
 mod table_viewer;

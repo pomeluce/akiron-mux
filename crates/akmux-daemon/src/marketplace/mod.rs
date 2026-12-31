@@ -2,13 +2,18 @@
 //!
 //! Cohesive split:
 //! - `mod.rs`: SQLite-persisted marketplace source CRUD, skill slug normalization, catalog installation state matching, and tests
-//! - `catalog.rs`: curated official catalogs (`Plugin` / `Mcp` / `Skill`) and remote GitHub / JSON manifest fetchers.
+//! - `catalog.rs`: curated fallback official catalogs (`Plugin` / `Mcp` / `Skill`)
+//! - `remote.rs`: live remote GitHub / Official MCP Registry / JSON manifest fetchers with TTL cache.
 
 mod catalog;
+mod remote;
+
+use std::collections::HashSet;
 
 use akmux_protocol::*;
 
-use self::catalog::{builtin_catalog_for, fetch_remote_marketplace_items};
+use self::catalog::builtin_catalog_for;
+use self::remote::fetch_remote_marketplace_items_cached;
 use crate::storage::DaemonStorage;
 
 const KEY_MARKETPLACES: &str = "marketplace_sources_v1";
@@ -20,8 +25,8 @@ pub fn default_builtin_marketplaces() -> Vec<MarketplaceSourceDto>
         MarketplaceSourceDto {
             id: "builtin-plugins-official".into(),
             kind: MarketplaceKind::Plugin,
-            name: "Official Agent Plugins".into(),
-            url: "https://github.com/openai/codex".into(),
+            name: "OpenAI Codex Plugins".into(),
+            url: "https://github.com/openai/plugins".into(),
             builtin: true,
             enabled: true,
         },
@@ -29,15 +34,15 @@ pub fn default_builtin_marketplaces() -> Vec<MarketplaceSourceDto>
             id: "builtin-mcp-official".into(),
             kind: MarketplaceKind::Mcp,
             name: "MCP Official Registry".into(),
-            url: "https://github.com/modelcontextprotocol/servers".into(),
+            url: "https://registry.modelcontextprotocol.io/v0/servers?limit=40".into(),
             builtin: true,
             enabled: true,
         },
         MarketplaceSourceDto {
             id: "builtin-skills-official".into(),
             kind: MarketplaceKind::Skill,
-            name: "Codex & Agent Skills".into(),
-            url: "https://github.com/openai/skills".into(),
+            name: "Anthropic Agent Skills".into(),
+            url: "https://github.com/anthropics/skills".into(),
             builtin: true,
             enabled: true,
         },
@@ -226,13 +231,48 @@ pub fn fetch_marketplace_catalog(
     let installed_plugins = list_installed_plugins(storage);
     let mut items = Vec::new();
 
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut push_unique = |item: MarketplaceCatalogItemDto| {
+        let dedup_key = match kind {
+            MarketplaceKind::Skill => marketplace_skill_slug(&item),
+            MarketplaceKind::Mcp => marketplace_mcp_server_name(&item).to_ascii_lowercase(),
+            MarketplaceKind::Plugin => item.id.to_ascii_lowercase(),
+        };
+        if seen_keys.insert(dedup_key) {
+            items.push(item);
+        }
+    };
+
     for src in sources.into_iter().filter(|s| s.kind == kind && s.enabled) {
         if src.builtin {
-            items.extend(builtin_catalog_for(&src));
+            let live = if cfg!(test) {
+                Vec::new()
+            } else {
+                fetch_remote_marketplace_items_cached(&src).unwrap_or_default()
+            };
+            if kind == MarketplaceKind::Mcp {
+                // Keep core official MCP servers pinned first, then append live registry discoveries
+                for item in builtin_catalog_for(&src) {
+                    push_unique(item);
+                }
+                for item in live {
+                    push_unique(item);
+                }
+            } else if !live.is_empty() {
+                for item in live {
+                    push_unique(item);
+                }
+            } else {
+                for item in builtin_catalog_for(&src) {
+                    push_unique(item);
+                }
+            }
             continue;
         }
-        if let Ok(fetched) = fetch_remote_marketplace_items(&src) {
-            items.extend(fetched);
+        if let Ok(fetched) = fetch_remote_marketplace_items_cached(&src) {
+            for item in fetched {
+                push_unique(item);
+            }
         }
     }
 
@@ -303,7 +343,7 @@ mod tests
 {
     use serde_json::Value;
 
-    use super::catalog::parse_marketplace_json;
+    use super::remote::parse_marketplace_json;
     use super::*;
 
     #[test]
@@ -312,9 +352,11 @@ mod tests
         let storage = DaemonStorage::open_in_memory().unwrap();
         let initial = list_marketplaces(&storage);
         assert_eq!(initial.len(), 3);
-        assert!(initial.iter().any(|m| m.kind == MarketplaceKind::Plugin));
-        assert!(initial.iter().any(|m| m.kind == MarketplaceKind::Mcp));
-        assert!(initial.iter().any(|m| m.kind == MarketplaceKind::Skill));
+        assert!(initial.iter().any(|m| m.kind == MarketplaceKind::Plugin && m.url == "https://github.com/openai/plugins"));
+        assert!(initial
+            .iter()
+            .any(|m| m.kind == MarketplaceKind::Mcp && m.url.starts_with("https://registry.modelcontextprotocol.io/")));
+        assert!(initial.iter().any(|m| m.kind == MarketplaceKind::Skill && m.url == "https://github.com/anthropics/skills"));
 
         let added = add_marketplace(&storage, MarketplaceKind::Skill, "My Skills", "acme/agent-skills").unwrap();
         assert_eq!(added.len(), 4);
@@ -327,7 +369,7 @@ mod tests
         let enabled = vec![AgentKind::Codex, AgentKind::Antigravity];
         let skill_codex_only = SkillEntryDto {
             id: "s1".into(),
-            name: "release-notes-writer".into(),
+            name: "skill-creator".into(),
             description: String::new(),
             path: "/tmp/s1".into(),
             scope: SkillScope::AgentGlobal,
@@ -337,11 +379,11 @@ mod tests
             validation_warnings: vec![],
         };
         let skills = fetch_marketplace_catalog(&storage, MarketplaceKind::Skill, &[skill_codex_only], &[], &enabled);
-        let rn = skills.iter().find(|s| s.id == "release-notes-writer").unwrap();
-        assert!(rn.installed);
-        assert!(!rn.installed_global);
-        assert_eq!(rn.installed_agents, vec![AgentKind::Codex]);
-        assert!(!skills.iter().find(|s| s.id == "bug-root-cause").unwrap().installed);
+        let sc = skills.iter().find(|s| s.id == "skill-creator").unwrap();
+        assert!(sc.installed);
+        assert!(!sc.installed_global);
+        assert_eq!(sc.installed_agents, vec![AgentKind::Codex]);
+        assert!(!skills.iter().find(|s| s.id == "mcp-builder").unwrap().installed);
 
         let mcp_codex = McpServerDto {
             agent: AgentKind::Codex,
@@ -361,14 +403,54 @@ mod tests
         assert_eq!(gh.installed_agents, vec![AgentKind::Codex]);
         assert!(mcps.iter().all(|m| m.kind == MarketplaceKind::Mcp));
 
-        let sample: Value = serde_json::json!({
+        // Verify OpenAI `.agents/plugins/marketplace.json`, Anthropic `.claude-plugin/marketplace.json`,
+        // and Official MCP Registry v0 JSON schemas parse cleanly (`#36`).
+        let openai_plugins: Value = serde_json::json!({
             "plugins": [
-                { "name": "sentry", "description": "Inspect errors", "version": "2.0.0", "command": "npx", "args": ["-y", "@sentry/mcp"] }
+                { "name": "google-calendar", "category": "Productivity", "source": { "source": "local", "path": "./plugins/google-calendar" } }
             ]
         });
-        let parsed = parse_marketplace_json(&added[0], &sample);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].name, "sentry");
-        assert_eq!(parsed[0].mcp_command.as_deref(), Some("npx"));
+        let parsed_plugins = parse_marketplace_json(&initial[0], &openai_plugins);
+        assert_eq!(parsed_plugins.len(), 1);
+        assert_eq!(parsed_plugins[0].name, "Google Calendar");
+        assert_eq!(parsed_plugins[0].install_url, "https://github.com/openai/plugins/tree/main/plugins/google-calendar");
+
+        let anthropic_skills: Value = serde_json::json!({
+            "owner": { "name": "Anthropic" },
+            "plugins": [
+                { "name": "document-skills", "description": "Docs suite", "skills": ["./skills/xlsx", "./skills/pdf"] }
+            ]
+        });
+        let parsed_skills = parse_marketplace_json(&initial[2], &anthropic_skills);
+        assert_eq!(parsed_skills.len(), 2);
+        assert_eq!(parsed_skills[0].id, "xlsx");
+        assert_eq!(parsed_skills[0].install_url, "https://github.com/anthropics/skills/tree/main/skills/xlsx");
+
+        let mcp_registry: Value = serde_json::json!({
+            "servers": [
+                {
+                    "server": {
+                        "name": "io.example/weather",
+                        "title": "Weather MCP",
+                        "description": "Forecast tools",
+                        "version": "1.2.0",
+                        "remotes": [{ "type": "streamable-http", "url": "https://weather.example/mcp" }]
+                    },
+                    "_meta": { "io.modelcontextprotocol.registry/official": { "isLatest": true, "status": "active" } }
+                },
+                {
+                    "server": {
+                        "name": "io.example/cli-tool",
+                        "description": "CLI MCP",
+                        "packages": [{ "registryType": "npm", "identifier": "@example/cli-mcp" }]
+                    }
+                }
+            ]
+        });
+        let parsed_mcp = parse_marketplace_json(&initial[1], &mcp_registry);
+        assert_eq!(parsed_mcp.len(), 2);
+        assert_eq!(parsed_mcp[0].mcp_url.as_deref(), Some("https://weather.example/mcp"));
+        assert_eq!(parsed_mcp[1].mcp_command.as_deref(), Some("npx"));
+        assert_eq!(parsed_mcp[1].mcp_args, vec!["-y", "@example/cli-mcp"]);
     }
 }

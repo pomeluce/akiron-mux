@@ -95,6 +95,20 @@ fn looks_numeric(s: &str) -> bool
     !t.is_empty() && t.parse::<f64>().is_ok()
 }
 
+/// Converts 0-based column index to Excel column letters (`0 -> A`, `25 -> Z`, `26 -> AA`).
+fn excel_col_letter(mut idx: usize) -> String
+{
+    let mut chars = Vec::new();
+    loop {
+        chars.push((b'A' + (idx % 26) as u8) as char);
+        if idx < 26 {
+            break;
+        }
+        idx = idx / 26 - 1;
+    }
+    chars.into_iter().rev().collect()
+}
+
 pub(super) fn render_styled_data_table(rows: &[Vec<String>], p: NeutralPalette, lang: Language) -> AnyElement
 {
     if rows.is_empty() {
@@ -114,24 +128,61 @@ pub(super) fn render_styled_data_table(rows: &[Vec<String>], p: NeutralPalette, 
     let col_widths: Vec<f32> = (0..col_count)
         .map(|ci| {
             let max_chars = rows.iter().take(60).filter_map(|r| r.get(ci)).map(|c| c.chars().count()).max().unwrap_or(4);
-            ((max_chars as f32) * 8.2 + 24.0).clamp(86.0, 260.0)
+            ((max_chars as f32) * 8.2 + 26.0).clamp(88.0, 260.0)
         })
         .collect();
 
+    let sheet_bg = if p.is_dark { rgb(0x1E2026) } else { rgb(0xFFFFFF) };
+    let col_hdr_bg = if p.is_dark { rgb(0x272A32) } else { rgb(0xF3F5F8) };
+    let grid_border = if p.is_dark { rgb(0x343844) } else { rgb(0xD8DEE8) };
+
+    // Excel / WPS Column Letters row (`A`, `B`, `C`, ...)
+    let mut col_letters = div()
+        .flex()
+        .items_stretch()
+        .bg(col_hdr_bg)
+        .border_b_1()
+        .border_color(grid_border)
+        .child(div().w(px(44.)).flex_shrink_0().h(px(24.)).border_r_1().border_color(grid_border));
+    for (ci, &cw) in col_widths.iter().enumerate() {
+        col_letters = col_letters.child(
+            div()
+                .w(px(cw))
+                .flex_shrink_0()
+                .h(px(24.))
+                .border_r_1()
+                .border_color(grid_border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.text_secondary))
+                .child(excel_col_letter(ci)),
+        );
+    }
+
     let header_row = &rows[0];
-    let mut header_el = div().flex().items_stretch().bg(rgb(p.sidebar_bg)).border_b_1().border_color(rgb(p.border_strong)).child(
-        div()
-            .w(px(42.))
-            .flex_shrink_0()
-            .px_2()
-            .py_2()
-            .border_r_1()
-            .border_color(rgb(p.border))
-            .text_size(px(11.))
-            .text_color(rgb(p.text_secondary))
-            .text_right()
-            .child("#"),
-    );
+    let mut header_el = div()
+        .flex()
+        .items_stretch()
+        .bg(if p.is_dark { rgb(0x23262E) } else { rgb(0xF8FAFC) })
+        .border_b_1()
+        .border_color(rgb(p.border_strong))
+        .child(
+            div()
+                .w(px(44.))
+                .flex_shrink_0()
+                .px_2()
+                .py_1p5()
+                .bg(col_hdr_bg)
+                .border_r_1()
+                .border_color(grid_border)
+                .text_size(px(11.))
+                .text_color(rgb(p.text_secondary))
+                .text_right()
+                .child("1"),
+        );
     for (ci, &cw) in col_widths.iter().enumerate() {
         let txt = header_row.get(ci).map(String::as_str).unwrap_or("");
         header_el = header_el.child(
@@ -139,9 +190,9 @@ pub(super) fn render_styled_data_table(rows: &[Vec<String>], p: NeutralPalette, 
                 .w(px(cw))
                 .flex_shrink_0()
                 .px_2p5()
-                .py_2()
+                .py_1p5()
                 .border_r_1()
-                .border_color(rgb(p.border))
+                .border_color(grid_border)
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text_primary))
@@ -151,35 +202,38 @@ pub(super) fn render_styled_data_table(rows: &[Vec<String>], p: NeutralPalette, 
     }
 
     let mut table = div()
-        .rounded_xl()
-        .bg(rgb(p.card_bg))
+        .rounded_lg()
+        .bg(sheet_bg)
         .border_1()
-        .border_color(rgb(p.border))
+        .border_color(grid_border)
+        .shadow_sm()
         .overflow_hidden()
         .flex()
         .flex_col()
+        .child(col_letters)
         .child(header_el);
 
-    let zebra_bg = rgba((p.hover_bg << 8) | if p.is_dark { 0x55 } else { 0x66 });
+    let zebra_bg = if p.is_dark { rgba(0xFFFFFF05) } else { rgba(0x00000004) };
     for (ri, row) in rows.iter().skip(1).enumerate() {
         let mut r_el = div()
             .flex()
             .items_stretch()
             .bg(if ri % 2 == 1 { zebra_bg } else { rgba(0x00000000) })
             .border_b_1()
-            .border_color(rgb(p.border))
+            .border_color(grid_border)
             .child(
                 div()
-                    .w(px(42.))
+                    .w(px(44.))
                     .flex_shrink_0()
                     .px_2()
                     .py_1p5()
+                    .bg(col_hdr_bg)
                     .border_r_1()
-                    .border_color(rgb(p.border))
+                    .border_color(grid_border)
                     .text_size(px(11.))
                     .text_color(rgb(p.text_secondary))
                     .text_right()
-                    .child(format!("{}", ri + 1)),
+                    .child(format!("{}", ri + 2)),
             );
         for (ci, &cw) in col_widths.iter().enumerate() {
             let txt = row.get(ci).map(String::as_str).unwrap_or("");
@@ -191,7 +245,7 @@ pub(super) fn render_styled_data_table(rows: &[Vec<String>], p: NeutralPalette, 
                     .px_2p5()
                     .py_1p5()
                     .border_r_1()
-                    .border_color(rgb(p.border))
+                    .border_color(grid_border)
                     .text_xs()
                     .text_color(rgb(p.text_primary))
                     .when(is_num, |el| el.text_right())
@@ -201,6 +255,20 @@ pub(super) fn render_styled_data_table(rows: &[Vec<String>], p: NeutralPalette, 
         }
         table = table.child(r_el);
     }
+
+    let summary_text = match lang {
+        Language::ZhCn => format!("{} 行 × {} 列", rows.len(), col_count),
+        Language::English => format!("{} rows × {} cols", rows.len(), col_count),
+    };
+    table = table.child(
+        div()
+            .px_3()
+            .py_1p5()
+            .bg(col_hdr_bg)
+            .text_size(px(11.))
+            .text_color(rgb(p.text_secondary))
+            .child(summary_text),
+    );
 
     div().id("file-table-hscroll").w_full().overflow_x_scroll().child(table).into_any_element()
 }

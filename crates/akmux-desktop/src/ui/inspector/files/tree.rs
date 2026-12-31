@@ -208,10 +208,10 @@ impl AkironMuxApp
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if is_dir {
                                 let _ = this.state.toggle_workspace_dir_expand(&rel);
+                                cx.notify();
                             } else {
-                                let _ = this.state.open_workspace_file(&rel);
+                                this.open_workspace_file_smart(rel.clone(), cx);
                             }
-                            cx.notify();
                         }))
                         .child(self.anchor_tracker(anchor_key))
                         .child(

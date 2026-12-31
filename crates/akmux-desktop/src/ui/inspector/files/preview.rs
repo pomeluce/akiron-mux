@@ -62,6 +62,10 @@ impl AkironMuxApp
         let code_px = f32::from(self.state.preferences.code_font_size_px).clamp(10.0, 20.0);
         let mono_font = self.effective_code_font_family();
 
+        if let Some(loading_rel) = self.file_preview_loading_path.as_deref() {
+            return self.render_file_preview_loading(loading_rel, p);
+        }
+
         match self.state.workspace_file_preview.as_ref() {
             Some(prev) => {
                 let rel = prev.rel_path.clone();
@@ -82,7 +86,8 @@ impl AkironMuxApp
                 let is_svg = prev.kind == WorkspaceFileContentKind::Image && prev.mime_type.as_deref() == Some("image/svg+xml");
                 let is_markdown = is_markdown_file(&rel, prev.language.as_deref());
                 let tabular_delim = (prev.kind == WorkspaceFileContentKind::Text).then(|| is_tabular_text_file(&rel)).flatten();
-                let supports_source_toggle = is_markdown || is_svg || tabular_delim.is_some();
+                let has_visual_pages = prev.kind == WorkspaceFileContentKind::Document && !self.cached_file_doc_pages.is_empty();
+                let supports_source_toggle = is_markdown || is_svg || tabular_delim.is_some() || has_visual_pages;
                 let show_md_source = self.state.files_markdown_source_mode;
                 let preview_scrollbar = self.render_vertical_scrollbar("files-preview", &self.files_preview_scroll_handle, p, cx);
                 let hdr_icon = file_header_icon(prev.kind, doc_fmt.as_deref(), tabular_delim.is_some());
@@ -209,16 +214,13 @@ impl AkironMuxApp
                         .into_any_element(),
                 };
 
-                let preview_tab_label = if tabular_delim.is_some() {
-                    match lang {
-                        Language::ZhCn => "表格",
-                        Language::English => "Table",
-                    }
-                } else {
-                    match lang {
-                        Language::ZhCn => "预览",
-                        Language::English => "Preview",
-                    }
+                let (preview_tab_label, source_tab_label) = match (has_visual_pages, tabular_delim.is_some(), lang) {
+                    (true, _, Language::ZhCn) => ("页面", "文本"),
+                    (true, _, Language::English) => ("Pages", "Text"),
+                    (false, true, Language::ZhCn) => ("表格", "源码"),
+                    (false, true, Language::English) => ("Table", "Source"),
+                    (false, false, Language::ZhCn) => ("预览", "源码"),
+                    (false, false, Language::English) => ("Preview", "Source"),
                 };
 
                 div()
@@ -312,10 +314,6 @@ impl AkironMuxApp
                                                 }))
                                                 .child(lbl)
                                         };
-                                        let src_lbl = match lang {
-                                            Language::ZhCn => "源码",
-                                            Language::English => "Source",
-                                        };
                                         el.child(
                                             div()
                                                 .flex()
@@ -326,7 +324,7 @@ impl AkironMuxApp
                                                 .border_1()
                                                 .border_color(rgb(p.border))
                                                 .child(seg_tab("btn-file-md-preview", !show_md_source, preview_tab_label, false))
-                                                .child(seg_tab("btn-file-md-source", show_md_source, src_lbl, true)),
+                                                .child(seg_tab("btn-file-md-source", show_md_source, source_tab_label, true)),
                                         )
                                     })
                                     .when_some(browser_preview_path, |el, bp| {

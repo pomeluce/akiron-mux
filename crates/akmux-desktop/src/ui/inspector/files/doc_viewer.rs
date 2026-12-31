@@ -62,9 +62,15 @@ impl AkironMuxApp
         cx: &mut Context<Self>,
     ) -> AnyElement
     {
+        // Tier 1: True high-fidelity rasterized visual pages (`Poppler` / `WinRT PDF` / `LibreOffice` / `WPS` / `MS Office` / `Chromium`, `#39`)
+        if !self.cached_file_doc_pages.is_empty() && !self.state.files_markdown_source_mode {
+            return self.render_visual_pages_view(prev, p, cx);
+        }
+
         let lang = self.state.language;
         let content = prev.text.as_deref().unwrap_or("");
         let fmt = prev.document_format.as_deref().unwrap_or("doc").to_ascii_lowercase();
+        let desk_bg = if p.is_dark { rgb(0x14151A) } else { rgb(0xE6E9EF) };
         let display_name = std::path::Path::new(&prev.rel_path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -108,6 +114,8 @@ impl AkironMuxApp
                 let (_, active_rows) = &sheets[active_idx];
                 return div()
                     .w_full()
+                    .min_h_full()
+                    .bg(desk_bg)
                     .p_4()
                     .pr_6()
                     .flex()
@@ -123,23 +131,23 @@ impl AkironMuxApp
             let slides = parse_pptx_slides(content);
             if !slides.is_empty() {
                 let total = slides.len();
-                let mut deck = div().w_full().max_w(px(780.)).mx_auto().p_5().pr_6().flex().flex_col().gap_4();
+                let mut deck = div().w_full().max_w(px(760.)).mx_auto().p_5().pr_6().flex().flex_col().gap_5();
                 for (si, (title, body)) in slides.into_iter().enumerate() {
                     let card = div()
                         .w_full()
-                        .min_h(px(196.))
-                        .rounded_xl()
+                        .min_h(px(340.))
+                        .rounded_lg()
                         .bg(rgb(p.card_bg))
                         .border_1()
-                        .border_color(rgb(p.border_strong))
-                        .shadow_sm()
+                        .border_color(if p.is_dark { rgb(0x343844) } else { rgb(0xCBD5E1) })
+                        .shadow_md()
                         .overflow_hidden()
                         .flex()
                         .flex_col()
                         .child(
                             div()
-                                .px_4()
-                                .py_2()
+                                .px_5()
+                                .py_2p5()
                                 .bg(rgb(p.sidebar_bg))
                                 .border_b_1()
                                 .border_color(rgb(p.border))
@@ -170,7 +178,7 @@ impl AkironMuxApp
                                         .child(format!("{} / {total}", si + 1)),
                                 ),
                         )
-                        .child(div().px_6().py_5().text_color(rgb(p.text_primary)).child(self.render_rich_markdown(
+                        .child(div().flex_1().px_8().py_7().text_color(rgb(p.text_primary)).child(self.render_rich_markdown(
                             SharedString::from(format!("pptx-slide-{}-{si}", prev.rel_path)),
                             body,
                             false,
@@ -179,20 +187,21 @@ impl AkironMuxApp
                         )));
                     deck = deck.child(card);
                 }
-                return deck.into_any_element();
+                return div().w_full().min_h_full().bg(desk_bg).child(deck).into_any_element();
             }
         }
 
         let fmt_badge = fmt.to_ascii_uppercase();
         let sheet = div()
             .w_full()
-            .max_w(px(820.))
+            .max_w(px(794.))
+            .min_h(px(620.))
             .mx_auto()
-            .rounded_xl()
+            .rounded_md()
             .bg(rgb(p.card_bg))
             .border_1()
-            .border_color(rgb(p.border))
-            .shadow_sm()
+            .border_color(if p.is_dark { rgb(0x343844) } else { rgb(0xCBD5E1) })
+            .shadow_md()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -267,7 +276,7 @@ impl AkironMuxApp
                         )
                     }),
             )
-            .child(div().px_7().py_6().text_color(rgb(p.text_primary)).child(self.render_rich_markdown(
+            .child(div().px_10().py_8().text_color(rgb(p.text_primary)).child(self.render_rich_markdown(
                 SharedString::from(format!("file-doc-sheet-{}", prev.rel_path)),
                 content.to_owned(),
                 false,
@@ -275,7 +284,7 @@ impl AkironMuxApp
                 cx,
             )));
 
-        div().w_full().p_5().pr_6().child(sheet).into_any_element()
+        div().w_full().min_h_full().bg(desk_bg).p_6().pr_8().child(sheet).into_any_element()
     }
 
     pub(super) fn render_csv_table_view(&self, text: &str, delim: char, p: NeutralPalette) -> AnyElement

@@ -221,16 +221,32 @@ impl AkironMuxApp
         let canvas: AnyElement = if let Some(svg) = rendered.filter(|_| !show_source) {
             let w = (svg.width * zoom).max(160.0);
             let h = (svg.height * zoom).max(100.0);
+            let vp_w = (modal_w - 2.0).max(320.0);
+            let vp_h = (modal_h - 54.0).max(240.0);
+            let stage_w = (w + 64.0).max(vp_w);
+            let stage_h = (h + 64.0).max(vp_h);
+            let diagram_bg = if p.is_dark { rgb(0x1B1C20) } else { rgb(0xFFFFFF) };
+            // Never place `items_center` / `justify_center` directly on the `overflow_scroll` element:
+            // flexbox centering pushes oversized zoomed children into unreachable negative scroll coordinates (`#40`).
+            // Instead, size an inner stage to `max(content + margin, viewport)` so small diagrams center cleanly
+            // while zoomed diagrams always start at `(0, 0)` and scroll smoothly from top-left to bottom-right.
             div()
                 .id("mmd-lb-canvas-scroll")
                 .flex_1()
                 .min_h_0()
+                .w_full()
+                .bg(diagram_bg)
                 .overflow_scroll()
-                .p_6()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(img(svg.image).w(px(w)).h(px(h)).object_fit(ObjectFit::Contain))
+                .child(
+                    div()
+                        .w(px(stage_w))
+                        .h(px(stage_h))
+                        .p_8()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(img(svg.image).w(px(w)).h(px(h)).flex_shrink_0().object_fit(ObjectFit::Contain)),
+                )
                 .into_any_element()
         } else {
             let src_md = format!("```mermaid\n{code}\n```");

@@ -12,7 +12,7 @@ use akmux_protocol::*;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const QUOTA_CACHE_TTL: Duration = Duration::from_secs(60);
+const QUOTA_CACHE_TTL: Duration = Duration::from_secs(30);
 const CLI_QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]

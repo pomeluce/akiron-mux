@@ -271,6 +271,8 @@ impl AkironMuxApp
             cached_browser_render_image: None,
             cached_file_preview_key: String::new(),
             cached_file_image: None,
+            cached_file_doc_pages: Vec::new(),
+            file_preview_loading_path: None,
             file_image_zoom: 1.0,
             file_xlsx_sheet_idx: 0,
             automations_search_input,

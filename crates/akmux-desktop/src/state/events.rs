@@ -293,6 +293,7 @@ impl WorkspaceState
                 error,
             } => {
                 self.thread_cache.remove(&thread_id);
+                self.official_quota.needs_refresh = true;
                 if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
                     t.active_turn_status = Some(status);
                     t.pending_interaction = None;

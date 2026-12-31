@@ -5,7 +5,11 @@
 
 mod office_sheets;
 mod pdf_html;
+mod visual;
+mod visual_win;
 mod zip_office;
+
+pub(crate) use visual::render_visual_document_pages;
 
 const MAX_EXTRACTED_CHARS: usize = 200_000;
 
@@ -13,9 +17,15 @@ pub(crate) fn document_format_for_ext(ext: &str) -> Option<&'static str>
 {
     match ext {
         "docx" => Some("docx"),
+        "doc" => Some("doc"),
         "xlsx" => Some("xlsx"),
+        "xls" => Some("xls"),
         "pptx" => Some("pptx"),
+        "ppt" => Some("ppt"),
         "odt" => Some("odt"),
+        "ods" => Some("ods"),
+        "odp" => Some("odp"),
+        "rtf" => Some("rtf"),
         "pdf" => Some("pdf"),
         "html" | "htm" | "xhtml" => Some("html"),
         _ => None,
@@ -33,6 +43,10 @@ pub(crate) fn extract_document_preview(format: &str, bytes: &[u8]) -> Option<(St
         "odt" => zip_office::extract_odt(bytes)?,
         "pdf" => pdf_html::extract_pdf(bytes),
         "html" => pdf_html::extract_html(bytes),
+        "doc" | "xls" | "ppt" | "ods" | "odp" | "rtf" => format!(
+            "*(Legacy/Office `{}` document — install LibreOffice, WPS, or MS Office for high-fidelity page preview, or click Open to view externally.)*",
+            format.to_ascii_uppercase()
+        ),
         _ => return None,
     };
     let clipped = truncate_chars(&md, MAX_EXTRACTED_CHARS);

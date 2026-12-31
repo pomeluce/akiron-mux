@@ -6,6 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::*;
 
 use super::drag::{DraggedGroup, DraggedThread, SidebarDragGhost};
+use super::surface::SidebarSurface;
 use crate::i18n;
 use crate::state::SidebarProjection;
 use crate::theme::NeutralPalette;
@@ -17,6 +18,7 @@ impl AkironMuxApp
     pub(in crate::ui) fn render_sidebar_sessions(&self, proj: &SidebarProjection, active_tid: Option<&str>, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
     {
         let lang = self.state.language;
+        let sb = SidebarSurface::resolve(p, self.state.preferences.translucent_sidebar);
         let mut session_section = div().flex().flex_col().gap_0p5();
         if !proj.pinned_sessions.is_empty() {
             session_section = session_section.child(
@@ -25,7 +27,7 @@ impl AkironMuxApp
                     .pt_1()
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(p.text_secondary))
+                    .text_color(sb.text_secondary)
                     .child(i18n::text(lang, "nav.pinned")),
             );
             for t in &proj.pinned_sessions {
@@ -53,7 +55,9 @@ impl AkironMuxApp
                     .h(px(34.))
                     .px_2()
                     .rounded_lg()
-                    .bg(rgb(p.active_bg))
+                    .bg(sb.active_bg)
+                    .border_1()
+                    .border_color(sb.active_border)
                     .flex()
                     .items_center()
                     .gap_1()
@@ -64,7 +68,7 @@ impl AkironMuxApp
                             .p_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                            .hover(move |s| s.bg(sb.icon_hover_bg))
                             .on_click(cx.listener(|this, _, window, cx| this.commit_inline_rename(window, cx)))
                             .child(lucide(IconName::Check, 13., p.text_primary)),
                     )
@@ -74,7 +78,7 @@ impl AkironMuxApp
                             .p_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(p.hover_bg)))
+                            .hover(move |s| s.bg(sb.icon_hover_bg))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_inline_rename(cx)))
                             .child(lucide(IconName::X, 13., p.text_secondary)),
                     )
@@ -85,7 +89,7 @@ impl AkironMuxApp
                     .h(px(34.))
                     .px_2()
                     .rounded_lg()
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .hover(move |s| s.bg(sb.hover_bg))
                     .on_drag(
                         DraggedGroup {
                             group_id: gid_drag,
@@ -108,7 +112,7 @@ impl AkironMuxApp
                     }))
                     .drag_over::<DraggedThread>(move |style, dragged, _, _| {
                         if dragged.space == ThreadSpace::Session {
-                            style.bg(rgb(p.active_bg)).border_1().border_color(rgb(p.accent_bg))
+                            style.bg(sb.active_bg).border_1().border_color(rgb(p.accent_bg))
                         } else {
                             style
                         }
@@ -146,7 +150,7 @@ impl AkironMuxApp
                                     .truncate()
                                     .child(group.name.clone()),
                             )
-                            .child(div().text_size(px(11.)).text_color(rgb(p.text_secondary)).child(format!("{}", items.len()))),
+                            .child(div().text_size(px(11.)).text_color(sb.text_secondary).child(format!("{}", items.len()))),
                     )
                     .child(
                         div()
@@ -159,7 +163,7 @@ impl AkironMuxApp
                                     .p_1()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(p.active_bg)))
+                                    .hover(move |s| s.bg(sb.icon_hover_bg))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.switch_to_new_draft(ThreadSpace::Session, Some(gid_new.clone()), None, window, cx);
                                         this.active_overlay = ActiveOverlay::None;
@@ -175,7 +179,7 @@ impl AkironMuxApp
                                     .p_1()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(p.active_bg)))
+                                    .hover(move |s| s.bg(sb.icon_hover_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.active_overlay = ActiveOverlay::GroupMenu {
                                             group_id: gid_menu.clone(),

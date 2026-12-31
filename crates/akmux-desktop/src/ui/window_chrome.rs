@@ -47,10 +47,10 @@ pub(in crate::ui) fn resolve_window_background_appearance(translucent: bool, mat
     }
 }
 
-/// Computes the left sidebar backdrop fill (`#30`).
+/// Computes the left sidebar backdrop fill (`#30`, `#38`).
 /// - Windows Mica / Mica Alt: native DWM Mica already supplies rich desktop-wallpaper glass tint,
-///   so only a whisper of theme tint (`0x08` dark / `0x10` light) is overlaid.
-/// - Windows Acrylic: crisp frosted tint (`0x22` dark / `0x2C` light) over real-time Acrylic blur.
+///   so only a whisper of theme tint (`0x08` dark / `0x0A` light) is overlaid.
+/// - Windows Acrylic: crisp frosted tint (`0x1E` dark / `0x24` light) over real-time Acrylic blur.
 /// - macOS / Linux: frosted tint (`0x5E` dark / `0x72` light) over vibrancy/compositor blur.
 pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool, material: WindowsBackdropMaterial) -> Rgba
 {
@@ -61,14 +61,14 @@ pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool
                     if p.is_dark {
                         0x08
                     } else {
-                        0x10
+                        0x0A
                     }
                 }
                 WindowsBackdropMaterial::Acrylic => {
                     if p.is_dark {
-                        0x22
+                        0x1E
                     } else {
-                        0x2C
+                        0x24
                     }
                 }
             }
@@ -83,22 +83,78 @@ pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool
     }
 }
 
+/// Clears or applies the undocumented Win10 `SetWindowCompositionAttribute` accent policy.
+/// Clearing to `ACCENT_DISABLED (0)` is REQUIRED before applying Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE`
+/// (Mica / MicaAlt / Acrylic) because GPUI's `Blurred` appearance sets `ACCENT_ENABLE_ACRYLICBLURBEHIND (4)`,
+/// which permanently overrides Mica until explicitly cleared (`#37`).
+#[cfg(target_os = "windows")]
+unsafe fn set_win32_accent_policy(hwnd: windows_sys::Win32::Foundation::HWND, accent_state: u32, gradient_color: u32)
+{
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    use windows_sys::Win32::Foundation::{BOOL, HWND};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+
+    #[repr(C)]
+    struct AccentPolicy
+    {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+
+    #[repr(C)]
+    struct WindowCompositionAttribData
+    {
+        attrib: u32,
+        pv_data: *mut c_void,
+        cb_data: usize,
+    }
+
+    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+
+    let user32 = unsafe { GetModuleHandleA(b"user32.dll\0".as_ptr()) };
+    if user32.is_null() {
+        return;
+    }
+    let Some(proc_ptr) = (unsafe { GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr()) }) else {
+        return;
+    };
+    let set_wca: SetWcaFn = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, SetWcaFn>(proc_ptr) };
+    let mut policy = AccentPolicy {
+        accent_state,
+        accent_flags: 0,
+        gradient_color,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: 19, // WCA_ACCENT_POLICY
+        pv_data: (&mut policy as *mut AccentPolicy).cast::<c_void>(),
+        cb_data: size_of::<AccentPolicy>(),
+    };
+    let _ = unsafe { set_wca(hwnd, &mut data) };
+}
+
 /// Synchronizes Windows native DWM backdrop material (`Mica` / `MicaAlt` / `Acrylic`),
 /// `DwmExtendFrameIntoClientArea` glass sheet margins, and `DWMWA_USE_IMMERSIVE_DARK_MODE`
-/// with the active AkironMux theme and translucent-sidebar setting (`#30`).
+/// with the active AkironMux theme and translucent-sidebar setting (`#30`, `#37`).
 #[cfg(target_os = "windows")]
 pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: bool, material: WindowsBackdropMaterial, is_dark: bool)
 {
     use std::ffi::c_void;
     use std::mem::size_of;
+    use std::ptr::null_mut;
 
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
     use windows_sys::Win32::UI::Controls::MARGINS;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER};
 
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
@@ -124,7 +180,7 @@ pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: 
             cyBottomHeight: 0,
         }
     };
-    let backdrop = if translucent {
+    let target_backdrop = if translucent {
         match material {
             WindowsBackdropMaterial::Mica => DWMSBT_MAINWINDOW,
             WindowsBackdropMaterial::MicaAlt => DWMSBT_TABBEDWINDOW,
@@ -133,17 +189,50 @@ pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: 
     } else {
         DWMSBT_AUTO
     };
+    let reset_backdrop = DWMSBT_NONE;
 
     // SAFETY: `hwnd` is a live top-level Win32 window owned by this GPUI thread; all DWM pointers match `size_of`.
     unsafe {
+        // 1. Always clear any legacy Win10 `SetWindowCompositionAttribute` accent policy left behind by
+        //    GPUI's `Blurred` / `Transparent` appearances so it never masks Windows 11 Mica (`#37`).
+        set_win32_accent_policy(hwnd, 0, 0);
+
+        // 2. Sync dark mode BEFORE applying backdrop so DWM tints Mica/Acrylic for the active theme.
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
             (&dark_mode as *const i32).cast::<c_void>(),
             size_of::<i32>() as u32,
         );
+
+        // 3. Cycle through `DWMSBT_NONE` first when switching to a translucent material so DWM tears down
+        //    any prior Acrylic transient layer cleanly before attaching Mica / Mica Alt (`#37`).
+        if translucent {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                (&reset_backdrop as *const i32).cast::<c_void>(),
+                size_of::<i32>() as u32,
+            );
+        }
+
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32, (&backdrop as *const i32).cast::<c_void>(), size_of::<i32>() as u32);
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            (&target_backdrop as *const i32).cast::<c_void>(),
+            size_of::<i32>() as u32,
+        );
+
+        // 4. Windows 10 (< build 22621) fallback where `DWMWA_SYSTEMBACKDROP_TYPE` is unsupported:
+        //    only apply legacy Acrylic blur when the user explicitly chose Acrylic.
+        if hr != 0 && translucent && material == WindowsBackdropMaterial::Acrylic {
+            set_win32_accent_policy(hwnd, 4, 0x0100_0000);
+        }
+
+        // 5. Force immediate non-client frame recalculation & DWM commit.
+        let _ = SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        let _ = DwmFlush();
     }
 }
 

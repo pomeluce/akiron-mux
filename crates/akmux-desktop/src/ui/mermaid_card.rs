@@ -62,7 +62,7 @@ pub(super) fn get_or_render_mermaid(src: &str, dark: bool) -> Option<CachedMerma
 
 pub(super) fn clamp_mermaid_zoom(z: f32) -> f32
 {
-    (z * 100.0).round().clamp(50.0, 300.0) / 100.0
+    (z * 100.0).round().clamp(25.0, 400.0) / 100.0
 }
 
 impl AkironMuxApp
@@ -141,14 +141,13 @@ impl AkironMuxApp
         let body: AnyElement = if let Some(svg) = rendered {
             let disp_w = svg.width.clamp(180.0, 960.0);
             let disp_h = svg.height.clamp(96.0, 620.0);
+            let diagram_bg = if p.is_dark { rgb(0x1B1C20) } else { rgb(0xFFFFFF) };
             div()
                 .id(SharedString::from(format!("{id}-scroll")))
                 .w_full()
                 .overflow_x_scroll()
-                .p_3()
+                .bg(diagram_bg)
                 .cursor_pointer()
-                .flex()
-                .justify_center()
                 .on_click(move |_, _, cx| {
                     let _ = weak_zoom_body.update(cx, |this, cx| {
                         this.mermaid_zoom = 1.0;
@@ -160,7 +159,14 @@ impl AkironMuxApp
                         cx.notify();
                     });
                 })
-                .child(img(svg.image).w(px(disp_w)).h(px(disp_h)).object_fit(ObjectFit::Contain))
+                .child(
+                    div()
+                        .min_w_full()
+                        .p_4()
+                        .flex()
+                        .justify_center()
+                        .child(img(svg.image).w(px(disp_w)).h(px(disp_h)).flex_shrink_0().object_fit(ObjectFit::Contain)),
+                )
                 .into_any_element()
         } else {
             let src_md = format!("```mermaid\n{code}\n```");

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use akmux_protocol::*;
 use base64::Engine;
 
-use documents::{document_format_for_ext, extract_document_preview};
+use documents::{document_format_for_ext, extract_document_preview, render_visual_document_pages};
 use meta::{git_status_map, image_mime_for_ext, infer_language_for_file, lookup_git_status};
 
 pub use host_browse::{browse_host_directories, browse_host_files};
@@ -148,6 +148,9 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             is_external,
             full_path,
             document_format: doc_fmt.map(ToOwned::to_owned),
+            rendered_pages: Vec::new(),
+            total_pages: None,
+            renderer_engine: None,
         });
     }
 
@@ -168,6 +171,9 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             is_external,
             full_path,
             document_format: doc_fmt.map(ToOwned::to_owned),
+            rendered_pages: Vec::new(),
+            total_pages: None,
+            renderer_engine: None,
         });
     }
 
@@ -187,11 +193,21 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             is_external,
             full_path,
             document_format: None,
+            rendered_pages: Vec::new(),
+            total_pages: None,
+            renderer_engine: None,
         });
     }
 
     if let Some(fmt) = doc_fmt {
-        if let Some((extracted_md, line_count)) = extract_document_preview(fmt, &raw) {
+        let visual = render_visual_document_pages(target, fmt);
+        let extracted = extract_document_preview(fmt, &raw);
+        if visual.is_some() || extracted.is_some() {
+            let (extracted_md, line_count) = extracted.unwrap_or_else(|| (String::new(), 0));
+            let (rendered_pages, total_pages, renderer_engine) = match visual {
+                Some(v) => (v.pages, v.total_pages, Some(v.engine)),
+                None => (Vec::new(), None, None),
+            };
             return Ok(WorkspaceFilePreview {
                 rel_path: norm_rel,
                 kind: WorkspaceFileContentKind::Document,
@@ -205,6 +221,9 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
                 is_external,
                 full_path,
                 document_format: Some(fmt.to_owned()),
+                rendered_pages,
+                total_pages,
+                renderer_engine,
             });
         }
     }
@@ -224,6 +243,9 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             is_external,
             full_path,
             document_format: None,
+            rendered_pages: Vec::new(),
+            total_pages: None,
+            renderer_engine: None,
         });
     }
 
@@ -242,6 +264,9 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
         is_external,
         full_path,
         document_format: None,
+        rendered_pages: Vec::new(),
+        total_pages: None,
+        renderer_engine: None,
     })
 }
 

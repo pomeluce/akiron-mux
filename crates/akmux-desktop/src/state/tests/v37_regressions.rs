@@ -387,3 +387,37 @@ fn new_thread_draft_follows_configured_default_agent_on_save_new_draft_and_start
     let fresh = WorkspaceState::new(client);
     assert_eq!(fresh.selected_composer_agent(), Some(AgentKind::Antigravity));
 }
+
+#[test]
+fn sidebar_drag_drop_reorder_updates_projects_sessions_and_groups()
+{
+    let client = Arc::new(InMemoryHostAdapter::seeded("local", "Local", HostKind::Local));
+    let mut state = WorkspaceState::new(client);
+
+    let p1 = state.register_project("/tmp/alpha", Some("Alpha".into())).unwrap();
+    let p2 = state.register_project("/tmp/beta", Some("Beta".into())).unwrap();
+    state.reorder_project_to_target(&p2.id, &p1.id);
+    assert_eq!(state.project_sort, crate::state::ProjectSortMode::Manual);
+    let proj_ids: Vec<String> = state.sidebar_projection().project_buckets.into_iter().map(|(p, _)| p.id).collect();
+    let pos2 = proj_ids.iter().position(|x| x == &p2.id).unwrap();
+    let pos1 = proj_ids.iter().position(|x| x == &p1.id).unwrap();
+    assert!(pos2 < pos1);
+
+    let g1 = state.create_session_group("First").unwrap();
+    let g2 = state.create_session_group("Second").unwrap();
+    state.reorder_session_group_to_target(&g2.id, &g1.id).unwrap();
+    let grp_ids: Vec<String> = state.sidebar_projection().grouped_sessions.into_iter().map(|(g, _)| g.id).collect();
+    let gp2 = grp_ids.iter().position(|x| x == &g2.id).unwrap();
+    let gp1 = grp_ids.iter().position(|x| x == &g1.id).unwrap();
+    assert!(gp2 < gp1);
+
+    let session_ids: Vec<String> = state.sidebar_projection().ungrouped_sessions.into_iter().map(|t| t.id).collect();
+    if session_ids.len() >= 2 {
+        let a = session_ids[0].clone();
+        let b = session_ids[1].clone();
+        state.reorder_session_to_target(&b, &a);
+        assert_eq!(state.session_sort, crate::state::SessionSortMode::Manual);
+        let after: Vec<String> = state.sidebar_projection().ungrouped_sessions.into_iter().map(|t| t.id).collect();
+        assert!(after.iter().position(|x| x == &b).unwrap() < after.iter().position(|x| x == &a).unwrap());
+    }
+}

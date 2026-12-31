@@ -427,6 +427,20 @@ pub(super) fn compact_inline_title(raw: &str, max_chars: usize) -> String
     truncate_middle(first, max_chars)
 }
 
+/// Computes a turn-aligned tail slice start index so long conversations never cut off a turn's
+/// opening `UserMessage` at the top of the viewport (`#34`).
+pub fn compute_aligned_timeline_window_start(blocks: &[TimelineDisplayBlock], tail_limit: usize) -> usize
+{
+    let mut start = blocks.len().saturating_sub(tail_limit.max(40));
+    if start > 0 && !matches!(blocks[start], TimelineDisplayBlock::UserMessage { .. }) {
+        let floor = start.saturating_sub(24);
+        if let Some(u_idx) = (floor..start).rev().find(|&idx| matches!(blocks[idx], TimelineDisplayBlock::UserMessage { .. })) {
+            start = u_idx;
+        }
+    }
+    start
+}
+
 /// Detects whether a notice or error text reports a subscription quota exhaustion / HTTP 429 rate limit (`#23`).
 pub fn is_quota_or_rate_limit_text(raw: &str) -> bool
 {

@@ -3,8 +3,11 @@
 //! and a full-width bottom Settings button (`4`, `8a`, `8b`, `8d`, `8e`).
 
 mod discovered;
+mod drag;
+mod host_bar;
 mod projects;
 mod quota;
+mod quota_popover;
 mod row;
 mod sessions;
 
@@ -15,9 +18,9 @@ use gpui_kit::*;
 
 use crate::i18n;
 use crate::state::{SettingsSection, ShellMode};
-use crate::theme::{redact_for_streamer, NeutralPalette};
+use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
-use crate::ui::window_chrome::{translucent_sidebar_bg, MACOS_TRAFFIC_LIGHT_INSET_PX};
+use crate::ui::window_chrome::translucent_sidebar_bg;
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
 impl AkironMuxApp
@@ -27,88 +30,11 @@ impl AkironMuxApp
         let lang = self.state.language;
         let proj = self.state.sidebar_projection();
         let active_tid = self.state.active_thread.as_ref().map(|t| t.summary.id.clone());
-        let active_host = self.state.active_host_info();
-        let streamer = self.state.preferences.streamer_mode;
-        let host_name = redact_for_streamer(&i18n::host_display_name(lang, active_host), streamer);
-        let host_status = active_host.map(|h| h.status).unwrap_or(HostStatus::Online);
-        let host_dot_color = match host_status {
-            HostStatus::Online => p.status_ok,
-            HostStatus::Connecting | HostStatus::NeedsAttention => p.status_warn,
-            HostStatus::Offline | HostStatus::OfflinePaused => p.status_error,
-        };
-
+        let host_status = self.state.active_host_info().map(|h| h.status).unwrap_or(HostStatus::Online);
+        let is_connecting_host = host_status == HostStatus::Connecting;
         let translucent = self.state.preferences.translucent_sidebar;
-        let host_pill_bg = if translucent {
-            let a = if p.is_dark { 0x8C } else { 0xA8 };
-            rgba((p.card_bg << 8) | a)
-        } else {
-            rgb(p.card_bg)
-        };
-
-        // Top fixed header: Collapse button + Host Switcher Pill (`#7`).
-        // Do NOT wrap interactive buttons in `WindowControlArea::Drag`: on Windows,
-        // `WM_NCHITTEST` returns `HTCAPTION` and intercepts all clicks inside drag regions.
-        let top_bar = div()
-            .h(px(36.))
-            .when(cfg!(target_os = "macos"), |el| el.pl(px(MACOS_TRAFFIC_LIGHT_INSET_PX)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .id("btn-collapse-sidebar")
-                    .w(px(30.))
-                    .h(px(30.))
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.sidebar_collapsed = true;
-                        cx.notify();
-                    }))
-                    .child(lucide(IconName::PanelLeft, 16., p.text_secondary)),
-            )
-            .child(
-                div()
-                    .id("btn-host-switcher")
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(30.))
-                    .px_2p5()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(host_pill_bg)
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1p5()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_overlay = match &this.active_overlay {
-                            ActiveOverlay::HostPicker { anchor: "sidebar-host" } => ActiveOverlay::None,
-                            _ => ActiveOverlay::HostPicker { anchor: "sidebar-host" },
-                        };
-                        cx.notify();
-                    }))
-                    .child(self.anchor_tracker("sidebar-host"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .child(div().w(px(7.)).h(px(7.)).rounded_full().flex_shrink_0().bg(rgb(host_dot_color)))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_primary)).truncate().child(host_name)),
-                    )
-                    .child(lucide(IconName::ChevronDown, 13., p.text_secondary)),
-            );
+        let top_bar = self.render_sidebar_top_bar(p, cx);
+        let host_banner = self.render_sidebar_host_status_banner(p, cx);
 
         // Primary action rows: New Chat (pure action button, never persisted until sent), Search, Automations
         let action_rows = div()
@@ -207,19 +133,7 @@ impl AkironMuxApp
                             .gap_2()
                             .child(lucide(IconName::Clock, 15., p.text_secondary))
                             .child(i18n::text(lang, "nav.automations_inbox")),
-                    )
-                    .when(!self.state.automation_inbox.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_full()
-                                .bg(rgb(p.active_bg))
-                                .text_xs()
-                                .text_color(rgb(p.text_secondary))
-                                .child(format!("{}", self.state.automation_inbox.len())),
-                        )
-                    }),
+                    ),
             );
 
         let sessions_expanded = self.state.sidebar_order.sessions_expanded;
@@ -229,7 +143,7 @@ impl AkironMuxApp
         let discovered_section = self.render_sidebar_discovered(&proj, active_tid.as_deref(), p, cx);
         let quota_card = self.render_sidebar_official_quota(p, cx);
 
-        let sidebar_bg = translucent_sidebar_bg(p, translucent);
+        let sidebar_bg = translucent_sidebar_bg(p, translucent, self.state.preferences.windows_backdrop_material);
 
         div()
             .w(px(264.))
@@ -251,10 +165,11 @@ impl AkironMuxApp
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when(is_connecting_host, |el| el.opacity(0.75))
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .when(self.state.enabled_agents.is_empty(), |el| {
+                    .when(self.state.enabled_agents.is_empty() && !is_connecting_host, |el| {
                         el.child(
                             div()
                                 .p_3()
@@ -293,10 +208,24 @@ impl AkironMuxApp
                                     .id("btn-toggle-sessions-section")
                                     .flex_1()
                                     .min_w_0()
+                                    .rounded_md()
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .drag_over::<drag::DraggedThread>(move |style, dragged, _, _| {
+                                        if dragged.space == ThreadSpace::Session {
+                                            style.bg(rgb(p.active_bg)).border_1().border_color(rgb(p.accent_bg))
+                                        } else {
+                                            style
+                                        }
+                                    })
+                                    .on_drop(cx.listener(|this, dragged: &drag::DraggedThread, _, cx| {
+                                        if dragged.space == ThreadSpace::Session {
+                                            let _ = this.state.move_thread_to_group(&dragged.thread_id, None);
+                                            cx.notify();
+                                        }
+                                    }))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.state.toggle_sessions_expanded();
                                         cx.notify();
@@ -424,36 +353,7 @@ impl AkironMuxApp
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .when(host_status != HostStatus::Online, |el| {
-                        el.child(
-                            div()
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded_lg()
-                                .bg(rgb(p.card_bg))
-                                .border_1()
-                                .border_color(rgb(p.status_warn))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_xs()
-                                .text_color(rgb(p.text_primary))
-                                .child(i18n::host_status_label(lang, host_status))
-                                .child(
-                                    div()
-                                        .id("btn-host-reconnect")
-                                        .p_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(p.hover_bg)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let _ = this.state.refresh_active_host();
-                                            cx.notify();
-                                        }))
-                                        .child(lucide(IconName::RefreshCw, 13., p.text_primary)),
-                                ),
-                        )
-                    })
+                    .when_some(host_banner, |el, banner| el.child(banner))
                     .when_some(quota_card, |el, card| el.child(card))
                     .child(
                         div().pt_2().border_t_1().border_color(rgb(p.border)).child(

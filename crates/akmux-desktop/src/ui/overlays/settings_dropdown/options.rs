@@ -5,7 +5,7 @@ use akmux_protocol::*;
 use crate::i18n::{self, Language};
 use crate::preferences::{
     AccentColor, ActivityDisplayMode, CodeBlockTheme, DiffMarkerStyle, FollowUpMode, NotificationSound, ReadingDensity, ReduceMotionMode, SendShortcutMode, StartupScreenMode,
-    ThemePreset, UiFontWeight, WindowCloseAction, WindowTitlebarStyle,
+    ThemePreset, UiFontWeight, WindowCloseAction, WindowTitlebarStyle, WindowsBackdropMaterial,
 };
 use crate::state::SkillScopeFilter;
 use crate::theme::{NeutralPalette, ThemeMode};
@@ -57,6 +57,13 @@ impl AkironMuxApp
                         cur == WindowTitlebarStyle::Custom,
                     ),
                 ]
+            }
+            "windows_backdrop_material" => {
+                let cur = self.state.preferences.windows_backdrop_material;
+                WindowsBackdropMaterial::ALL
+                    .into_iter()
+                    .map(|m| (m.key().to_owned(), m.display_name(lang).to_owned(), None, cur == m))
+                    .collect()
             }
             "window_close_action" => {
                 let cur = self.state.preferences.window_close_action;

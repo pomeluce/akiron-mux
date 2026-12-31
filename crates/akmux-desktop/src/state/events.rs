@@ -143,7 +143,7 @@ impl WorkspaceState
                 if let Some(active) = &mut self.active_thread {
                     if active.summary.id == summary.id {
                         active.summary = summary.clone();
-                        if !summary.is_live && summary.native_session_id.is_some() {
+                        if !summary.is_live && summary.active_turn_status.is_none() && summary.native_session_id.is_some() {
                             self.active_thread_needs_refresh = true;
                         }
                     }

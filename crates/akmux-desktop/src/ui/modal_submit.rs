@@ -179,11 +179,10 @@ impl AkironMuxApp
         let target = self.ssh_target_input.read(cx).value().trim().to_owned();
         let bin = self.ssh_bin_input.read(cx).value().trim().to_owned();
         if !target.is_empty() {
-            let bin_opt = if bin.is_empty() { None } else { Some(bin.as_str()) };
-            if self.state.add_ssh_host(&target, bin_opt).is_ok() {
-                self.ssh_target_input.update(cx, |i, cx| i.set_value("", window, cx));
-                self.ssh_bin_input.update(cx, |i, cx| i.set_value("", window, cx));
-            }
+            let bin_opt = if bin.is_empty() { None } else { Some(bin) };
+            self.ssh_target_input.update(cx, |i, cx| i.set_value("", window, cx));
+            self.ssh_bin_input.update(cx, |i, cx| i.set_value("", window, cx));
+            self.connect_ssh_host_async(target, bin_opt, false, cx);
             cx.notify();
         }
     }

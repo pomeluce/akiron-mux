@@ -3,8 +3,11 @@
 //! - Center: 5px drag-to-resize splitter sash (`150px–460px`, persisted)
 //! - Right pane: File Search Box + true IDE-style expandable recursive File Tree (chevrons + depth indentation + Git badges)
 
+mod doc_viewer;
+mod local_preview_server;
 pub(in crate::ui) mod preview;
 mod scrollbar;
+mod table_viewer;
 mod tree;
 
 use gpui_kit::*;

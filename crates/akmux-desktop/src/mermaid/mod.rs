@@ -1,10 +1,11 @@
-//! Pure-Rust offline Mermaid diagram to SVG renderer (`#2`).
+//! Pure-Rust offline Mermaid diagram to SVG renderer (`#2`, `#24`).
 //!
 //! Zero browser/Node/external-binary dependencies; renders `flowchart`/`graph`,
-//! `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `pie`, and `mindmap`
-//! into theme-aware SVG bytes suitable for GPUI `ImageFormat::Svg` (`resvg`).
+//! `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `pie`, and `mindmap`/`timeline`
+//! into crisp, theme-aware SVG bytes suitable for GPUI `ImageFormat::Svg` (`resvg`).
 
 mod diagrams;
+mod flow_parse;
 mod flowchart;
 mod sequence;
 
@@ -28,15 +29,30 @@ pub struct MermaidSvgResult
 pub(super) struct SvgTheme
 {
     pub bg: &'static str,
+    pub grid_dot: &'static str,
     pub node_fill: &'static str,
+    pub node_header_fill: &'static str,
     pub node_stroke: &'static str,
+    pub shadow_fill: &'static str,
+    pub shadow_opacity: &'static str,
     pub accent_fill: &'static str,
     pub accent_stroke: &'static str,
+    pub start_fill: &'static str,
+    pub start_stroke: &'static str,
+    pub decision_fill: &'static str,
+    pub decision_stroke: &'static str,
+    pub cylinder_fill: &'static str,
+    pub cylinder_stroke: &'static str,
     pub group_fill: &'static str,
+    pub group_stroke: &'static str,
     pub text: &'static str,
     pub muted: &'static str,
     pub edge: &'static str,
+    pub edge_accent: &'static str,
     pub label_bg: &'static str,
+    pub label_stroke: &'static str,
+    pub note_fill: &'static str,
+    pub note_stroke: &'static str,
 }
 
 impl SvgTheme
@@ -45,29 +61,59 @@ impl SvgTheme
     {
         if dark {
             Self {
-                bg: "#18181b",
-                node_fill: "#27272a",
-                node_stroke: "#52525b",
-                accent_fill: "#1e3a5f",
+                bg: "#141519",
+                grid_dot: "#262933",
+                node_fill: "#1d2028",
+                node_header_fill: "#252936",
+                node_stroke: "#3a4052",
+                shadow_fill: "#000000",
+                shadow_opacity: "0.32",
+                accent_fill: "#172544",
                 accent_stroke: "#60a5fa",
-                group_fill: "#202024",
-                text: "#f4f4f5",
-                muted: "#a1a1aa",
-                edge: "#a1a1aa",
-                label_bg: "#18181b",
+                start_fill: "#102a22",
+                start_stroke: "#34d399",
+                decision_fill: "#2d2112",
+                decision_stroke: "#fbbf24",
+                cylinder_fill: "#231c38",
+                cylinder_stroke: "#a78bfa",
+                group_fill: "#181a21",
+                group_stroke: "#333849",
+                text: "#f3f4f6",
+                muted: "#9ca3af",
+                edge: "#6b7280",
+                edge_accent: "#60a5fa",
+                label_bg: "#1b1e26",
+                label_stroke: "#353b4d",
+                note_fill: "#2a2315",
+                note_stroke: "#d97706",
             }
         } else {
             Self {
-                bg: "#ffffff",
-                node_fill: "#f4f4f5",
-                node_stroke: "#a1a1aa",
+                bg: "#fafbfc",
+                grid_dot: "#e2e6ee",
+                node_fill: "#ffffff",
+                node_header_fill: "#f3f6fb",
+                node_stroke: "#d0d7e2",
+                shadow_fill: "#0f172a",
+                shadow_opacity: "0.06",
                 accent_fill: "#eff6ff",
-                accent_stroke: "#2563eb",
-                group_fill: "#fafafa",
-                text: "#18181b",
-                muted: "#52525b",
-                edge: "#52525b",
+                accent_stroke: "#3b82f6",
+                start_fill: "#ecfdf5",
+                start_stroke: "#10b981",
+                decision_fill: "#fffbeb",
+                decision_stroke: "#d97706",
+                cylinder_fill: "#f5f3ff",
+                cylinder_stroke: "#7c3aed",
+                group_fill: "#f3f5f8",
+                group_stroke: "#cbd5e1",
+                text: "#111827",
+                muted: "#64748b",
+                edge: "#64748b",
+                edge_accent: "#2563eb",
                 label_bg: "#ffffff",
+                label_stroke: "#d9e0ea",
+                note_fill: "#fef9e7",
+                note_stroke: "#eab308",
             }
         }
     }
@@ -82,7 +128,7 @@ pub fn split_markdown_mermaid_segments(markdown: &str) -> Vec<MarkdownSegment>
     let mut segments = Vec::new();
     let mut md_buf = String::new();
     let mut mermaid_buf = String::new();
-    let mut in_fence: Option<(char, usize, bool)> = None; // (fence_char, fence_len, is_mermaid)
+    let mut in_fence: Option<(char, usize, bool)> = None;
 
     for line in markdown.split_inclusive('\n') {
         let trimmed = line.trim_start();
@@ -131,7 +177,6 @@ pub fn split_markdown_mermaid_segments(markdown: &str) -> Vec<MarkdownSegment>
     }
 
     if let Some((_, _, true)) = in_fence {
-        // Unclosed streaming mermaid block — render as normal fenced markdown until closed.
         md_buf.push_str("```mermaid\n");
         md_buf.push_str(&mermaid_buf);
     }
@@ -179,13 +224,7 @@ fn strip_mermaid_frontmatter_and_comments(src: &str) -> String
             }
         }
     }
-    lines
-        .filter(|l| {
-            let t = l.trim();
-            !t.starts_with("%%")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    lines.filter(|l| !l.trim().starts_with("%%")).collect::<Vec<_>>().join("\n")
 }
 
 pub(super) fn escape_xml(s: &str) -> String
@@ -204,11 +243,11 @@ pub(super) fn escape_xml(s: &str) -> String
     out
 }
 
-/// Estimates pixel width for monospace/UI text including CJK wide characters.
+/// Estimates pixel width for UI text including CJK wide characters.
 pub(super) fn measure_text_px(s: &str, font_size: f32) -> f32
 {
     let scale = font_size / 13.0;
-    s.chars().map(|c| if c.is_ascii() { 7.6 * scale } else { 13.2 * scale }).sum::<f32>()
+    s.chars().map(|c| if c.is_ascii() { 7.6 * scale } else { 13.4 * scale }).sum::<f32>()
 }
 
 pub(super) fn svg_header(width: f32, height: f32, theme: SvgTheme) -> String
@@ -216,19 +255,28 @@ pub(super) fn svg_header(width: f32, height: f32, theme: SvgTheme) -> String
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}">
 <defs>
-  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-    <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="{edge}"/>
+  <pattern id="dot-grid" width="18" height="18" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="0.9" fill="{dot}"/>
+  </pattern>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 L 2.5 5 z" fill="{edge}"/>
   </marker>
-  <marker id="arrow-open" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-    <path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="{edge}" stroke-width="1.6"/>
+  <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <path d="M 0.5 1.2 L 9.2 5 L 0.5 8.8 L 2.5 5 z" fill="{edge_accent}"/>
+  </marker>
+  <marker id="arrow-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="{edge}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
   </marker>
 </defs>
-<rect width="100%" height="100%" rx="8" fill="{bg}"/>
-<g font-family="sans-serif" font-size="13" fill="{text}">
+<rect width="100%" height="100%" rx="12" fill="{bg}"/>
+<rect width="100%" height="100%" rx="12" fill="url(#dot-grid)" opacity="0.65"/>
+<g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Noto Sans SC, sans-serif" font-size="13" fill="{text}">
 "#,
-        w = width.max(120.0),
-        h = height.max(80.0),
+        w = width.max(140.0),
+        h = height.max(96.0),
+        dot = theme.grid_dot,
         edge = theme.edge,
+        edge_accent = theme.edge_accent,
         bg = theme.bg,
         text = theme.text,
     )
@@ -242,18 +290,18 @@ mod tests
     #[test]
     fn splits_markdown_and_renders_flowchart_sequence_and_pie_svg()
     {
-        let md = "Before\n```mermaid\nflowchart LR\n  A[Start] --> B{Check}\n  B -->|Yes| C((Done))\n```\nAfter";
+        let md = "Before\n```mermaid\nflowchart LR\n  A([Start]) --> B{Check}\n  B -->|Yes| C[(DB)]\n  C --> D((Done))\n```\nAfter";
         let segs = split_markdown_mermaid_segments(md);
         assert_eq!(segs.len(), 3);
         let MarkdownSegment::Mermaid(code) = &segs[1] else { panic!("expected mermaid") };
         let svg = render_mermaid_to_svg(code, true).expect("flowchart svg");
         let xml = String::from_utf8(svg.svg_bytes).unwrap();
-        assert!(xml.contains("<svg") && xml.contains("Start") && xml.contains("Check") && xml.contains("Done"));
+        assert!(xml.contains("dot-grid") && xml.contains("<ellipse") && xml.contains("Start") && xml.contains("Check") && xml.contains("Done"));
 
         let seq = "sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi!";
         let seq_svg = render_mermaid_to_svg(seq, false).expect("sequence svg");
         let seq_xml = String::from_utf8(seq_svg.svg_bytes).unwrap();
-        assert!(seq_xml.contains("Alice") && seq_xml.contains("Bob") && seq_xml.contains("Hello"));
+        assert!(seq_xml.contains("Alice") && seq_xml.contains("Bob") && seq_xml.contains("Hello") && seq_xml.contains("arrow-accent"));
 
         let pie = "pie title Pets\n  \"Dogs\" : 60\n  \"Cats\" : 40";
         let pie_svg = render_mermaid_to_svg(pie, false).expect("pie svg");

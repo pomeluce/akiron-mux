@@ -16,20 +16,11 @@ impl AkironMuxApp
     pub(in crate::ui) fn overlay_composer_attach_menu(&self, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
     {
         let lang = self.state.language;
-        self.popover_card(300., p)
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text_secondary))
-                    .child(i18n::text(lang, "composer.attach_title")),
-            )
+        self.popover_card(216., p)
             .child(self.menu_item_icon(
                 "att-local-files",
                 IconName::Paperclip,
-                i18n::pick(lang, "添加本地文件…（也可直接拖拽）", "Attach local files… (or drag & drop)"),
+                i18n::pick(lang, "添加文件", "Attach files"),
                 p,
                 cx.listener(|this, _, window, cx| {
                     this.active_overlay = ActiveOverlay::None;
@@ -37,8 +28,9 @@ impl AkironMuxApp
                     cx.notify();
                 }),
             ))
-            .child(self.menu_item(
+            .child(self.menu_item_icon(
                 "att-diff",
+                IconName::Diff,
                 i18n::text(lang, "composer.attach_diff"),
                 p,
                 cx.listener(|this, _, _, cx| {
@@ -51,8 +43,9 @@ impl AkironMuxApp
                     cx.notify();
                 }),
             ))
-            .child(self.menu_item(
+            .child(self.menu_item_icon(
                 "att-browser-page",
+                IconName::Globe,
                 i18n::text(lang, "composer.attach_browser_page"),
                 p,
                 cx.listener(|this, _, _, cx| {
@@ -65,8 +58,9 @@ impl AkironMuxApp
                     cx.notify();
                 }),
             ))
-            .child(self.menu_item(
+            .child(self.menu_item_icon(
                 "att-browser-err",
+                IconName::TriangleAlert,
                 i18n::text(lang, "composer.attach_browser_err"),
                 p,
                 cx.listener(|this, _, _, cx| {

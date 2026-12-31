@@ -65,7 +65,7 @@ impl AkironMuxApp
         let search_q = self.settings_search_input.read(cx).value().trim().to_owned();
         let search_active = !search_q.is_empty();
         let search_hits = if search_active { search_settings_items(&search_q) } else { Vec::new() };
-        let nav_bg = translucent_sidebar_bg(p, self.state.preferences.translucent_sidebar);
+        let nav_bg = translucent_sidebar_bg(p, self.state.preferences.translucent_sidebar, self.state.preferences.windows_backdrop_material);
 
         // Left 232px Settings Navigation with top `← Back to app` + ChatGPT-style Global Settings Search (`#3`, `#9`, `#11`)
         let mut nav = div()

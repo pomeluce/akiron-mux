@@ -255,6 +255,111 @@ impl WorkspaceState
         self.persist_sidebar_collapse_state();
     }
 
+    /// Reorders a thread directly before `target_id` via drag-and-drop, switching to Manual sort (`#26`).
+    pub fn reorder_session_to_target(&mut self, dragged_id: &str, target_id: &str)
+    {
+        if dragged_id == target_id {
+            return;
+        }
+        let visual_ids: Vec<String> = {
+            let proj = self.sidebar_projection();
+            let mut ids = Vec::new();
+            ids.extend(proj.pinned_sessions.into_iter().map(|t| t.id));
+            ids.extend(proj.ungrouped_sessions.into_iter().map(|t| t.id));
+            for (_, items) in proj.grouped_sessions {
+                ids.extend(items.into_iter().map(|t| t.id));
+            }
+            for (_, items) in proj.project_buckets {
+                ids.extend(items.into_iter().map(|t| t.id));
+            }
+            ids
+        };
+        if self.session_sort != crate::state::SessionSortMode::Manual || self.sidebar_order.manual_session_order.is_empty() {
+            self.sidebar_order.manual_session_order = visual_ids;
+        } else {
+            for id in visual_ids {
+                if !self.sidebar_order.manual_session_order.contains(&id) {
+                    self.sidebar_order.manual_session_order.push(id);
+                }
+            }
+        }
+        self.session_sort = crate::state::SessionSortMode::Manual;
+        if let Some(from) = self.sidebar_order.manual_session_order.iter().position(|x| x == dragged_id) {
+            let moved = self.sidebar_order.manual_session_order.remove(from);
+            if let Some(to) = self.sidebar_order.manual_session_order.iter().position(|x| x == target_id) {
+                self.sidebar_order.manual_session_order.insert(to, moved);
+            } else {
+                self.sidebar_order.manual_session_order.push(moved);
+            }
+        }
+        self.persist_sidebar_collapse_state();
+    }
+
+    /// Reorders a project directly before `target_id` via drag-and-drop, switching to Manual sort (`#26`).
+    pub fn reorder_project_to_target(&mut self, dragged_id: &str, target_id: &str)
+    {
+        if dragged_id == target_id {
+            return;
+        }
+        let visual_ids: Vec<String> = self.sidebar_projection().project_buckets.into_iter().map(|(p, _)| p.id).collect();
+        if self.project_sort != crate::state::ProjectSortMode::Manual || self.sidebar_order.manual_project_order.is_empty() {
+            self.sidebar_order.manual_project_order = visual_ids;
+        } else {
+            for id in visual_ids {
+                if !self.sidebar_order.manual_project_order.contains(&id) {
+                    self.sidebar_order.manual_project_order.push(id);
+                }
+            }
+        }
+        self.project_sort = crate::state::ProjectSortMode::Manual;
+        if let Some(from) = self.sidebar_order.manual_project_order.iter().position(|x| x == dragged_id) {
+            let moved = self.sidebar_order.manual_project_order.remove(from);
+            if let Some(to) = self.sidebar_order.manual_project_order.iter().position(|x| x == target_id) {
+                self.sidebar_order.manual_project_order.insert(to, moved);
+            } else {
+                self.sidebar_order.manual_project_order.push(moved);
+            }
+        }
+        self.persist_sidebar_collapse_state();
+    }
+
+    /// Reorders a Session Group directly before `target_id` via drag-and-drop and syncs `sort_order` (`#26`).
+    pub fn reorder_session_group_to_target(&mut self, dragged_id: &str, target_id: &str) -> Result<(), RpcError>
+    {
+        if dragged_id == target_id {
+            return Ok(());
+        }
+        self.session_groups.sort_by_key(|g| g.sort_order);
+        let Some(from) = self.session_groups.iter().position(|g| g.id == dragged_id) else {
+            return Ok(());
+        };
+        let moved = self.session_groups.remove(from);
+        if let Some(to) = self.session_groups.iter().position(|g| g.id == target_id) {
+            self.session_groups.insert(to, moved);
+        } else {
+            self.session_groups.push(moved);
+        }
+        let mut updates = Vec::new();
+        for (idx, grp) in self.session_groups.iter_mut().enumerate() {
+            let next_order = idx as i32;
+            if grp.sort_order != next_order {
+                grp.sort_order = next_order;
+                updates.push((grp.id.clone(), next_order));
+            }
+        }
+        if let Some(client) = self.active_client() {
+            for (id, sort_order) in updates {
+                let _ = client.call(RpcRequest::UpdateSessionGroup(UpdateSessionGroupParams {
+                    id,
+                    name: None,
+                    collapsed: None,
+                    sort_order: Some(sort_order),
+                }));
+            }
+        }
+        Ok(())
+    }
+
     pub fn toggle_discovered_expanded(&mut self)
     {
         self.discovered_expanded = !self.discovered_expanded;

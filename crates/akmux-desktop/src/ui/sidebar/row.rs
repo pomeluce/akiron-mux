@@ -1,11 +1,12 @@
 //! Individual sidebar thread row with inline rename, semantic status tags (`#4`), and anchored context menu.
 
-use akmux_protocol::{AttentionState, PendingInteractionKind, ThreadSummary, TurnStatus};
+use akmux_protocol::{AttentionState, PendingInteractionKind, ThreadSpace, ThreadSummary, TurnStatus};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::drag::{DraggedThread, SidebarDragGhost};
 use crate::i18n;
 use crate::state::ShellMode;
 use crate::theme::NeutralPalette;
@@ -136,10 +137,20 @@ impl AkironMuxApp
                         .hover(|s| s.bg(rgb(p.hover_bg)))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_inline_rename(cx)))
                         .child(lucide(IconName::X, 13., p.text_secondary)),
-                );
+                )
+                .into_any_element();
         }
 
-        div()
+        let target_id_over = t.id.clone();
+        let target_id_drop = t.id.clone();
+        let target_space = t.space;
+        let target_project_over = t.project_id.clone();
+        let target_project_drop = t.project_id.clone();
+        let target_group_drop = t.group_id.clone();
+        let can_drag = matches!(t.space, ThreadSpace::Session | ThreadSpace::Project);
+
+        let mut row = div()
+            .id(SharedString::from(format!("thr-item-{}", t.id)))
             .h(px(32.))
             .pl(left_pad)
             .pr_2()
@@ -149,61 +160,99 @@ impl AkironMuxApp
             .flex()
             .items_center()
             .justify_between()
-            .gap_1()
-            .child(
-                div()
-                    .id(SharedString::from(format!("thr-row-{}", t.id)))
-                    .flex_1()
-                    .min_w_0()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.active_overlay = ActiveOverlay::None;
-                        this.switch_to_thread(&tid, window, cx);
+            .gap_1();
+
+        if can_drag {
+            let drag_payload = DraggedThread {
+                thread_id: t.id.clone(),
+                space: t.space,
+                project_id: t.project_id.clone(),
+                title: t.title.clone(),
+            };
+            row = row
+                .on_drag(drag_payload, move |dragged, _, _, cx| {
+                    cx.new(|_| SidebarDragGhost::new(dragged.title.clone(), IconName::MessageSquare, p))
+                })
+                .drag_over::<DraggedThread>(move |style, dragged, _, _| {
+                    let compatible =
+                        dragged.thread_id != target_id_over && dragged.space == target_space && (target_space != ThreadSpace::Project || dragged.project_id == target_project_over);
+                    if compatible {
+                        style.border_t_2().border_color(rgb(p.accent_bg))
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedThread, _, cx| {
+                    let compatible =
+                        dragged.thread_id != target_id_drop && dragged.space == target_space && (target_space != ThreadSpace::Project || dragged.project_id == target_project_drop);
+                    if compatible {
+                        if target_space == ThreadSpace::Session {
+                            let cur_grp = this.state.threads.iter().find(|x| x.id == dragged.thread_id).and_then(|x| x.group_id.clone());
+                            if cur_grp != target_group_drop {
+                                let _ = this.state.move_thread_to_group(&dragged.thread_id, target_group_drop.clone());
+                            }
+                        }
+                        this.state.reorder_session_to_target(&dragged.thread_id, &target_id_drop);
                         cx.notify();
-                    }))
-                    .child(agent_icon(t.agent, 14., p))
-                    .when(t.worktree_id.is_some(), |el| el.child(lucide(IconName::GitBranch, 11., p.text_secondary)))
-                    .when(t.scheduled_task_count > 0, |el| el.child(lucide(IconName::Clock, 11., p.text_secondary)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.))
-                            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                            .text_color(if selected { rgb(p.text_primary) } else { rgb(p.text_secondary) })
-                            .truncate()
-                            .child(t.title.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .when_some(status_tag, |el, st| el.child(render_status_tag(st, lang, p)))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("thr-menu-{}", t.id)))
-                            .relative()
-                            .p_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(p.active_bg)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.active_overlay = ActiveOverlay::ThreadMenu {
-                                    thread_id: tid_menu.clone(),
-                                    anchor_key: anchor_click.clone(),
-                                };
-                                cx.notify();
-                            }))
-                            .child(self.anchor_tracker(anchor_key))
-                            .child(lucide(IconName::Ellipsis, 13., p.text_secondary)),
-                    ),
-            )
+                    }
+                }));
+        }
+
+        row.child(
+            div()
+                .id(SharedString::from(format!("thr-row-{}", t.id)))
+                .flex_1()
+                .min_w_0()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.active_overlay = ActiveOverlay::None;
+                    this.switch_to_thread(&tid, window, cx);
+                    cx.notify();
+                }))
+                .child(agent_icon(t.agent, 14., p))
+                .when(t.worktree_id.is_some(), |el| el.child(lucide(IconName::GitBranch, 11., p.text_secondary)))
+                .when(t.scheduled_task_count > 0, |el| el.child(lucide(IconName::Clock, 11., p.text_secondary)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .text_color(if selected { rgb(p.text_primary) } else { rgb(p.text_secondary) })
+                        .truncate()
+                        .child(t.title.clone()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .when_some(status_tag, |el, st| el.child(render_status_tag(st, lang, p)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("thr-menu-{}", t.id)))
+                        .relative()
+                        .p_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.active_bg)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.active_overlay = ActiveOverlay::ThreadMenu {
+                                thread_id: tid_menu.clone(),
+                                anchor_key: anchor_click.clone(),
+                            };
+                            cx.notify();
+                        }))
+                        .child(self.anchor_tracker(anchor_key))
+                        .child(lucide(IconName::Ellipsis, 13., p.text_secondary)),
+                ),
+        )
+        .into_any_element()
     }
 }
 

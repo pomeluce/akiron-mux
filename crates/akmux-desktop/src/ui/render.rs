@@ -86,15 +86,25 @@ impl Render for AkironMuxApp
         let p = self.palette();
         self.sync_gpui_theme(p, cx);
         let want_translucent = self.state.preferences.translucent_sidebar;
-        let backdrop_key = (want_translucent, p.is_dark);
+        let backdrop_material = self.state.preferences.windows_backdrop_material;
+        let backdrop_key = (want_translucent, backdrop_material, p.is_dark);
         if self.last_translucent_sidebar != Some(backdrop_key) {
             self.last_translucent_sidebar = Some(backdrop_key);
-            window.set_background_appearance(if want_translucent {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
-            });
-            super::window_chrome::sync_windows_native_backdrop(window, want_translucent, p.is_dark);
+            window.set_background_appearance(super::window_chrome::resolve_window_background_appearance(want_translucent, backdrop_material));
+            super::window_chrome::sync_windows_native_backdrop(window, want_translucent, backdrop_material, p.is_dark);
+            if let Some(root_weak) = self.root_entity.clone() {
+                window.defer(cx, move |_window, cx| {
+                    if let Some(root_ent) = root_weak.upgrade() {
+                        let want_bg = if want_translucent { Some(transparent_black().into()) } else { None };
+                        root_ent.update(cx, |r, cx| {
+                            if r.style().background != want_bg {
+                                r.style().background = want_bg;
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            }
         }
         self.is_window_maximized = window.is_maximized();
         // Sync GPUI rem scaling with OS display/font scaling & user UI font size (`8c`, `9b`)

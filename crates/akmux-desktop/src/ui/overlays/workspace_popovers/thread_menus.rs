@@ -12,7 +12,15 @@ use crate::ui::{ActiveOverlay, AkironMuxApp, InlineRenameTarget};
 
 impl AkironMuxApp
 {
-    fn append_thread_group_and_tail_items(&self, mut card: Div, id_prefix: &'static str, thread_id: &str, title: String, p: NeutralPalette, cx: &mut Context<Self>) -> Div
+    fn append_thread_group_and_tail_items(
+        &self,
+        mut card: Stateful<Div>,
+        id_prefix: &'static str,
+        thread_id: &str,
+        title: String,
+        p: NeutralPalette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div>
     {
         let lang = self.state.language;
         let is_session_space = self.state.threads.iter().find(|t| t.id == thread_id).is_some_and(|t| t.space == ThreadSpace::Session);

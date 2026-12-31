@@ -38,6 +38,24 @@ fn icon_stepper_btn(id: &'static str, icon: IconName, p: NeutralPalette, on_clic
         .child(lucide(icon, 13., p.secondary_btn_fg))
 }
 
+fn px_stepper_control(
+    dec_id: &'static str,
+    inc_id: &'static str,
+    value_px: u8,
+    p: NeutralPalette,
+    on_dec: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div
+{
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(icon_stepper_btn(dec_id, IconName::Minus, p, on_dec))
+        .child(div().w(px(36.)).text_center().text_xs().text_color(rgb(p.text_primary)).child(format!("{value_px}px")))
+        .child(icon_stepper_btn(inc_id, IconName::Plus, p, on_inc))
+}
+
 impl AkironMuxApp
 {
     pub(super) fn render_settings_appearance(&self, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
@@ -191,81 +209,45 @@ impl AkironMuxApp
             .child(self.settings_section_heading(i18n::text(lang, "set.app.advanced"), p))
             .child(
                 self.settings_card(p)
-                    .child(
-                        self.setting_row(
-                            i18n::text(lang, "set.app.ui_font_size"),
-                            i18n::text(lang, "set.app.ui_font_size_desc"),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon_stepper_btn(
-                                    "uif-dec",
-                                    IconName::Minus,
-                                    p,
-                                    cx.listener(|t, _, _, cx| {
-                                        t.state.update_preferences(|pr| pr.ui_font_size_px = pr.ui_font_size_px.saturating_sub(1).max(12));
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(36.))
-                                        .text_center()
-                                        .text_xs()
-                                        .text_color(rgb(p.text_primary))
-                                        .child(format!("{}px", prefs.ui_font_size_px)),
-                                )
-                                .child(icon_stepper_btn(
-                                    "uif-inc",
-                                    IconName::Plus,
-                                    p,
-                                    cx.listener(|t, _, _, cx| {
-                                        t.state.update_preferences(|pr| pr.ui_font_size_px = (pr.ui_font_size_px + 1).min(18));
-                                        cx.notify();
-                                    }),
-                                )),
+                    .child(self.setting_row(
+                        i18n::text(lang, "set.app.ui_font_size"),
+                        i18n::text(lang, "set.app.ui_font_size_desc"),
+                        px_stepper_control(
+                            "uif-dec",
+                            "uif-inc",
+                            prefs.ui_font_size_px,
                             p,
+                            cx.listener(|t, _, _, cx| {
+                                t.state.update_preferences(|pr| pr.ui_font_size_px = pr.ui_font_size_px.saturating_sub(1).max(12));
+                                cx.notify();
+                            }),
+                            cx.listener(|t, _, _, cx| {
+                                t.state.update_preferences(|pr| pr.ui_font_size_px = (pr.ui_font_size_px + 1).min(18));
+                                cx.notify();
+                            }),
                         ),
-                    )
+                        p,
+                    ))
                     .child(self.setting_divider(p))
-                    .child(
-                        self.setting_row(
-                            i18n::text(lang, "set.app.code_font_size"),
-                            i18n::text(lang, "set.app.code_font_size_desc"),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon_stepper_btn(
-                                    "cdf-dec",
-                                    IconName::Minus,
-                                    p,
-                                    cx.listener(|t, _, _, cx| {
-                                        t.state.update_preferences(|pr| pr.code_font_size_px = pr.code_font_size_px.saturating_sub(1).max(11));
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(36.))
-                                        .text_center()
-                                        .text_xs()
-                                        .text_color(rgb(p.text_primary))
-                                        .child(format!("{}px", prefs.code_font_size_px)),
-                                )
-                                .child(icon_stepper_btn(
-                                    "cdf-inc",
-                                    IconName::Plus,
-                                    p,
-                                    cx.listener(|t, _, _, cx| {
-                                        t.state.update_preferences(|pr| pr.code_font_size_px = (pr.code_font_size_px + 1).min(18));
-                                        cx.notify();
-                                    }),
-                                )),
+                    .child(self.setting_row(
+                        i18n::text(lang, "set.app.code_font_size"),
+                        i18n::text(lang, "set.app.code_font_size_desc"),
+                        px_stepper_control(
+                            "cdf-dec",
+                            "cdf-inc",
+                            prefs.code_font_size_px,
                             p,
+                            cx.listener(|t, _, _, cx| {
+                                t.state.update_preferences(|pr| pr.code_font_size_px = pr.code_font_size_px.saturating_sub(1).max(11));
+                                cx.notify();
+                            }),
+                            cx.listener(|t, _, _, cx| {
+                                t.state.update_preferences(|pr| pr.code_font_size_px = (pr.code_font_size_px + 1).min(18));
+                                cx.notify();
+                            }),
                         ),
-                    )
+                        p,
+                    ))
                     .child(self.setting_divider(p))
                     .child(self.setting_row(
                         i18n::text(lang, "set.gen.reduce_motion"),
@@ -317,48 +299,30 @@ impl AkironMuxApp
                         p,
                     ))
                     .child(self.setting_divider(p))
-                    .child(
-                        self.setting_row(
-                            i18n::pick(lang, "终端字号", "Terminal Font Size"),
-                            i18n::pick(
-                                lang,
-                                "调整侧边栏终端字体大小（终端内也支持 Ctrl+ / Ctrl- / Ctrl+0 缩放）",
-                                "Adjust sidebar terminal font size (also supports Ctrl+ / Ctrl- / Ctrl+0 in terminal)",
-                            ),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon_stepper_btn(
-                                    "trmf-dec",
-                                    IconName::Minus,
-                                    p,
-                                    cx.listener(|t, _, _, cx| {
-                                        t.state
-                                            .update_preferences(|pr| pr.terminal_font_size_px = pr.terminal_font_size_px.saturating_sub(1).max(10));
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .w(px(36.))
-                                        .text_center()
-                                        .text_xs()
-                                        .text_color(rgb(p.text_primary))
-                                        .child(format!("{}px", prefs.terminal_font_size_px)),
-                                )
-                                .child(icon_stepper_btn(
-                                    "trmf-inc",
-                                    IconName::Plus,
-                                    p,
-                                    cx.listener(|t, _, _, cx| {
-                                        t.state.update_preferences(|pr| pr.terminal_font_size_px = (pr.terminal_font_size_px + 1).min(24));
-                                        cx.notify();
-                                    }),
-                                )),
-                            p,
+                    .child(self.setting_row(
+                        i18n::pick(lang, "终端字号", "Terminal Font Size"),
+                        i18n::pick(
+                            lang,
+                            "调整侧边栏终端字体大小（终端内也支持 Ctrl+ / Ctrl- / Ctrl+0 缩放）",
+                            "Adjust sidebar terminal font size (also supports Ctrl+ / Ctrl- / Ctrl+0 in terminal)",
                         ),
-                    )
+                        px_stepper_control(
+                            "trmf-dec",
+                            "trmf-inc",
+                            prefs.terminal_font_size_px,
+                            p,
+                            cx.listener(|t, _, _, cx| {
+                                t.state
+                                    .update_preferences(|pr| pr.terminal_font_size_px = pr.terminal_font_size_px.saturating_sub(1).max(10));
+                                cx.notify();
+                            }),
+                            cx.listener(|t, _, _, cx| {
+                                t.state.update_preferences(|pr| pr.terminal_font_size_px = (pr.terminal_font_size_px + 1).min(24));
+                                cx.notify();
+                            }),
+                        ),
+                        p,
+                    ))
                     .child(self.setting_divider(p))
                     .child(self.setting_row(
                         i18n::text(lang, "set.app.translucent_sidebar"),
@@ -374,6 +338,19 @@ impl AkironMuxApp
                         ),
                         p,
                     ))
+                    .when(cfg!(target_os = "windows") && prefs.translucent_sidebar, |el| {
+                        let mat_label = prefs.windows_backdrop_material.display_name(lang);
+                        el.child(self.setting_divider(p)).child(self.setting_row(
+                            i18n::pick(lang, "窗口背景材质（Windows）", "Window Backdrop Material (Windows)"),
+                            i18n::pick(
+                                lang,
+                                "选择 Windows 11 原生 DWM 云母（Mica / Mica Alt）或亚克力（Acrylic）半透明材质",
+                                "Choose native Windows 11 DWM Mica, Mica Alt, or Acrylic backdrop material",
+                            ),
+                            self.dropdown_trigger("dd-win-backdrop", "windows_backdrop_material", mat_label.to_owned(), None, false, p, cx),
+                            p,
+                        ))
+                    })
                     .when(cfg!(target_os = "linux"), |el| {
                         #[cfg(target_os = "linux")]
                         {

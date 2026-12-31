@@ -86,6 +86,11 @@ impl DaemonEngine
                 }
 
                 if let Some(turn_input) = immediate {
+                    // Materialize native history turns BEFORE persisting the new turn so prior
+                    // turns stay ordered ahead of the new user message (`H3`, `#34`).
+                    if thread.summary.read_only_history && thread.turns.is_empty() {
+                        let _ = self.materialize_native_turns(&thread).await;
+                    }
                     self.begin_running_turn_record(&thread, &turn_input);
                     self.dispatch_started_turn_with_grace(thread_id.clone(), turn_input).await?;
                 }
@@ -125,6 +130,9 @@ impl DaemonEngine
                         live.entry(thread_id.clone()).or_default().queue.enqueue(input)
                     };
                     if let Some(turn_input) = imm {
+                        if thread.summary.read_only_history && thread.turns.is_empty() {
+                            let _ = self.materialize_native_turns(&thread).await;
+                        }
                         self.begin_running_turn_record(&thread, &turn_input);
                         self.dispatch_started_turn_with_grace(thread_id, turn_input).await?;
                     }
@@ -350,6 +358,10 @@ impl DaemonEngine
                 };
                 if let Some(turn) = updated_turn {
                     self.save_turn_logged(thread_id, &turn);
+                } else if let Ok(Some(thread)) = self.storage.get_thread(thread_id) {
+                    // Active turn finished during steer RPC; record as a new turn so the user message is never lost (`#34`).
+                    self.begin_running_turn_record(&thread, &input);
+                    return Ok(());
                 }
                 if let Some(tid) = parent_turn_id {
                     self.events.publish(RpcEvent::TimelineItemUpserted {

@@ -342,16 +342,19 @@ impl AkironMuxApp
         }
     }
 
-    pub(in crate::ui) fn spawn_background_poller(&mut self, cx: &mut Context<Self>)
+    pub(in crate::ui) fn spawn_background_poller(&mut self, bootstrap_hosts: bool, cx: &mut Context<Self>)
     {
-        // Kick off initial host Phase 1/2 snapshot AND Windows WSL auto-reconnect in parallel so
-        // remembering a WSL host restores it immediately without waiting for local Phase 2.
-        self.spawn_load_active_host_snapshots(true, cx);
-        if cfg!(windows) {
-            self.spawn_wsl_discovery(cx);
-            let saved_wsl = self.state.startup_wsl_distros_to_connect();
-            for distro in saved_wsl {
-                self.toggle_wsl_distro_connection(distro, true, cx);
+        if bootstrap_hosts {
+            // Kick off initial host Phase 1/2 snapshot AND Windows WSL / saved SSH auto-reconnect in parallel (`#32`).
+            self.spawn_load_active_host_snapshots(true, cx);
+            if cfg!(windows) {
+                self.spawn_wsl_discovery(cx);
+                for distro in self.state.startup_wsl_distros_to_connect() {
+                    self.toggle_wsl_distro_connection(distro, true, true, cx);
+                }
+            }
+            for saved in self.state.startup_ssh_hosts_to_connect() {
+                self.connect_ssh_host_async(saved.target, saved.remote_bin, true, cx);
             }
         }
         cx.spawn(async move |this, cx| {

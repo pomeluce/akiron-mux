@@ -107,25 +107,28 @@ impl AkironMuxApp
             (data.options.len().min(7) as f32 * 30.0 + 16.0).clamp(64.0, 224.0)
         };
 
-        let (left, menu_w, use_bottom, pos_y) = match self.get_anchor_bounds(&anchor_key) {
+        let (left, menu_w, use_bottom, pos_y, max_h) = match self.get_anchor_bounds(&anchor_key) {
             Some(b) => {
                 let anchor_w = f32::from(b.size.width).max(264.0);
-                let w = if is_searchable_thread { anchor_w.max(340.0) } else { anchor_w };
+                let w = if is_searchable_thread { anchor_w.max(340.0) } else { anchor_w }.min((win_w - 24.0).max(180.0));
                 let right_edge = f32::from(b.origin.x) + anchor_w;
                 let desired_x = if is_searchable_thread { right_edge - w } else { f32::from(b.origin.x) };
                 let x = desired_x.clamp(12., (win_w - w - 12.).max(12.));
                 let ay = f32::from(b.origin.y);
                 let ah = f32::from(b.size.height);
-                if ay + ah + est_h + 16. > win_h {
-                    let bot = (win_h - ay + 4.).clamp(12., (win_h - 60.).max(12.));
-                    (x, w, true, bot)
+                let space_below = (win_h - (ay + ah + 4.) - 12.).max(0.);
+                let space_above = (ay - 4. - 12.).max(0.);
+                if space_below >= est_h || space_below >= space_above {
+                    let top = (ay + ah + 4.).clamp(12., (win_h - 120.).max(12.));
+                    (x, w, false, top, (win_h - top - 12.).max(120.))
                 } else {
-                    (x, w, false, (ay + ah + 4.).clamp(12., (win_h - 80.).max(12.)))
+                    let bot = (win_h - ay + 4.).clamp(12., (win_h - 120.).max(12.));
+                    (x, w, true, bot, (win_h - bot - 12.).max(120.))
                 }
             }
             None => {
                 let w = if is_searchable_thread { 340.0 } else { 264.0 };
-                (((win_w - w) * 0.5).max(12.), w, false, 220.)
+                (((win_w - w) * 0.5).max(12.), w, false, 220., (win_h - 232.).max(120.))
             }
         };
 
@@ -136,7 +139,7 @@ impl AkironMuxApp
             let mut list = div()
                 .id(SharedString::from(format!("sched-float-list-{key}")))
                 .w(px(menu_w))
-                .max_h(px(216.))
+                .max_h(px(max_h.min(260.)))
                 .overflow_y_scroll()
                 .p_1p5()
                 .rounded_xl()
@@ -194,6 +197,9 @@ impl AkironMuxApp
                 .id("sched-float-stop")
                 .absolute()
                 .left(px(left))
+                .max_h(px(max_h))
+                .flex()
+                .flex_col()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(menu_panel);

@@ -85,7 +85,9 @@ impl DaemonEngine
                 // so `fp == indexed_fp` does NOT mean `thread_turns` is up to date.
                 // Never overwrite a branched thread's stored turn tree with flat native turns.
                 let is_branched = self.storage.is_thread_branched(&thread_id).unwrap_or(false);
-                let need_turns = !owned_live_session && !is_branched;
+                // Never overwrite SQLite turns from native history while a live session OR an in-flight
+                // turn is active (CLI startup may still be in progress before `st.session` is bound, `#34`).
+                let need_turns = !owned_live_session && active_turn_snapshot.is_none() && !is_branched;
                 let need_usage = thread.context_usage.is_none();
                 let need_model = (thread.model.is_none() || thread.reasoning_effort.is_none()) && matches!(agent, AgentKind::Codex | AgentKind::Pi);
 
@@ -259,6 +261,11 @@ pub(crate) fn native_turns_supersede_stored(native: &[Turn], stored: &[Turn]) ->
     if native.len() < stored.len() {
         return false;
     }
+    let stored_users = count_user_message_items(stored);
+    let native_users = count_user_message_items(native);
+    if native.len() == stored.len() && native_users < stored_users {
+        return false;
+    }
     let native_items: usize = native.iter().map(|t| t.items.len()).sum();
     let stored_items: usize = stored.iter().map(|t| t.items.len()).sum();
     if native_items > stored_items {
@@ -268,6 +275,15 @@ pub(crate) fn native_turns_supersede_stored(native: &[Turn], stored: &[Turn]) ->
         return true;
     }
     native.last().and_then(|t| t.items.last()).map(CanonicalTimelineItem::id) != stored.last().and_then(|t| t.items.last()).map(CanonicalTimelineItem::id)
+}
+
+fn count_user_message_items(turns: &[Turn]) -> usize
+{
+    turns
+        .iter()
+        .flat_map(|t| t.items.iter())
+        .filter(|it| matches!(it, CanonicalTimelineItem::UserMessage { .. }))
+        .count()
 }
 
 fn turn_text_chars(turn: Option<&Turn>) -> usize

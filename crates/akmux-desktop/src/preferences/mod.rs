@@ -13,6 +13,14 @@ use crate::theme::ThemeMode;
 
 pub use enums::*;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSshHost
+{
+    pub target: String,
+    #[serde(default)]
+    pub remote_bin: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedWindowBounds
 {
@@ -98,6 +106,8 @@ pub struct DesktopPreferences
     #[serde(default = "default_true")]
     pub translucent_sidebar: bool,
     #[serde(default)]
+    pub windows_backdrop_material: WindowsBackdropMaterial,
+    #[serde(default)]
     pub high_contrast: bool,
     /// Continuous visual contrast slider (`0..=100`, default `50`, `#25`).
     #[serde(default = "default_contrast_level")]
@@ -163,6 +173,9 @@ pub struct DesktopPreferences
     /// WSL2 distributions enabled by the user in Settings → Connections → WSL.
     #[serde(default)]
     pub enabled_wsl_distros: Vec<String>,
+    /// Saved SSH remote hosts to auto-reconnect in the background on startup (`#32`).
+    #[serde(default)]
+    pub saved_ssh_hosts: Vec<SavedSshHost>,
     /// Last active Host ID selected by the user (restored automatically on next launch).
     #[serde(default)]
     pub last_active_host_id: Option<String>,
@@ -241,6 +254,7 @@ impl Default for DesktopPreferences
             code_font_family: default_code_font_family(),
             terminal_font_family: String::new(),
             translucent_sidebar: true,
+            windows_backdrop_material: WindowsBackdropMaterial::Mica,
             high_contrast: false,
             contrast_level: default_contrast_level(),
             streamer_mode: false,
@@ -266,6 +280,7 @@ impl Default for DesktopPreferences
             manual_project_order: Vec::new(),
             window_bounds: None,
             enabled_wsl_distros: Vec::new(),
+            saved_ssh_hosts: Vec::new(),
             last_active_host_id: None,
         }
     }

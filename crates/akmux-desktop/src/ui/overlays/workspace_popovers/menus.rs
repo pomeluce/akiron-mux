@@ -17,7 +17,7 @@ impl AkironMuxApp
     #[allow(clippy::too_many_arguments)]
     pub(in crate::ui::overlays) fn append_batch_thread_menu_items(
         &self,
-        mut card: Div,
+        mut card: Stateful<Div>,
         id_prefix: &'static str,
         archive_key: &'static str,
         delete_key: &'static str,
@@ -26,7 +26,7 @@ impl AkironMuxApp
         leading_divider: bool,
         p: NeutralPalette,
         cx: &mut Context<Self>,
-    ) -> Div
+    ) -> Stateful<Div>
     {
         let count = thread_ids.len();
         if count == 0 {

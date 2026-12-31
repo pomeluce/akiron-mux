@@ -370,7 +370,7 @@ pub fn parse_agy_transcript_bundle(path: &Path) -> Option<super::NativeSessionBu
                 }
             }
             "USER_INPUT" => {
-                if !row.source.is_empty() && row.source != "USER_EXPLICIT" {
+                if !row.source.is_empty() && !row.source.starts_with("USER") && !row.source.eq_ignore_ascii_case("ACP") {
                     continue;
                 }
                 let Some(text) = row.content.as_deref().and_then(sanitize_user_message) else {

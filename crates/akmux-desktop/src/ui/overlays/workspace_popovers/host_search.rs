@@ -31,9 +31,10 @@ impl AkironMuxApp
             let hid = host.host_id.clone();
             let active = hid == self.state.active_host_id;
             let title = i18n::host_display_name(lang, Some(host));
+            let is_connecting = host.status == HostStatus::Connecting;
             let dot_col = match host.status {
                 HostStatus::Online => p.status_ok,
-                HostStatus::Connecting => p.status_warn,
+                HostStatus::Connecting => p.accent_bg,
                 _ => p.status_error,
             };
             box_el = box_el.child(
@@ -50,7 +51,20 @@ impl AkironMuxApp
                     .justify_between()
                     .gap_2()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.switch_to_host_async(&hid, false, cx);
+                        if this.state.clients.contains_key(&hid) {
+                            this.switch_to_host_async(&hid, false, cx);
+                        } else if let Some(distro) = hid.strip_prefix("wsl:") {
+                            this.toggle_wsl_distro_connection(distro.to_owned(), true, false, cx);
+                        } else if let Some(target) = hid.strip_prefix("ssh:") {
+                            let bin = this
+                                .state
+                                .preferences
+                                .saved_ssh_hosts
+                                .iter()
+                                .find(|s| s.target == target)
+                                .and_then(|s| s.remote_bin.clone());
+                            this.connect_ssh_host_async(target.to_owned(), bin, false, cx);
+                        }
                         this.active_overlay = ActiveOverlay::None;
                         cx.notify();
                     }))
@@ -60,10 +74,27 @@ impl AkironMuxApp
                             .items_center()
                             .gap_2()
                             .min_w_0()
-                            .child(div().w(px(7.)).h(px(7.)).rounded_full().flex_shrink_0().bg(rgb(dot_col)))
+                            .child(if is_connecting {
+                                icons::lucide(IconName::LoaderCircle, 12., p.accent_bg).into_any_element()
+                            } else {
+                                div().w(px(7.)).h(px(7.)).rounded_full().flex_shrink_0().bg(rgb(dot_col)).into_any_element()
+                            })
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_primary)).truncate().child(title)),
                     )
-                    .when(active, |el| el.child(icons::lucide(IconName::Check, 13., p.accent_bg))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(is_connecting, |el| {
+                                el.child(div().text_size(px(10.5)).text_color(rgb(p.text_secondary)).child(match lang {
+                                    i18n::Language::ZhCn => "连接中…",
+                                    i18n::Language::English => "Connecting…",
+                                }))
+                            })
+                            .when(active, |el| el.child(icons::lucide(IconName::Check, 13., p.accent_bg))),
+                    ),
             );
         }
 

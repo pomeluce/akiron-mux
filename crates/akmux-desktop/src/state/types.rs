@@ -84,13 +84,13 @@ impl SessionSortMode
     }
 }
 
-/// Official account quota panel state rendered above Settings in the left sidebar (`#1`).
+/// Official account quota panel state rendered above Settings in the left sidebar (`#1`, `#25`).
 #[derive(Clone, Debug, Default)]
 pub struct OfficialQuotaState
 {
     pub quotas: Vec<OfficialAccountQuotaDto>,
     pub loading: bool,
-    pub expanded: bool,
+    pub selected_agent: Option<AgentKind>,
     pub fetched_host_id: Option<String>,
 }
 

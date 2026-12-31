@@ -7,6 +7,7 @@
 
 mod dispatch;
 mod folder_browser;
+mod geometry;
 mod primitives;
 mod settings_dropdown;
 mod settings_modals;
@@ -14,7 +15,7 @@ mod workspace_popovers;
 
 use gpui_kit::*;
 
-use self::primitives::OverlayPlacement;
+use self::geometry::OverlayPlacement;
 use crate::i18n::{self, Language};
 use crate::state::ToastLevel;
 use crate::theme::NeutralPalette;

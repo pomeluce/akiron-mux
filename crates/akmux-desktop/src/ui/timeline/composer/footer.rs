@@ -124,80 +124,84 @@ impl AkironMuxApp
                 .child(ring_canvas)
                 .when(hovered, |pill| {
                     pill.child(
-                        div()
-                            .absolute()
-                            .bottom(px(36.))
-                            .right(px(0.))
-                            .w(px(284.))
-                            .p_3()
-                            .rounded_xl()
-                            .bg(rgb(p.popover_bg))
-                            .border_1()
-                            .border_color(rgb(p.border_strong))
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(p.text_primary))
-                                            .child(i18n::text(lang, "ctx.title")),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(rgb(p.sidebar_bg))
-                                            .text_size(px(10.))
-                                            .text_color(rgb(p.text_secondary))
-                                            .child(if estimated { i18n::text(lang, "ctx.estimated") } else { i18n::text(lang, "ctx.live") }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .text_xs()
-                                    .child(div().text_color(rgb(p.text_secondary)).flex_shrink_0().child(i18n::text(lang, "ctx.used_total")))
-                                    .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_primary)).whitespace_nowrap().child(format!(
-                                        "{} / {} ({pct_text})",
-                                        fmt_tok(used),
-                                        fmt_tok(total)
-                                    ))),
-                            )
-                            .when(input_t.is_some() || output_t.is_some() || cached_t.is_some(), |tip| {
-                                let mut parts = Vec::new();
-                                if let Some(i) = input_t {
-                                    parts.push(format!("In {}", fmt_tok(i)));
-                                }
-                                if let Some(o) = output_t {
-                                    parts.push(format!("Out {}", fmt_tok(o)));
-                                }
-                                if let Some(c) = cached_t.filter(|&v| v > 0) {
-                                    parts.push(format!("Cached {}", fmt_tok(c)));
-                                }
-                                tip.child(
+                        deferred(
+                            div()
+                                .absolute()
+                                .bottom(px(36.))
+                                .right(px(0.))
+                                .w(px(284.))
+                                .occlude()
+                                .p_3()
+                                .rounded_xl()
+                                .bg(rgb(p.popover_bg))
+                                .border_1()
+                                .border_color(rgb(p.border_strong))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
                                     div()
-                                        .pt_1()
-                                        .border_t_1()
-                                        .border_color(rgb(p.border))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.text_secondary))
-                                        .child(parts.join(" · ")),
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(p.text_primary))
+                                                .child(i18n::text(lang, "ctx.title")),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .flex_shrink_0()
+                                                .bg(rgb(p.sidebar_bg))
+                                                .text_size(px(10.))
+                                                .text_color(rgb(p.text_secondary))
+                                                .child(if estimated { i18n::text(lang, "ctx.estimated") } else { i18n::text(lang, "ctx.live") }),
+                                        ),
                                 )
-                            }),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .text_xs()
+                                        .child(div().text_color(rgb(p.text_secondary)).flex_shrink_0().child(i18n::text(lang, "ctx.used_total")))
+                                        .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_primary)).whitespace_nowrap().child(format!(
+                                            "{} / {} ({pct_text})",
+                                            fmt_tok(used),
+                                            fmt_tok(total)
+                                        ))),
+                                )
+                                .when(input_t.is_some() || output_t.is_some() || cached_t.is_some(), |tip| {
+                                    let mut parts = Vec::new();
+                                    if let Some(i) = input_t {
+                                        parts.push(format!("In {}", fmt_tok(i)));
+                                    }
+                                    if let Some(o) = output_t {
+                                        parts.push(format!("Out {}", fmt_tok(o)));
+                                    }
+                                    if let Some(c) = cached_t.filter(|&v| v > 0) {
+                                        parts.push(format!("Cached {}", fmt_tok(c)));
+                                    }
+                                    tip.child(
+                                        div()
+                                            .pt_1()
+                                            .border_t_1()
+                                            .border_color(rgb(p.border))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(p.text_secondary))
+                                            .child(parts.join(" · ")),
+                                    )
+                                }),
+                        )
+                        .with_priority(1),
                     )
                 })
                 .into_any_element(),

@@ -21,7 +21,16 @@ pub enum ActiveOverlay
     {
         anchor: &'static str,
     },
+    OfficialQuotaPopover
+    {
+        anchor_key: String,
+    },
     SearchPalette,
+    MermaidLightbox
+    {
+        code: String,
+        kind_label: String,
+    },
     NewGroupPopover
     {
         anchor_key: String,

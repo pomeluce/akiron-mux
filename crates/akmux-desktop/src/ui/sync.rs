@@ -287,18 +287,24 @@ impl AkironMuxApp
         let Some(preview) = &self.state.workspace_file_preview else {
             self.cached_file_image = None;
             self.cached_file_preview_key.clear();
+            self.file_image_zoom = 1.0;
+            self.file_xlsx_sheet_idx = 0;
             return;
         };
+        let key = format!("{}:{}:{:?}", preview.rel_path, preview.size_bytes, preview.kind);
+        let key_changed = self.cached_file_preview_key != key;
+        if key_changed {
+            self.cached_file_preview_key = key;
+            self.file_image_zoom = 1.0;
+            self.file_xlsx_sheet_idx = 0;
+        }
         if preview.kind != WorkspaceFileContentKind::Image {
             self.cached_file_image = None;
-            self.cached_file_preview_key.clear();
             return;
         }
-        let key = format!("{}:{}", preview.rel_path, preview.size_bytes);
-        if self.cached_file_preview_key == key && self.cached_file_image.is_some() {
+        if !key_changed && self.cached_file_image.is_some() {
             return;
         }
-        self.cached_file_preview_key = key;
         if let Some(b64) = &preview.base64_data {
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
                 let fmt = match preview.mime_type.as_deref() {

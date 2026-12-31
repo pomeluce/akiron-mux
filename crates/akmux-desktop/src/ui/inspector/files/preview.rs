@@ -1,4 +1,5 @@
-//! Right Sidebar → Files left-pane content viewer (Markdown preview/source, syntax-highlighted code, images, `#5`, `2d`).
+//! Right Sidebar → Files left-pane content viewer: editorial Document sheets, XLSX/CSV grids,
+//! PPTX slide cards, syntax-highlighted code, zoomable images, and 1-click Browser view (`#5`, `2d`, `#28`).
 
 use akmux_protocol::{WorkspaceFileContentKind, WorkspaceFileGitStatus};
 use gpui_kit::assets::IconName;
@@ -6,7 +7,10 @@ use gpui_kit::component::input::{Editor, GutterStyle};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::doc_viewer::file_header_icon;
+use super::local_preview_server::register_local_preview_file;
 use super::open_path_in_system_app;
+use super::table_viewer::is_tabular_text_file;
 use crate::i18n::{self, Language};
 use crate::theme::{self, NeutralPalette};
 use crate::ui::icons::lucide;
@@ -65,10 +69,9 @@ impl AkironMuxApp
                 let rel_diff = rel.clone();
                 let is_external = prev.is_external;
                 let doc_fmt = prev.document_format.clone();
-                let open_sys_path = prev
-                    .full_path
-                    .clone()
-                    .filter(|_| self.state.active_host_info().is_some_and(|h| h.kind == akmux_protocol::HostKind::Local));
+                let is_local_host = self.state.active_host_info().is_some_and(|h| h.kind == akmux_protocol::HostKind::Local);
+                let open_sys_path = prev.full_path.clone().filter(|_| is_local_host);
+                let browser_preview_path = open_sys_path.clone().filter(|_| matches!(doc_fmt.as_deref(), Some("pdf" | "html")));
                 let display_name = if is_external {
                     std::path::Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or(&rel).to_owned()
                 } else {
@@ -78,9 +81,12 @@ impl AkironMuxApp
                 let has_git_change = !is_external && prev.git_status != WorkspaceFileGitStatus::None;
                 let is_svg = prev.kind == WorkspaceFileContentKind::Image && prev.mime_type.as_deref() == Some("image/svg+xml");
                 let is_markdown = is_markdown_file(&rel, prev.language.as_deref());
-                let supports_source_toggle = is_markdown || is_svg;
+                let tabular_delim = (prev.kind == WorkspaceFileContentKind::Text).then(|| is_tabular_text_file(&rel)).flatten();
+                let supports_source_toggle = is_markdown || is_svg || tabular_delim.is_some();
                 let show_md_source = self.state.files_markdown_source_mode;
                 let preview_scrollbar = self.render_vertical_scrollbar("files-preview", &self.files_preview_scroll_handle, p, cx);
+                let hdr_icon = file_header_icon(prev.kind, doc_fmt.as_deref(), tabular_delim.is_some());
+                let size_str = format_bytes(prev.size_bytes);
 
                 let render_code_editor = |mono: String| -> AnyElement {
                     let code_surface = theme::resolve_code_block_theme(self.state.preferences.code_block_theme, p.is_dark);
@@ -114,83 +120,63 @@ impl AkironMuxApp
                         .into_any_element()
                 };
 
+                let wrap_scrollable = |id: &'static str, content_el: AnyElement, sb: Option<AnyElement>| -> AnyElement {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id(id)
+                                .track_scroll(&self.files_preview_scroll_handle)
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(content_el),
+                        )
+                        .when_some(sb, |el, bar| el.child(bar))
+                        .into_any_element()
+                };
+
                 let body: AnyElement = match prev.kind {
                     WorkspaceFileContentKind::Text => {
                         let content = prev.text.as_deref().unwrap_or("");
                         if is_markdown && !show_md_source {
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .id("file-preview-md-scroll")
-                                        .track_scroll(&self.files_preview_scroll_handle)
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .p_5()
-                                        .pr_6()
-                                        .text_color(rgb(p.text_primary))
-                                        .child(self.render_rich_markdown(SharedString::from(format!("file-md-preview-{rel}")), content.to_owned(), false, p, cx)),
-                                )
-                                .when_some(preview_scrollbar, |el, sb| el.child(sb))
-                                .into_any_element()
+                            let sheet = div().w_full().p_5().pr_6().child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(820.))
+                                    .mx_auto()
+                                    .px_7()
+                                    .py_6()
+                                    .rounded_xl()
+                                    .bg(rgb(p.card_bg))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .shadow_sm()
+                                    .text_color(rgb(p.text_primary))
+                                    .child(self.render_rich_markdown(SharedString::from(format!("file-md-preview-{rel}")), content.to_owned(), false, p, cx)),
+                            );
+                            wrap_scrollable("file-preview-md-scroll", sheet.into_any_element(), preview_scrollbar)
+                        } else if let Some(delim) = tabular_delim.filter(|_| !show_md_source) {
+                            let tbl = self.render_csv_table_view(content, delim, p);
+                            wrap_scrollable("file-preview-csv-scroll", tbl, preview_scrollbar)
                         } else {
                             render_code_editor(mono_font)
                         }
                     }
                     WorkspaceFileContentKind::Document => {
-                        let content = prev.text.as_deref().unwrap_or("");
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .id("file-preview-doc-scroll")
-                                    .track_scroll(&self.files_preview_scroll_handle)
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .p_5()
-                                    .pr_6()
-                                    .text_color(rgb(p.text_primary))
-                                    .child(self.render_rich_markdown(SharedString::from(format!("file-doc-preview-{rel}")), content.to_owned(), false, p, cx)),
-                            )
-                            .when_some(preview_scrollbar, |el, sb| el.child(sb))
-                            .into_any_element()
+                        let doc_el = self.render_document_preview_view(prev, browser_preview_path.clone(), size_str.clone(), p, cx);
+                        wrap_scrollable("file-preview-doc-scroll", doc_el, preview_scrollbar)
                     }
                     WorkspaceFileContentKind::Image => {
                         if is_svg && show_md_source {
                             render_code_editor(mono_font)
                         } else if let Some(arc_img) = self.cached_file_image.clone() {
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .id("file-preview-img-scroll")
-                                        .track_scroll(&self.files_preview_scroll_handle)
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .p_4()
-                                        .pr_6()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .child(img(arc_img).max_w_full().object_fit(ObjectFit::Contain)),
-                                )
-                                .when_some(preview_scrollbar, |el, sb| el.child(sb))
-                                .into_any_element()
+                            let img_el = self.render_image_preview_view(arc_img, p, cx);
+                            wrap_scrollable("file-preview-img-scroll", img_el, preview_scrollbar)
                         } else {
                             div()
                                 .p_4()
@@ -208,11 +194,8 @@ impl AkironMuxApp
                         .text_xs()
                         .text_color(rgb(p.text_secondary))
                         .child(match lang {
-                            Language::ZhCn => format!("二进制文件（{}）— 安全起见已禁用文本预览，可点击右上角用系统默认应用打开。", format_bytes(prev.size_bytes)),
-                            Language::English => format!(
-                                "Binary file ({}) — text preview disabled; use Open to launch with system app.",
-                                format_bytes(prev.size_bytes)
-                            ),
+                            Language::ZhCn => format!("二进制文件（{size_str}）— 安全起见已禁用文本预览，可点击右上角用系统默认应用打开。"),
+                            Language::English => format!("Binary file ({size_str}) — text preview disabled; use Open to launch with system app."),
                         })
                         .into_any_element(),
                     WorkspaceFileContentKind::TooLarge => div()
@@ -220,10 +203,22 @@ impl AkironMuxApp
                         .text_xs()
                         .text_color(rgb(p.text_secondary))
                         .child(match lang {
-                            Language::ZhCn => format!("文件超过预览大小上限（{}）。", format_bytes(prev.size_bytes)),
-                            Language::English => format!("File exceeds preview size limit ({}).", format_bytes(prev.size_bytes)),
+                            Language::ZhCn => format!("文件超过预览大小上限（{size_str}）。"),
+                            Language::English => format!("File exceeds preview size limit ({size_str})."),
                         })
                         .into_any_element(),
+                };
+
+                let preview_tab_label = if tabular_delim.is_some() {
+                    match lang {
+                        Language::ZhCn => "表格",
+                        Language::English => "Table",
+                    }
+                } else {
+                    match lang {
+                        Language::ZhCn => "预览",
+                        Language::English => "Preview",
+                    }
                 };
 
                 div()
@@ -250,7 +245,7 @@ impl AkironMuxApp
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(lucide(IconName::FileText, 13., p.text_secondary))
+                                    .child(lucide(hdr_icon, 13., p.text_secondary))
                                     .when(is_external, |el| {
                                         el.child(
                                             div()
@@ -289,7 +284,7 @@ impl AkironMuxApp
                                             .child(if prev.line_count > 0 {
                                                 format!("{display_name} ({}L)", prev.line_count)
                                             } else {
-                                                format!("{display_name} ({})", format_bytes(prev.size_bytes))
+                                                format!("{display_name} ({size_str})")
                                             }),
                                     ),
                             )
@@ -299,8 +294,28 @@ impl AkironMuxApp
                                     .items_center()
                                     .gap_1()
                                     .flex_shrink_0()
-                                    // Markdown / SVG Preview vs Source segmented toggle (`#5`, `#13`)
                                     .when(supports_source_toggle, |el| {
+                                        let seg_tab = |id: &'static str, active: bool, lbl: &'static str, target: bool| {
+                                            div()
+                                                .id(id)
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(if active { rgb(p.active_bg) } else { rgb(p.sidebar_bg) })
+                                                .text_size(px(11.))
+                                                .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                                                .text_color(if active { rgb(p.text_primary) } else { rgb(p.text_secondary) })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.state.files_markdown_source_mode = target;
+                                                    cx.notify();
+                                                }))
+                                                .child(lbl)
+                                        };
+                                        let src_lbl = match lang {
+                                            Language::ZhCn => "源码",
+                                            Language::English => "Source",
+                                        };
                                         el.child(
                                             div()
                                                 .flex()
@@ -310,46 +325,39 @@ impl AkironMuxApp
                                                 .bg(rgb(p.sidebar_bg))
                                                 .border_1()
                                                 .border_color(rgb(p.border))
-                                                .child(
-                                                    div()
-                                                        .id("btn-file-md-preview")
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded_md()
-                                                        .cursor_pointer()
-                                                        .bg(if !show_md_source { rgb(p.active_bg) } else { rgb(p.sidebar_bg) })
-                                                        .text_size(px(11.))
-                                                        .font_weight(if !show_md_source { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                                                        .text_color(if !show_md_source { rgb(p.text_primary) } else { rgb(p.text_secondary) })
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.state.files_markdown_source_mode = false;
-                                                            cx.notify();
-                                                        }))
-                                                        .child(match lang {
-                                                            Language::ZhCn => "预览",
-                                                            Language::English => "Preview",
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("btn-file-md-source")
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded_md()
-                                                        .cursor_pointer()
-                                                        .bg(if show_md_source { rgb(p.active_bg) } else { rgb(p.sidebar_bg) })
-                                                        .text_size(px(11.))
-                                                        .font_weight(if show_md_source { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                                                        .text_color(if show_md_source { rgb(p.text_primary) } else { rgb(p.text_secondary) })
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.state.files_markdown_source_mode = true;
-                                                            cx.notify();
-                                                        }))
-                                                        .child(match lang {
-                                                            Language::ZhCn => "源码",
-                                                            Language::English => "Source",
-                                                        }),
-                                                ),
+                                                .child(seg_tab("btn-file-md-preview", !show_md_source, preview_tab_label, false))
+                                                .child(seg_tab("btn-file-md-source", show_md_source, src_lbl, true)),
+                                        )
+                                    })
+                                    .when_some(browser_preview_path, |el, bp| {
+                                        el.child(
+                                            div()
+                                                .id("btn-file-preview-browser")
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgb(p.secondary_btn_bg))
+                                                .border_1()
+                                                .border_color(rgb(p.secondary_btn_border))
+                                                .hover(|s| s.bg(rgb(p.secondary_btn_hover)))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_color(rgb(p.secondary_btn_fg))
+                                                .text_xs()
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    if let Some(url) = register_local_preview_file(&bp) {
+                                                        let _ = this.state.open_browser_in_new_tab(url);
+                                                        this.sync_browser_url_input_from_state(window, cx);
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                                .child(lucide(IconName::Globe, 12., p.secondary_btn_fg))
+                                                .child(match lang {
+                                                    Language::ZhCn => "浏览器预览",
+                                                    Language::English => "Browser",
+                                                }),
                                         )
                                     })
                                     .child(

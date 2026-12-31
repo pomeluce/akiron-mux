@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::*;
 
+use super::drag::{DraggedGroup, DraggedThread, SidebarDragGhost};
 use crate::i18n;
 use crate::state::SidebarProjection;
 use crate::theme::NeutralPalette;
@@ -36,6 +37,10 @@ impl AkironMuxApp
         }
         for (group, items) in &proj.grouped_sessions {
             let gid = group.id.clone();
+            let gid_drag = group.id.clone();
+            let gid_over = group.id.clone();
+            let gid_drop = group.id.clone();
+            let gid_drop_thr = group.id.clone();
             let gid_new = group.id.clone();
             let gid_menu = group.id.clone();
             let anchor_key = format!("grp-menu-{}", group.id);
@@ -43,7 +48,7 @@ impl AkironMuxApp
             let collapsed = group.collapsed;
             let renaming_this_group = self.inline_rename_target.as_ref() == Some(&InlineRenameTarget::SidebarGroup(group.id.clone()));
 
-            let group_row = if renaming_this_group {
+            let group_row: AnyElement = if renaming_this_group {
                 div()
                     .h(px(34.))
                     .px_2()
@@ -73,12 +78,47 @@ impl AkironMuxApp
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_inline_rename(cx)))
                             .child(lucide(IconName::X, 13., p.text_secondary)),
                     )
+                    .into_any_element()
             } else {
                 div()
+                    .id(SharedString::from(format!("grp-row-{gid_drag}")))
                     .h(px(34.))
                     .px_2()
                     .rounded_lg()
                     .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .on_drag(
+                        DraggedGroup {
+                            group_id: gid_drag,
+                            title: group.name.clone(),
+                        },
+                        move |dragged, _, _, cx| cx.new(|_| SidebarDragGhost::new(dragged.title.clone(), IconName::Folder, p)),
+                    )
+                    .drag_over::<DraggedGroup>(move |style, dragged, _, _| {
+                        if dragged.group_id != gid_over {
+                            style.border_t_2().border_color(rgb(p.accent_bg))
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedGroup, _, cx| {
+                        if dragged.group_id != gid_drop {
+                            let _ = this.state.reorder_session_group_to_target(&dragged.group_id, &gid_drop);
+                            cx.notify();
+                        }
+                    }))
+                    .drag_over::<DraggedThread>(move |style, dragged, _, _| {
+                        if dragged.space == ThreadSpace::Session {
+                            style.bg(rgb(p.active_bg)).border_1().border_color(rgb(p.accent_bg))
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedThread, _, cx| {
+                        if dragged.space == ThreadSpace::Session {
+                            let _ = this.state.move_thread_to_group(&dragged.thread_id, Some(gid_drop_thr.clone()));
+                            cx.notify();
+                        }
+                    }))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -147,6 +187,7 @@ impl AkironMuxApp
                                     .child(lucide(IconName::Ellipsis, 13., p.text_secondary)),
                             ),
                     )
+                    .into_any_element()
             };
             session_section = session_section.child(group_row);
             if !collapsed {

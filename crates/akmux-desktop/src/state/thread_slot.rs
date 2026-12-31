@@ -28,6 +28,14 @@ pub(in crate::state) fn apply_turn_started(slot: &mut Option<Thread>, thread_id:
             existing.branch_info = turn.branch_info;
         }
         existing.status = turn.status;
+        // Ensure a server-emitted UserMessage is never lost if an empty turn stub existed (`#34`).
+        let has_user_msg = existing.items.iter().any(|it| matches!(it, CanonicalTimelineItem::UserMessage { .. }));
+        if !has_user_msg {
+            if let Some(user_item) = turn.items.into_iter().find(|it| matches!(it, CanonicalTimelineItem::UserMessage { .. })) {
+                existing.items.insert(0, user_item);
+                *timeline_grew = true;
+            }
+        }
     } else {
         thr.turns.push(turn);
         *pending_scroll = true;

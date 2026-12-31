@@ -1,6 +1,8 @@
 //! `AkironMuxApp::new` entity construction and initial input/font initialization.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use akmux_protocol::*;
@@ -11,6 +13,7 @@ use gpui_kit::component::slider::SliderState;
 use gpui_kit::*;
 
 use super::timeline::{ApprovalCardDraft, ComposerHistoryNavigator, QuestionCardDraft};
+use super::types::PreservedDesktopSession;
 use super::{ActiveOverlay, AkironMuxApp};
 use crate::browser_viewport::CdpCanvasViewportBackend;
 use crate::client::HostClient;
@@ -24,6 +27,30 @@ impl AkironMuxApp
     pub fn new(client: Arc<dyn HostClient>, window: &mut Window, cx: &mut Context<Self>) -> Self
     {
         let state = WorkspaceState::with_persisted_preferences_deferred(client);
+        Self::build_with_state(state, true, window, cx)
+    }
+
+    /// Reconstructs the GPUI view from a live session preserved during minimize-to-tray without reconnecting or re-querying (`#27`).
+    pub(in crate::ui) fn from_preserved_session(preserved: PreservedDesktopSession, window: &mut Window, cx: &mut Context<Self>) -> Self
+    {
+        let mut app = Self::build_with_state(preserved.state, false, window, cx);
+        app.thread_scroll_positions = preserved.thread_scroll_positions;
+        app.expanded_edited_file_cards = preserved.expanded_edited_file_cards;
+        app.expanded_user_messages = preserved.expanded_user_messages;
+        app.mermaid_source_toggles = preserved.mermaid_source_toggles;
+        if let Some(saved) = preserved.active_thread_scroll {
+            app.pending_scroll_restore = Some(saved);
+            app.scroll_restore_guard_frames = 3;
+        }
+        if !preserved.composer_text.is_empty() {
+            let text = preserved.composer_text;
+            app.composer_input.update(cx, |i, cx| i.set_value(text, window, cx));
+        }
+        app
+    }
+
+    fn build_with_state(state: WorkspaceState, bootstrap_hosts: bool, window: &mut Window, cx: &mut Context<Self>) -> Self
+    {
         let lang = state.language;
         let focus_handle = cx.focus_handle();
         let browser_focus_handle = cx.focus_handle();
@@ -131,6 +158,7 @@ impl AkironMuxApp
         let mut app = Self {
             state,
             tray_handle: DesktopTrayHandle::default(),
+            preserved_session_slot: None,
             focus_handle,
             browser_focus_handle,
             terminal_focus_handle,
@@ -138,6 +166,7 @@ impl AkironMuxApp
             inline_rename_target: None,
             editing_message_target: None,
             _subscriptions: Vec::new(),
+            root_entity: None,
             last_theme_state: None,
             last_tray_menu_sig: None,
             last_translucent_sidebar: None,
@@ -174,6 +203,8 @@ impl AkironMuxApp
             files_tree_scroll_handle: ScrollHandle::new(),
             dragging_scrollbar: None,
             mermaid_source_toggles: std::collections::HashSet::new(),
+            mermaid_zoom: 1.0,
+            mermaid_lightbox_show_source: false,
             thread_scroll_positions: HashMap::new(),
             pending_scroll_restore: None,
             scroll_restore_guard_frames: 0,
@@ -240,6 +271,8 @@ impl AkironMuxApp
             cached_browser_render_image: None,
             cached_file_preview_key: String::new(),
             cached_file_image: None,
+            file_image_zoom: 1.0,
+            file_xlsx_sheet_idx: 0,
             automations_search_input,
             automations_tab: 0,
             schedule_ui,
@@ -280,8 +313,43 @@ impl AkironMuxApp
             review_rule_project_id: None,
         };
         app.install_input_subscriptions(window, cx);
-        app.spawn_background_poller(cx);
+        app.spawn_background_poller(bootstrap_hosts, cx);
         app.sync_workspace_settings_inputs(window, cx);
         app
+    }
+
+    pub(in crate::ui) fn set_root_entity(&mut self, root: WeakEntity<gpui_kit::base::Root>)
+    {
+        self.root_entity = Some(root);
+    }
+
+    pub(in crate::ui) fn set_preserved_session_slot(&mut self, slot: Rc<RefCell<Option<PreservedDesktopSession>>>)
+    {
+        self.preserved_session_slot = Some(slot);
+    }
+
+    /// Snapshots and moves live `WorkspaceState` + UI reading state into the tray slot before window close (`#27`).
+    pub(in crate::ui) fn preserve_session_into_slot(&mut self, cx: &App)
+    {
+        let Some(slot) = self.preserved_session_slot.clone() else {
+            return;
+        };
+        self.capture_active_thread_scroll();
+        let active_scroll = self.state.active_thread.as_ref().and_then(|t| self.thread_scroll_positions.get(&t.summary.id).copied());
+        let Some(fallback_client) = self.state.active_client().or_else(|| self.state.clients.values().next().cloned()) else {
+            return;
+        };
+        let composer_text = self.composer_input.read(cx).value().to_string();
+        let moved_state = std::mem::replace(&mut self.state, WorkspaceState::empty_placeholder(fallback_client));
+        let preserved = PreservedDesktopSession {
+            state: moved_state,
+            thread_scroll_positions: std::mem::take(&mut self.thread_scroll_positions),
+            active_thread_scroll: active_scroll,
+            expanded_edited_file_cards: std::mem::take(&mut self.expanded_edited_file_cards),
+            expanded_user_messages: std::mem::take(&mut self.expanded_user_messages),
+            mermaid_source_toggles: std::mem::take(&mut self.mermaid_source_toggles),
+            composer_text,
+        };
+        *slot.borrow_mut() = Some(preserved);
     }
 }

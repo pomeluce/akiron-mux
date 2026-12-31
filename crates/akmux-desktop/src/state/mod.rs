@@ -13,6 +13,7 @@
 //! - `events.rs`: live event polling & incremental `RpcEventEnvelope` merging
 
 mod events;
+mod host_cache;
 mod hosts;
 mod identity;
 mod inspector;
@@ -37,6 +38,7 @@ use crate::i18n::Language;
 use crate::preferences::DesktopPreferences;
 use crate::theme::ThemeMode;
 
+pub use host_cache::{CachedHostSidebarSnapshot, HostSidebarCacheStore};
 pub use hosts::encode_qr_matrix;
 pub use identity::*;
 pub use startup_snapshot::{fetch_startup_deferred_snapshot, fetch_startup_sidebar_snapshot, StartupDeferredSnapshot, StartupSidebarSnapshot};
@@ -57,6 +59,11 @@ pub struct WorkspaceState
     pub wsl_distros: Vec<crate::client::WslDistroInfo>,
     pub wsl_discovery_loading: bool,
     pub wsl_connecting_distros: HashSet<String>,
+    pub ssh_connecting_targets: HashSet<String>,
+    pub host_sidebar_cache: HostSidebarCacheStore,
+    pub host_cache_path: Option<PathBuf>,
+    pub host_loading: bool,
+    pub active_host_from_cache: bool,
 
     pub enabled_agents: Vec<AgentKind>,
     pub session_groups: Vec<SessionGroup>,
@@ -272,6 +279,12 @@ impl WorkspaceState
         Self::build_state(initial_client, prefs, Some(path), false)
     }
 
+    /// Lightweight zero-I/O placeholder used when moving live `WorkspaceState` out during minimize-to-tray (`#27`).
+    pub fn empty_placeholder(initial_client: Arc<dyn HostClient>) -> Self
+    {
+        Self::build_state(initial_client, DesktopPreferences::default(), None, false)
+    }
+
     pub fn with_preferences(initial_client: Arc<dyn HostClient>, preferences: DesktopPreferences, prefs_path: Option<PathBuf>) -> Self
     {
         Self::build_state(initial_client, preferences, prefs_path, true)
@@ -298,6 +311,8 @@ impl WorkspaceState
             manual_session_order: preferences.manual_session_order.clone(),
             manual_project_order: preferences.manual_project_order.clone(),
         };
+        let host_cache_path = prefs_path.as_ref().map(|_| HostSidebarCacheStore::default_path());
+        let host_sidebar_cache = host_cache_path.as_deref().map(HostSidebarCacheStore::load_from).unwrap_or_default();
         let pending_restore_host_id = preferences.last_active_host_id.clone().filter(|id| !id.trim().is_empty() && id != &host_id);
 
         let mut state = Self {
@@ -307,6 +322,11 @@ impl WorkspaceState
             wsl_distros: Vec::new(),
             wsl_discovery_loading: false,
             wsl_connecting_distros: HashSet::new(),
+            ssh_connecting_targets: HashSet::new(),
+            host_sidebar_cache,
+            host_cache_path,
+            host_loading: false,
+            active_host_from_cache: false,
             enabled_agents: initial_enabled,
             session_groups: Vec::new(),
             projects: Vec::new(),
@@ -456,11 +476,12 @@ impl WorkspaceState
             toasts: Vec::new(),
             next_toast_id: 1,
         };
-        if initial_refresh {
-            if let Err(err) = state.refresh_active_host() {
-                let msg = format_concise_rpc_error(&err, state.language);
-                state.push_toast(ToastLevel::Warning, msg);
-            }
+        if !initial_refresh {
+            let local_hid = state.hosts.first().map(|h| h.host_id.clone()).unwrap_or_default();
+            state.hydrate_startup_host_cache(&local_hid);
+        } else if let Err(err) = state.refresh_active_host() {
+            let msg = format_concise_rpc_error(&err, state.language);
+            state.push_toast(ToastLevel::Warning, msg);
         }
         state
     }

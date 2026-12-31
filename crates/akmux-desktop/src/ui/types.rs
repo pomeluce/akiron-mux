@@ -1,6 +1,8 @@
 //! Core desktop UI state types and `AkironMuxApp` entity definition.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use akmux_protocol::*;
@@ -15,7 +17,7 @@ use super::subdomains::{BrowserSettingsUi, ProviderWorkbenchUi, ScheduleEditorUi
 use super::timeline::{ApprovalCardDraft, ComposerHistoryNavigator, QuestionCardDraft};
 use crate::browser_viewport::BrowserViewportBackend;
 use crate::i18n;
-use crate::preferences::{ActivityDisplayMode, CodeBlockTheme};
+use crate::preferences::{ActivityDisplayMode, CodeBlockTheme, WindowsBackdropMaterial};
 use crate::state::WorkspaceState;
 use crate::timeline_model::{TimelineDisplayBlock, TimelineUserAnchor};
 use crate::tray::DesktopTrayHandle;
@@ -26,6 +28,18 @@ pub(crate) struct SavedThreadScroll
 {
     pub offset_y: f32,
     pub pinned_to_bottom: bool,
+}
+
+/// Live desktop session snapshot preserved across tray hide/reopen on platforms that close the native window (`#27`).
+pub(in crate::ui) struct PreservedDesktopSession
+{
+    pub state: WorkspaceState,
+    pub thread_scroll_positions: HashMap<ThreadId, SavedThreadScroll>,
+    pub active_thread_scroll: Option<SavedThreadScroll>,
+    pub expanded_edited_file_cards: HashSet<String>,
+    pub expanded_user_messages: HashSet<String>,
+    pub mermaid_source_toggles: HashSet<u64>,
+    pub composer_text: String,
 }
 
 /// Target for true in-place inline renaming (zero modal popup, `#1`).
@@ -45,6 +59,7 @@ pub struct AkironMuxApp
 {
     pub(in crate::ui) state: WorkspaceState,
     pub(in crate::ui) tray_handle: DesktopTrayHandle,
+    pub(in crate::ui) preserved_session_slot: Option<Rc<RefCell<Option<PreservedDesktopSession>>>>,
     pub(in crate::ui) focus_handle: FocusHandle,
     pub(in crate::ui) browser_focus_handle: FocusHandle,
     pub(in crate::ui) terminal_focus_handle: FocusHandle,
@@ -55,10 +70,11 @@ pub struct AkironMuxApp
     pub(in crate::ui) editing_message_target: Option<(ThreadId, TurnId)>,
     pub(in crate::ui) _subscriptions: Vec<Subscription>,
 
-    // Theme synchronization cache & system font catalog (`D1`, `D11`, `#13`, `#24`)
+    // Theme synchronization cache & system font catalog (`D1`, `D11`, `#13`, `#24`, `#30`)
+    pub(in crate::ui) root_entity: Option<WeakEntity<gpui_kit::base::Root>>,
     pub(in crate::ui) last_theme_state: Option<ThemeSyncKey>,
     pub(in crate::ui) last_tray_menu_sig: Option<u64>,
-    pub(in crate::ui) last_translucent_sidebar: Option<(bool, bool)>,
+    pub(in crate::ui) last_translucent_sidebar: Option<(bool, WindowsBackdropMaterial, bool)>,
     pub(in crate::ui) is_window_maximized: bool,
     pub(in crate::ui) last_language: i18n::Language,
     pub(in crate::ui) installed_fonts: Vec<String>,
@@ -102,6 +118,8 @@ pub struct AkironMuxApp
     pub(in crate::ui) files_tree_scroll_handle: ScrollHandle,
     pub(in crate::ui) dragging_scrollbar: Option<(&'static str, f32, f32)>,
     pub(in crate::ui) mermaid_source_toggles: std::collections::HashSet<u64>,
+    pub(in crate::ui) mermaid_zoom: f32,
+    pub(in crate::ui) mermaid_lightbox_show_source: bool,
     pub(in crate::ui) thread_scroll_positions: HashMap<ThreadId, SavedThreadScroll>,
     pub(in crate::ui) pending_scroll_restore: Option<SavedThreadScroll>,
     pub(in crate::ui) scroll_restore_guard_frames: u8,
@@ -179,6 +197,8 @@ pub struct AkironMuxApp
     pub(in crate::ui) cached_browser_render_image: Option<Arc<RenderImage>>,
     pub(in crate::ui) cached_file_preview_key: String,
     pub(in crate::ui) cached_file_image: Option<Arc<Image>>,
+    pub(in crate::ui) file_image_zoom: f32,
+    pub(in crate::ui) file_xlsx_sheet_idx: usize,
 
     // Scheduled Tasks dashboard & Create/Edit modal (`#6`, `C4`)
     pub(in crate::ui) automations_search_input: Entity<InputState>,

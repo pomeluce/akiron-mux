@@ -66,7 +66,7 @@ pub fn sanitize_user_message(raw: &str) -> Option<String>
         }
     }
 
-    let mut out = if let Some(inner) = extract_tag_inner_ci(trimmed, "USER_REQUEST") {
+    let mut out = if let Some(inner) = extract_envelope_user_request(trimmed) {
         inner
     } else {
         trimmed.to_owned()
@@ -94,17 +94,22 @@ pub fn sanitize_user_message(raw: &str) -> Option<String>
     }
 }
 
-fn extract_tag_inner_ci(input: &str, tag: &str) -> Option<String>
+/// Only unwraps `<USER_REQUEST>...</USER_REQUEST>` when it acts as a CLI protocol wrapper at the
+/// start of the message (optionally preceded by `<CONTEXT_SUMMARY>...</CONTEXT_SUMMARY>`).
+/// Ordinary user prompts that merely mention `<USER_REQUEST>` mid-sentence are preserved intact (`#34`).
+fn extract_envelope_user_request(input: &str) -> Option<String>
 {
-    let lower = input.to_ascii_lowercase();
-    let open = format!("<{}", tag.to_ascii_lowercase());
-    let close = format!("</{}>", tag.to_ascii_lowercase());
-    let start = lower.find(&open)?;
-    let after_open = start + open.len();
-    let gt_rel = lower[after_open..].find('>')?;
-    let content_start = after_open + gt_rel + 1;
-    let content_end = lower[content_start..].find(&close).map(|rel| content_start + rel).unwrap_or(input.len());
-    Some(input[content_start..content_end].to_owned())
+    let after_ctx = strip_closed_tag_ci(input, "CONTEXT_SUMMARY");
+    let trimmed = after_ctx.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("<user_request>") && !lower.starts_with("<user_request ") {
+        return None;
+    }
+    let gt_rel = lower.find('>')?;
+    let content_start = gt_rel + 1;
+    let close = "</user_request>";
+    let content_end = lower[content_start..].find(close).map(|rel| content_start + rel)?;
+    Some(trimmed[content_start..content_end].to_owned())
 }
 
 fn strip_closed_tag_ci(input: &str, tag: &str) -> String
@@ -183,6 +188,14 @@ mod tests
         assert_eq!(
             sanitize_user_message("Hello <environment_context>cwd=/tmp</environment_context> world").as_deref(),
             Some("Hello  world")
+        );
+        assert_eq!(
+            sanitize_user_message("Why does mentioning <USER_REQUEST> in my prompt break?").as_deref(),
+            Some("Why does mentioning <USER_REQUEST> in my prompt break?")
+        );
+        assert_eq!(
+            sanitize_user_message("<CONTEXT_SUMMARY>old</CONTEXT_SUMMARY>\n<USER_REQUEST>\nReal prompt\n</USER_REQUEST>").as_deref(),
+            Some("Real prompt")
         );
     }
 

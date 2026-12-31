@@ -357,8 +357,7 @@ impl AkironMuxApp
             } else {
                 has_blocks = true;
                 anchors_slice = &self.cached_timeline_anchors;
-                let limit = self.timeline_visible_tail_limit.max(40);
-                window_start = total_blocks.saturating_sub(limit);
+                window_start = crate::timeline_model::compute_aligned_timeline_window_start(&self.cached_timeline_blocks, self.timeline_visible_tail_limit);
                 has_load_more = window_start > 0;
                 if has_load_more {
                     let hidden = window_start;

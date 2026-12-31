@@ -153,7 +153,7 @@ pub(super) const SETTINGS_SEARCH_INDEX: &[SettingSearchItem] = &[
         desc_zh: "开启半透明毛玻璃侧边栏、切换窗口标题栏样式（系统原生 / 集成标题栏）、对比度滑块与减少动态效果",
         desc_en: "Toggle translucent sidebar, window titlebar style (System Native / Integrated CSD), contrast slider, and reduce motion",
         keywords:
-            "translucent blur sidebar titlebar csd ssd native custom window controls contrast motion streamer pointer spell 半透明 侧边栏 标题栏 窗口按钮 装饰 对比度 动画 脱敏",
+            "translucent blur mica acrylic backdrop sidebar titlebar csd ssd native custom window controls contrast motion streamer pointer spell 半透明 云母 亚克力 材质 侧边栏 标题栏 窗口按钮 装饰 对比度 动画 脱敏",
     },
     // Agents
     SettingSearchItem {

@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::*;
 
-use crate::preferences::{DesktopPreferences, SavedWindowBounds, WindowCloseAction, WindowTitlebarStyle};
+use crate::preferences::{DesktopPreferences, SavedWindowBounds, WindowCloseAction, WindowTitlebarStyle, WindowsBackdropMaterial};
 use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
 use crate::ui::AkironMuxApp;
@@ -28,19 +28,49 @@ pub(in crate::ui) fn uses_custom_window_controls(style: WindowTitlebarStyle) -> 
     }
 }
 
-/// Computes the left sidebar backdrop fill.
-/// - Windows: native DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`) already supplies real blur + luminosity
-///   frosting, so only a whisper of theme tint (`0x18` dark / `0x20` light) is overlaid to avoid
-///   double-tinting the glass surface while preserving palette harmony.
-/// - macOS / Linux: uses a lighter frosted tint (`0x5E` dark / `0x72` light) over vibrancy/compositor blur.
-pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool) -> Rgba
+/// Resolves the GPUI `WindowBackgroundAppearance` for the current platform and material (`#30`).
+/// - Windows: maps `Mica` → `MicaBackdrop`, `MicaAlt` → `MicaAltBackdrop`, `Acrylic` → `Blurred`
+/// - macOS / Linux: uses `Blurred` when translucent, `Opaque` when disabled
+pub(in crate::ui) fn resolve_window_background_appearance(translucent: bool, material: WindowsBackdropMaterial) -> WindowBackgroundAppearance
+{
+    if !translucent {
+        return WindowBackgroundAppearance::Opaque;
+    }
+    if cfg!(target_os = "windows") {
+        match material {
+            WindowsBackdropMaterial::Mica => WindowBackgroundAppearance::MicaBackdrop,
+            WindowsBackdropMaterial::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+            WindowsBackdropMaterial::Acrylic => WindowBackgroundAppearance::Blurred,
+        }
+    } else {
+        WindowBackgroundAppearance::Blurred
+    }
+}
+
+/// Computes the left sidebar backdrop fill (`#30`).
+/// - Windows Mica / Mica Alt: native DWM Mica already supplies rich desktop-wallpaper glass tint,
+///   so only a whisper of theme tint (`0x08` dark / `0x10` light) is overlaid.
+/// - Windows Acrylic: crisp frosted tint (`0x22` dark / `0x2C` light) over real-time Acrylic blur.
+/// - macOS / Linux: frosted tint (`0x5E` dark / `0x72` light) over vibrancy/compositor blur.
+pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool, material: WindowsBackdropMaterial) -> Rgba
 {
     if translucent {
         let alpha = if cfg!(target_os = "windows") {
-            if p.is_dark {
-                0x18
-            } else {
-                0x20
+            match material {
+                WindowsBackdropMaterial::Mica | WindowsBackdropMaterial::MicaAlt => {
+                    if p.is_dark {
+                        0x08
+                    } else {
+                        0x10
+                    }
+                }
+                WindowsBackdropMaterial::Acrylic => {
+                    if p.is_dark {
+                        0x22
+                    } else {
+                        0x2C
+                    }
+                }
             }
         } else if p.is_dark {
             0x5E
@@ -53,11 +83,11 @@ pub(in crate::ui) fn translucent_sidebar_bg(p: NeutralPalette, translucent: bool
     }
 }
 
-/// Synchronizes Windows native DWM backdrop blur (`DWMSBT_TRANSIENTWINDOW` Acrylic),
+/// Synchronizes Windows native DWM backdrop material (`Mica` / `MicaAlt` / `Acrylic`),
 /// `DwmExtendFrameIntoClientArea` glass sheet margins, and `DWMWA_USE_IMMERSIVE_DARK_MODE`
-/// with the active AkironMux theme and translucent-sidebar setting.
+/// with the active AkironMux theme and translucent-sidebar setting (`#30`).
 #[cfg(target_os = "windows")]
-pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: bool, is_dark: bool)
+pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: bool, material: WindowsBackdropMaterial, is_dark: bool)
 {
     use std::ffi::c_void;
     use std::mem::size_of;
@@ -65,7 +95,8 @@ pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: 
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
     use windows_sys::Win32::UI::Controls::MARGINS;
 
@@ -89,11 +120,19 @@ pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: 
         MARGINS {
             cxLeftWidth: 0,
             cxRightWidth: 0,
-            cyTopHeight: 0,
+            cyTopHeight: 1,
             cyBottomHeight: 0,
         }
     };
-    let backdrop = if translucent { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+    let backdrop = if translucent {
+        match material {
+            WindowsBackdropMaterial::Mica => DWMSBT_MAINWINDOW,
+            WindowsBackdropMaterial::MicaAlt => DWMSBT_TABBEDWINDOW,
+            WindowsBackdropMaterial::Acrylic => DWMSBT_TRANSIENTWINDOW,
+        }
+    } else {
+        DWMSBT_AUTO
+    };
 
     // SAFETY: `hwnd` is a live top-level Win32 window owned by this GPUI thread; all DWM pointers match `size_of`.
     unsafe {
@@ -109,7 +148,62 @@ pub(in crate::ui) fn sync_windows_native_backdrop(window: &Window, translucent: 
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(in crate::ui) fn sync_windows_native_backdrop(_window: &Window, _translucent: bool, _is_dark: bool) {}
+pub(in crate::ui) fn sync_windows_native_backdrop(_window: &Window, _translucent: bool, _material: WindowsBackdropMaterial, _is_dark: bool) {}
+
+/// Hides the live native window in-place on Windows (`SW_HIDE`) so tray restore is instantaneous
+/// and preserves 100% of app state with zero reload (`#27`). Returns `false` on non-Windows.
+#[cfg(target_os = "windows")]
+pub(in crate::ui) fn hide_window_to_tray(window: &Window) -> bool
+{
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    // SAFETY: `hwnd` is a live top-level Win32 window owned by this GPUI thread.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(in crate::ui) fn hide_window_to_tray(_window: &Window) -> bool
+{
+    false
+}
+
+/// Restores a previously hidden/minimized Windows native window and brings it to the foreground (`#27`).
+#[cfg(target_os = "windows")]
+pub(in crate::ui) fn restore_hidden_window(window: &Window)
+{
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    // SAFETY: `hwnd` is a live top-level Win32 window owned by this GPUI thread.
+    unsafe {
+        let cmd = if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW };
+        let _ = ShowWindow(hwnd, cmd);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(in crate::ui) fn restore_hidden_window(_window: &Window) {}
 
 /// Captures current window geometry & maximized state for persistence across restarts (`#2`).
 pub(in crate::ui) fn capture_window_bounds(window: &Window) -> SavedWindowBounds
@@ -237,6 +331,9 @@ pub(in crate::ui) fn render_window_controls(is_maximized: bool, p: NeutralPalett
         let saved = capture_window_bounds(window);
         this.state.update_preferences(|pr| pr.window_bounds = Some(saved));
         let should_quit = this.state.preferences.window_close_action == WindowCloseAction::QuitApp || !this.tray_handle.is_active();
+        if !should_quit {
+            this.preserve_session_into_slot(cx);
+        }
         window.remove_window();
         if should_quit {
             cx.quit();

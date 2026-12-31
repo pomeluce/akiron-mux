@@ -313,7 +313,23 @@ impl WorkspaceState
                     .as_ref()
                     .filter(|t| t.summary.id == thread_id)
                     .is_some_and(|t| matches!(t.summary.active_turn_status, Some(TurnStatus::Running | TurnStatus::WaitingApproval)));
-            if !steered_in_place {
+            if steered_in_place {
+                if let Some(active) = self.active_thread.as_mut().filter(|t| t.summary.id == thread_id) {
+                    if let Some(running_turn) = active
+                        .turns
+                        .iter_mut()
+                        .rev()
+                        .find(|t| matches!(t.status, TurnStatus::Running | TurnStatus::WaitingApproval))
+                    {
+                        running_turn.upsert_item(CanonicalTimelineItem::UserMessage {
+                            id: format!("u-steer-{turn_id}"),
+                            text: final_text,
+                            attachments: attachments_backup,
+                            browser_annotations,
+                        });
+                    }
+                }
+            } else {
                 let is_compact = akmux_protocol::extract_compact_instructions(&final_text).is_some() && attachments_backup.is_empty() && browser_annotations.is_empty();
                 let item = if is_compact {
                     CanonicalTimelineItem::ContextCompaction {

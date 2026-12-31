@@ -1,4 +1,4 @@
-//! Pure-Rust Mermaid `sequenceDiagram` parser and SVG renderer.
+//! Pure-Rust Mermaid `sequenceDiagram` parser and modern SVG renderer (`#24`).
 
 use std::collections::HashMap;
 
@@ -116,55 +116,62 @@ pub(super) fn render_sequence(src: &str, theme: SvgTheme) -> Option<MermaidSvgRe
         return None;
     }
 
-    let pad_x = 32.0f32;
-    let pad_y = 22.0f32;
-    let box_h = 34.0f32;
-    let col_gap = 156.0f32;
-    let row_h = 44.0f32;
+    let pad_x = 38.0f32;
+    let pad_y = 26.0f32;
+    let box_h = 38.0f32;
+    let col_gap = 172.0f32;
+    let row_h = 48.0f32;
 
-    let box_widths: Vec<f32> = participants.iter().map(|p| (measure_text_px(&p.label, 13.0) + 28.0).clamp(84.0, 170.0)).collect();
+    let box_widths: Vec<f32> = participants.iter().map(|p| (measure_text_px(&p.label, 13.0) + 34.0).clamp(92.0, 184.0)).collect();
     let mut xs = Vec::with_capacity(participants.len());
     let mut cur_x = pad_x;
     for (i, &bw) in box_widths.iter().enumerate() {
         let cx = if i == 0 { cur_x + bw * 0.5 } else { cur_x };
         xs.push(cx);
-        cur_x = cx + col_gap.max(bw + 36.0);
+        cur_x = cx + col_gap.max(bw + 44.0);
     }
 
-    let total_w = xs.last().copied().unwrap_or(100.0) + box_widths.last().copied().unwrap_or(84.0) * 0.5 + pad_x;
+    let total_w = xs.last().copied().unwrap_or(120.0) + box_widths.last().copied().unwrap_or(92.0) * 0.5 + pad_x;
     let top_y = pad_y;
     let lifeline_start = top_y + box_h;
-    let lifeline_end = lifeline_start + 22.0 + (events.len().max(1) as f32) * row_h + 16.0;
+    let lifeline_end = lifeline_start + 26.0 + (events.len().max(1) as f32) * row_h + 18.0;
     let total_h = lifeline_end + box_h + pad_y;
 
+    let accents = [theme.accent_stroke, theme.start_stroke, theme.cylinder_stroke, theme.decision_stroke];
     let mut svg = svg_header(total_w, total_h, theme);
 
-    // Lifelines & participant header/footer boxes
     for (i, p) in participants.iter().enumerate() {
         let cx = xs[i];
         let bw = box_widths[i];
+        let accent = accents[i % accents.len()];
         svg.push_str(&format!(
-            r#"<line x1="{cx:.1}" y1="{lifeline_start:.1}" x2="{cx:.1}" y2="{lifeline_end:.1}" stroke="{stroke}" stroke-dasharray="4 4" stroke-width="1.2"/>"#,
+            r#"<line x1="{cx:.1}" y1="{lifeline_start:.1}" x2="{cx:.1}" y2="{lifeline_end:.1}" stroke="{stroke}" stroke-dasharray="5 5" stroke-width="1.3" opacity="0.8"/>"#,
             stroke = theme.node_stroke
         ));
         svg.push('\n');
         for by in [top_y, lifeline_end] {
+            let x = cx - bw * 0.5;
             svg.push_str(&format!(
-                r#"<rect x="{x:.1}" y="{by:.1}" width="{bw:.1}" height="{box_h:.1}" rx="6" fill="{fill}" stroke="{stroke}" stroke-width="1.4"/>
+                r#"<rect x="{x:.1}" y="{sy:.1}" width="{bw:.1}" height="{box_h:.1}" rx="9" fill="{sh}" opacity="{op}"/>
+<rect x="{x:.1}" y="{by:.1}" width="{bw:.1}" height="{box_h:.1}" rx="9" fill="{fill}" stroke="{stroke}" stroke-width="1.4"/>
+<rect x="{ax:.1}" y="{by:.1}" width="{aw:.1}" height="3" rx="1.5" fill="{accent}"/>
 <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" font-weight="600">{lbl}</text>
 "#,
-                x = cx - bw * 0.5,
+                sy = by + 2.2,
+                sh = theme.shadow_fill,
+                op = theme.shadow_opacity,
                 fill = theme.node_fill,
                 stroke = theme.node_stroke,
-                ty = by + box_h * 0.5 + 4.5,
+                ax = x + 10.0,
+                aw = (bw - 20.0).max(20.0),
+                ty = by + box_h * 0.5 + 5.0,
                 lbl = escape_xml(&p.label),
             ));
         }
     }
 
-    // Events
     for (ei, ev) in events.iter().enumerate() {
-        let y = lifeline_start + 28.0 + (ei as f32) * row_h;
+        let y = lifeline_start + 32.0 + (ei as f32) * row_h;
         match ev {
             SeqEvent::Message {
                 from,
@@ -176,46 +183,67 @@ pub(super) fn render_sequence(src: &str, theme: SvgTheme) -> Option<MermaidSvgRe
                 let x1 = xs[*from];
                 let x2 = xs[*to];
                 let dash = if *dashed { r#" stroke-dasharray="5 4""# } else { "" };
-                let marker = if *open_head { "url(#arrow-open)" } else { "url(#arrow)" };
+                let (stroke, marker) = if *open_head {
+                    (theme.edge, "url(#arrow-open)")
+                } else if *dashed {
+                    (theme.edge, "url(#arrow)")
+                } else {
+                    (theme.edge_accent, "url(#arrow-accent)")
+                };
                 if from == to {
                     svg.push_str(&format!(
-                        r#"<path d="M {x1:.1} {y:.1} C {c1:.1} {y:.1}, {c1:.1} {y2:.1}, {x1:.1} {y2:.1}" fill="none" stroke="{edge}" stroke-width="1.5"{dash} marker-end="{marker}"/>"#,
-                        c1 = x1 + 44.0,
+                        r#"<path d="M {x1:.1} {y:.1} C {c1:.1} {y:.1}, {c1:.1} {y2:.1}, {x1:.1} {y2:.1}" fill="none" stroke="{stroke}" stroke-width="1.6" stroke-linecap="round"{dash} marker-end="{marker}"/>"#,
+                        c1 = x1 + 48.0,
                         y2 = y + 22.0,
-                        edge = theme.edge
                     ));
-                    svg.push_str(&format!(
-                        r#"<text x="{tx:.1}" y="{ty:.1}" font-size="12">{lbl}</text>"#,
-                        tx = x1 + 10.0,
-                        ty = y - 6.0,
-                        lbl = escape_xml(text),
-                    ));
+                    if !text.is_empty() {
+                        let lw = measure_text_px(text, 11.5) + 14.0;
+                        svg.push_str(&format!(
+                            r#"<rect x="{rx:.1}" y="{ry:.1}" width="{lw:.1}" height="19" rx="6" fill="{lbg}" stroke="{lstr}" stroke-width="1"/>
+<text x="{tx:.1}" y="{ty:.1}" font-size="11.5">{lbl}</text>"#,
+                            rx = x1 + 8.0,
+                            ry = y - 21.0,
+                            lbg = theme.label_bg,
+                            lstr = theme.label_stroke,
+                            tx = x1 + 15.0,
+                            ty = y - 7.8,
+                            lbl = escape_xml(text),
+                        ));
+                    }
                 } else {
                     svg.push_str(&format!(
-                        r#"<line x1="{x1:.1}" y1="{y:.1}" x2="{x2:.1}" y2="{y:.1}" stroke="{edge}" stroke-width="1.5"{dash} marker-end="{marker}"/>"#,
-                        edge = theme.edge
+                        r#"<line x1="{x1:.1}" y1="{y:.1}" x2="{x2:.1}" y2="{y:.1}" stroke="{stroke}" stroke-width="1.6" stroke-linecap="round"{dash} marker-end="{marker}"/>"#,
                     ));
-                    let mx = (x1 + x2) * 0.5;
-                    svg.push_str(&format!(
-                        r#"<text x="{mx:.1}" y="{ty:.1}" text-anchor="middle" font-size="12">{lbl}</text>"#,
-                        ty = y - 7.0,
-                        lbl = escape_xml(text),
-                    ));
+                    if !text.is_empty() {
+                        let mx = (x1 + x2) * 0.5;
+                        let lw = measure_text_px(text, 11.5) + 16.0;
+                        svg.push_str(&format!(
+                            r#"<rect x="{rx:.1}" y="{ry:.1}" width="{lw:.1}" height="19" rx="6" fill="{lbg}" stroke="{lstr}" stroke-width="1"/>
+<text x="{mx:.1}" y="{ty:.1}" text-anchor="middle" font-size="11.5" font-weight="500">{lbl}</text>"#,
+                            rx = mx - lw * 0.5,
+                            ry = y - 23.0,
+                            lbg = theme.label_bg,
+                            lstr = theme.label_stroke,
+                            ty = y - 9.8,
+                            lbl = escape_xml(text),
+                        ));
+                    }
                 }
                 svg.push('\n');
             }
             SeqEvent::Note { span: (a, b), text } => {
-                let nw = ((xs[*b] - xs[*a]) + 110.0).max(measure_text_px(text, 12.0) + 22.0);
+                let nw = ((xs[*b] - xs[*a]) + 116.0).max(measure_text_px(text, 12.0) + 28.0);
                 let cx = (xs[*a] + xs[*b]) * 0.5;
+                let rx = cx - nw * 0.5;
+                let ry = y - 15.0;
                 svg.push_str(&format!(
-                    r#"<rect x="{x:.1}" y="{ry:.1}" width="{nw:.1}" height="24" rx="5" fill="{fill}" stroke="{stroke}" stroke-width="1.2"/>
-<text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" font-size="12">{lbl}</text>
+                    r#"<rect x="{rx:.1}" y="{ry:.1}" width="{nw:.1}" height="28" rx="7" fill="{fill}" stroke="{stroke}" stroke-width="1.3"/>
+<rect x="{rx:.1}" y="{ry:.1}" width="3.5" height="28" rx="1.5" fill="{stroke}"/>
+<text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" font-size="12" font-weight="500">{lbl}</text>
 "#,
-                    x = cx - nw * 0.5,
-                    ry = y - 14.0,
-                    fill = theme.accent_fill,
-                    stroke = theme.accent_stroke,
-                    ty = y + 2.0,
+                    fill = theme.note_fill,
+                    stroke = theme.note_stroke,
+                    ty = y + 3.0,
                     lbl = escape_xml(text),
                 ));
             }

@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::drag::{DraggedProject, SidebarDragGhost};
 use crate::i18n::Language;
 use crate::state::{ProjectSortMode, SidebarProjection};
 use crate::theme::NeutralPalette;
@@ -22,6 +23,9 @@ impl AkironMuxApp
             ProjectSortMode::ByProject | ProjectSortMode::ByActivity | ProjectSortMode::Manual => {
                 for (project, items) in &proj.project_buckets {
                     let pid = project.id.clone();
+                    let pid_drag = project.id.clone();
+                    let pid_over = project.id.clone();
+                    let pid_drop = project.id.clone();
                     let pid_new = project.id.clone();
                     let pid_menu = project.id.clone();
                     let pid_more = project.id.clone();
@@ -30,15 +34,37 @@ impl AkironMuxApp
                     let collapsed = self.state.is_project_collapsed(&pid);
                     let show_all = self.state.expanded_projects_all.contains(&pid);
                     let display = project.alias.as_deref().unwrap_or(&project.name).to_owned();
+                    let display_drag = display.clone();
                     let branch = project.current_branch.as_deref().unwrap_or("").trim().to_owned();
                     let has_branch = !branch.is_empty();
                     let dirty = project.is_dirty;
                     project_section = project_section.child(
                         div()
+                            .id(SharedString::from(format!("proj-row-{pid_drag}")))
                             .h(px(34.))
                             .px_2()
                             .rounded_lg()
                             .hover(|s| s.bg(rgb(p.hover_bg)))
+                            .on_drag(
+                                DraggedProject {
+                                    project_id: pid_drag,
+                                    title: display_drag,
+                                },
+                                move |dragged, _, _, cx| cx.new(|_| SidebarDragGhost::new(dragged.title.clone(), IconName::Folder, p)),
+                            )
+                            .drag_over::<DraggedProject>(move |style, dragged, _, _| {
+                                if dragged.project_id != pid_over {
+                                    style.border_t_2().border_color(rgb(p.accent_bg))
+                                } else {
+                                    style
+                                }
+                            })
+                            .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
+                                if dragged.project_id != pid_drop {
+                                    this.state.reorder_project_to_target(&dragged.project_id, &pid_drop);
+                                    cx.notify();
+                                }
+                            }))
                             .flex()
                             .items_center()
                             .justify_between()

@@ -1,4 +1,4 @@
-//! Shared overlay positioning, backdrop animations, modal chrome, popover cards, and menu item primitives.
+//! Shared overlay positioning, backdrop animations, modal chrome, popover cards, and menu item primitives (`#35`).
 
 use std::time::Duration;
 
@@ -7,31 +7,10 @@ use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::geometry::{compute_popover_geometry, OverlayPlacement};
 use crate::i18n;
 use crate::theme::NeutralPalette;
 use crate::ui::{icons, ActiveOverlay, AkironMuxApp};
-
-pub(in crate::ui) enum OverlayPlacement
-{
-    PopoverUp
-    {
-        anchor: String,
-        width: f32,
-    },
-    PopoverDown
-    {
-        anchor: String,
-        width: f32,
-    },
-    /// Anchored directly beside a sidebar `⋯` trigger; auto-flips upward near window bottom.
-    PopoverContext
-    {
-        anchor: String,
-        width: f32,
-        estimated_height: f32,
-    },
-    CenteredModal,
-}
 
 impl AkironMuxApp
 {
@@ -42,101 +21,19 @@ impl AkironMuxApp
         let win_h = f32::from(win.height).max(480.);
         let reduce = self.state.preferences.effective_reduce_motion();
         let anim_key = SharedString::from(format!("ov-anim-{:?}", std::mem::discriminant(&self.active_overlay)));
-        let (slide_px, dur_ms) = match &placement {
-            OverlayPlacement::PopoverUp { .. } => (6.0_f32, 135u64),
-            OverlayPlacement::PopoverDown { .. } | OverlayPlacement::PopoverContext { .. } => (-6.0_f32, 135u64),
-            OverlayPlacement::CenteredModal => (10.0_f32, 155u64),
-        };
-        let animated_card: AnyElement = if reduce {
-            card
-        } else {
-            div()
-                .child(card)
-                .with_animation(anim_key, Animation::new(Duration::from_millis(dur_ms)).with_easing(ease_out_cubic), move |el, delta| {
-                    let offset = (1.0 - delta) * slide_px;
-                    el.opacity(delta).mt(px(offset))
-                })
-                .into_any_element()
-        };
 
-        let popover_backdrop = |positioned: Stateful<Div>, cx: &mut Context<Self>| {
-            deferred(
-                div()
-                    .id("overlay-popover-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.provider_draft_dirty = false;
-                        this.active_overlay = ActiveOverlay::None;
-                        cx.notify();
-                    }))
-                    .child(positioned),
-            )
-            .into_any_element()
-        };
-
-        let anchored_stop = |left: f32, pos_y: f32, use_bottom: bool, content: AnyElement| {
-            let base = div()
-                .id("overlay-popover-stop")
-                .absolute()
-                .left(px(left))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(content);
-            if use_bottom {
-                base.bottom(px(pos_y))
+        if matches!(placement, OverlayPlacement::CenteredModal) {
+            let animated_card: AnyElement = if reduce {
+                card
             } else {
-                base.top(px(pos_y))
-            }
-        };
-
-        match placement {
-            OverlayPlacement::PopoverUp { anchor, width } => {
-                let (left, bottom) = match self.get_anchor_bounds(&anchor) {
-                    Some(b) => {
-                        let x = f32::from(b.origin.x).clamp(12., (win_w - width - 12.).max(12.));
-                        let bot = (win_h - f32::from(b.origin.y) + 8.).clamp(48., (win_h - 80.).max(48.));
-                        (x, bot)
-                    }
-                    None => (((win_w - width) * 0.5).max(12.), 112.),
-                };
-                popover_backdrop(anchored_stop(left, bottom, true, animated_card), cx)
-            }
-            OverlayPlacement::PopoverDown { anchor, width } => {
-                let (left, top) = match self.get_anchor_bounds(&anchor) {
-                    Some(b) => {
-                        let x = f32::from(b.origin.x).clamp(12., (win_w - width - 12.).max(12.));
-                        let y = (f32::from(b.origin.y) + f32::from(b.size.height) + 6.).clamp(12., (win_h - 140.).max(12.));
-                        (x, y)
-                    }
-                    None => (260., 56.),
-                };
-                popover_backdrop(anchored_stop(left, top, false, animated_card), cx)
-            }
-            OverlayPlacement::PopoverContext { anchor, width, estimated_height } => {
-                let (left, use_bottom, pos_y) = match self.get_anchor_bounds(&anchor) {
-                    Some(b) => {
-                        let right_x = f32::from(b.origin.x) + f32::from(b.size.width) + 6.;
-                        let x = if right_x + width + 12. <= win_w {
-                            right_x
-                        } else {
-                            (f32::from(b.origin.x) - width - 6.).max(12.)
-                        };
-                        let ay = f32::from(b.origin.y);
-                        let ah = f32::from(b.size.height);
-                        if ay + estimated_height + 16. > win_h {
-                            let bot = (win_h - (ay + ah)).clamp(12., (win_h - 80.).max(12.));
-                            (x, true, bot)
-                        } else {
-                            (x, false, ay.clamp(12., (win_h - 120.).max(12.)))
-                        }
-                    }
-                    None => (268., false, 96.),
-                };
-                popover_backdrop(anchored_stop(left, pos_y, use_bottom, animated_card), cx)
-            }
-            OverlayPlacement::CenteredModal => deferred(
+                div()
+                    .child(card)
+                    .with_animation(anim_key, Animation::new(Duration::from_millis(155)).with_easing(ease_out_cubic), |el, delta| {
+                        el.opacity(delta).mt(px((1.0 - delta) * 10.0))
+                    })
+                    .into_any_element()
+            };
+            return deferred(
                 div()
                     .id("overlay-backdrop")
                     .absolute()
@@ -160,8 +57,55 @@ impl AkironMuxApp
                             .child(animated_card),
                     ),
             )
-            .into_any_element(),
+            .into_any_element();
         }
+
+        let anchor_name = match &placement {
+            OverlayPlacement::PopoverUp { anchor, .. } | OverlayPlacement::PopoverDown { anchor, .. } | OverlayPlacement::PopoverContext { anchor, .. } => anchor.as_str(),
+            OverlayPlacement::CenteredModal => "",
+        };
+        let geom = compute_popover_geometry(&placement, self.get_anchor_bounds(anchor_name), win_w, win_h);
+        let slide_px = if geom.use_bottom { 6.0_f32 } else { -6.0_f32 };
+        let animated_card: AnyElement = if reduce {
+            card
+        } else {
+            div()
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .child(card)
+                .with_animation(anim_key, Animation::new(Duration::from_millis(135)).with_easing(ease_out_cubic), move |el, delta| {
+                    el.opacity(delta).mt(px((1.0 - delta) * slide_px))
+                })
+                .into_any_element()
+        };
+
+        let mut stop = div()
+            .id("overlay-popover-stop")
+            .absolute()
+            .left(px(geom.left))
+            .max_h(px(geom.max_height))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(animated_card);
+        stop = if geom.use_bottom { stop.bottom(px(geom.pos_y)) } else { stop.top(px(geom.pos_y)) };
+
+        deferred(
+            div()
+                .id("overlay-popover-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.provider_draft_dirty = false;
+                    this.active_overlay = ActiveOverlay::None;
+                    cx.notify();
+                }))
+                .child(stop),
+        )
+        .into_any_element()
     }
 
     pub(in crate::ui) fn modal_box(&self, width: f32, title: &str, p: NeutralPalette, cx: &mut Context<Self>) -> Div
@@ -238,11 +182,17 @@ impl AkironMuxApp
             )
     }
 
-    /// Lightweight floating popover card without modal close header chrome (`D3`, `D10`).
-    pub(in crate::ui) fn popover_card(&self, width: f32, p: NeutralPalette) -> Div
+    /// Lightweight floating popover card without modal close header chrome (`D3`, `D10`, `#35`).
+    /// Automatically clamps width to the viewport and scrolls smoothly whenever constrained by `max_h`.
+    pub(in crate::ui) fn popover_card(&self, width: f32, p: NeutralPalette) -> Stateful<Div>
     {
+        let win_w = f32::from(self.get_window_size().width).max(360.);
+        let clamped_w = width.min((win_w - 24.).max(180.));
         div()
-            .w(px(width))
+            .id("popover-card-scroll")
+            .w(px(clamped_w))
+            .max_h_full()
+            .overflow_y_scroll()
             .p_2()
             .rounded_xl()
             .bg(rgb(p.popover_bg))

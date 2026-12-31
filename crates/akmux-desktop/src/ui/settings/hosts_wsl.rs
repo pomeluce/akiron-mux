@@ -38,7 +38,7 @@ impl AkironMuxApp
         .detach();
     }
 
-    pub(in crate::ui) fn toggle_wsl_distro_connection(&mut self, distro: String, enable: bool, cx: &mut Context<Self>)
+    pub(in crate::ui) fn toggle_wsl_distro_connection(&mut self, distro: String, enable: bool, silent: bool, cx: &mut Context<Self>)
     {
         if !enable {
             self.state.wsl_connecting_distros.remove(&distro);
@@ -49,6 +49,8 @@ impl AkironMuxApp
         if self.state.is_wsl_distro_connected(&distro) || self.state.wsl_connecting_distros.contains(&distro) {
             return;
         }
+        let hid_pre = crate::client::wsl_host_id_for_distro(&distro);
+        self.state.ensure_connecting_host_placeholder(&hid_pre);
         self.state.wsl_connecting_distros.insert(distro.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -67,18 +69,73 @@ impl AkironMuxApp
                             let hid = crate::client::wsl_host_id_for_distro(&distro);
                             app.switch_to_host_async(&hid, true, cx);
                         }
-                        let msg = match app.state.language {
-                            Language::ZhCn => format!("已接入 WSL {distro}"),
-                            Language::English => format!("Connected WSL {distro}"),
-                        };
-                        app.state.push_toast(ToastLevel::Success, msg);
+                        if !silent {
+                            let msg = match app.state.language {
+                                Language::ZhCn => format!("已接入 WSL {distro}"),
+                                Language::English => format!("Connected WSL {distro}"),
+                            };
+                            app.state.push_toast(ToastLevel::Success, msg);
+                        }
                     }
                     Err(err) => {
                         let hid = crate::client::wsl_host_id_for_distro(&distro);
                         app.state.clear_pending_restore_host_if(&hid);
+                        app.state.mark_host_offline(&hid);
                         let msg = match app.state.language {
                             Language::ZhCn => format!("WSL {distro} 启动接入失败：{}", i18n::format_user_error(&err, Language::ZhCn)),
                             Language::English => format!("Failed to connect WSL {distro}: {}", i18n::format_user_error(&err, Language::English)),
+                        };
+                        app.state.push_toast(ToastLevel::Error, msg);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn connect_ssh_host_async(&mut self, target: String, remote_bin: Option<String>, silent: bool, cx: &mut Context<Self>)
+    {
+        let clean = target.trim().to_owned();
+        if clean.is_empty() || self.state.ssh_connecting_targets.contains(&clean) {
+            return;
+        }
+        let hid = format!("ssh:{clean}");
+        if self.state.clients.contains_key(&hid) {
+            return;
+        }
+        self.state.ensure_connecting_host_placeholder(&hid);
+        self.state.ssh_connecting_targets.insert(clean.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let t = clean.clone();
+            let b = remote_bin.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::client::SshTunnelHostAdapter::connect(&t, b.as_deref()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.state.ssh_connecting_targets.remove(&clean);
+                match res {
+                    Ok(adapter) => {
+                        let should_activate = app.state.register_connected_ssh_host(&clean, remote_bin.clone(), Arc::new(adapter));
+                        if should_activate {
+                            app.switch_to_host_async(&hid, true, cx);
+                        }
+                        if !silent {
+                            let msg = match app.state.language {
+                                Language::ZhCn => format!("已连接远程主机 {clean}"),
+                                Language::English => format!("Connected remote host {clean}"),
+                            };
+                            app.state.push_toast(ToastLevel::Success, msg);
+                        }
+                    }
+                    Err(err) => {
+                        app.state.clear_pending_restore_host_if(&hid);
+                        app.state.mark_host_offline(&hid);
+                        let msg = match app.state.language {
+                            Language::ZhCn => format!("远程主机 {clean} 连接失败：{}", i18n::format_user_error(&err, Language::ZhCn)),
+                            Language::English => format!("Failed to connect {clean}: {}", i18n::format_user_error(&err, Language::English)),
                         };
                         app.state.push_toast(ToastLevel::Error, msg);
                     }
@@ -267,7 +324,7 @@ impl AkironMuxApp
                         connected || connecting,
                         p,
                         cx.listener(move |this, _, _, cx| {
-                            this.toggle_wsl_distro_connection(name_toggle.clone(), !(connected || connecting), cx);
+                            this.toggle_wsl_distro_connection(name_toggle.clone(), !(connected || connecting), false, cx);
                         }),
                     )),
             );

@@ -79,6 +79,55 @@ pub enum WindowTitlebarStyle
     Custom,
 }
 
+/// Native Windows 11 DWM backdrop material used when `translucent_sidebar` is enabled (`#30`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsBackdropMaterial
+{
+    /// Windows 11 Mica (`DWMSBT_MAINWINDOW`) — subtle desktop-wallpaper-tinted glass (default).
+    #[default]
+    Mica,
+    /// Windows 11 Mica Alt (`DWMSBT_TABBEDWINDOW`) — deeper tabbed-window Mica material.
+    MicaAlt,
+    /// Windows 11 Acrylic (`DWMSBT_TRANSIENTWINDOW`) — frosted real-time behind-window blur.
+    Acrylic,
+}
+
+impl WindowsBackdropMaterial
+{
+    pub const ALL: [Self; 3] = [Self::Mica, Self::MicaAlt, Self::Acrylic];
+
+    pub fn key(self) -> &'static str
+    {
+        match self {
+            Self::Mica => "mica",
+            Self::MicaAlt => "mica_alt",
+            Self::Acrylic => "acrylic",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self
+    {
+        match key {
+            "mica_alt" => Self::MicaAlt,
+            "acrylic" => Self::Acrylic,
+            _ => Self::Mica,
+        }
+    }
+
+    pub fn display_name(self, lang: Language) -> &'static str
+    {
+        match (self, lang) {
+            (Self::Mica, Language::ZhCn) => "云母 Mica（默认）",
+            (Self::Mica, Language::English) => "Mica (Default)",
+            (Self::MicaAlt, Language::ZhCn) => "云母加深 Mica Alt",
+            (Self::MicaAlt, Language::English) => "Mica Alt",
+            (Self::Acrylic, Language::ZhCn) => "亚克力 Acrylic",
+            (Self::Acrylic, Language::English) => "Acrylic",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FollowUpMode

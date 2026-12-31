@@ -1,4 +1,4 @@
-//! Inline Mermaid diagram card renderer (`#2`) backed by pure-Rust SVG rendering + LRU cache.
+//! Inline Mermaid diagram card and interactive zoomable Lightbox modal (`#2`, `#24`).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -7,19 +7,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
-use super::{icons, AkironMuxApp};
+use super::{icons, ActiveOverlay, AkironMuxApp};
 use crate::i18n::{self, Language};
 use crate::mermaid::{render_mermaid_to_svg, split_markdown_mermaid_segments, MarkdownSegment};
 use crate::state::ToastLevel;
 use crate::theme::NeutralPalette;
 
 #[derive(Clone)]
-struct CachedMermaidSvg
+pub(super) struct CachedMermaidSvg
 {
-    image: Arc<Image>,
-    width: f32,
-    height: f32,
-    kind_label: &'static str,
+    pub image: Arc<Image>,
+    pub width: f32,
+    pub height: f32,
+    pub kind_label: &'static str,
 }
 
 type MermaidSvgCacheMap = HashMap<(u64, bool), Option<CachedMermaidSvg>>;
@@ -37,7 +37,7 @@ fn hash_mermaid(src: &str) -> u64
     hasher.finish()
 }
 
-fn get_or_render_mermaid(src: &str, dark: bool) -> Option<CachedMermaidSvg>
+pub(super) fn get_or_render_mermaid(src: &str, dark: bool) -> Option<CachedMermaidSvg>
 {
     let key = (hash_mermaid(src), dark);
     if let Ok(guard) = mermaid_svg_cache().lock() {
@@ -60,9 +60,14 @@ fn get_or_render_mermaid(src: &str, dark: bool) -> Option<CachedMermaidSvg>
     rendered
 }
 
+pub(super) fn clamp_mermaid_zoom(z: f32) -> f32
+{
+    (z * 100.0).round().clamp(50.0, 300.0) / 100.0
+}
+
 impl AkironMuxApp
 {
-    /// Renders Markdown with automatic inline Mermaid diagram cards (`#2`).
+    /// Renders Markdown with automatic inline Mermaid diagram cards (`#2`, `#24`).
     /// Falls back cleanly to a single `TextView::markdown` when no `mermaid` fence is present.
     pub(in crate::ui) fn render_rich_markdown(&self, id: SharedString, markdown: String, stream_fade: bool, p: NeutralPalette, cx: &Context<Self>) -> AnyElement
     {
@@ -106,34 +111,55 @@ impl AkironMuxApp
         let lang = self.state.language;
         let weak_toggle = cx.entity().downgrade();
         let weak_copy = cx.entity().downgrade();
+        let weak_zoom_btn = cx.entity().downgrade();
+        let weak_zoom_body = cx.entity().downgrade();
         let code_copy = code.clone();
+        let code_zoom_btn = code.clone();
+        let code_zoom_body = code.clone();
         let copied_toast = i18n::text(lang, "toast.copied");
 
-        // If Mermaid syntax is unrecognized/incomplete, render standard fenced code block cleanly.
         if !show_source && rendered.is_none() {
             let fallback_md = format!("```mermaid\n{code}\n```");
             return self.render_markdown_view(id, fallback_md, p, cx).into_any_element();
         }
 
         let kind_label = rendered.as_ref().map(|r| r.kind_label).unwrap_or("Diagram");
+        let kind_zoom_btn = kind_label.to_owned();
+        let kind_zoom_body = kind_label.to_owned();
         let toggle_lbl = match (lang, show_source) {
             (Language::ZhCn, false) => "源码",
             (Language::ZhCn, true) => "图表",
             (Language::English, false) => "Source",
             (Language::English, true) => "Diagram",
         };
+        let zoom_lbl = match lang {
+            Language::ZhCn => "放大",
+            Language::English => "Zoom",
+        };
         let copy_lbl = i18n::text(lang, "code.copy");
 
         let body: AnyElement = if let Some(svg) = rendered {
             let disp_w = svg.width.clamp(180.0, 960.0);
-            let disp_h = svg.height.clamp(90.0, 620.0);
+            let disp_h = svg.height.clamp(96.0, 620.0);
             div()
                 .id(SharedString::from(format!("{id}-scroll")))
                 .w_full()
                 .overflow_x_scroll()
                 .p_3()
+                .cursor_pointer()
                 .flex()
                 .justify_center()
+                .on_click(move |_, _, cx| {
+                    let _ = weak_zoom_body.update(cx, |this, cx| {
+                        this.mermaid_zoom = 1.0;
+                        this.mermaid_lightbox_show_source = false;
+                        this.active_overlay = ActiveOverlay::MermaidLightbox {
+                            code: code_zoom_body.clone(),
+                            kind_label: kind_zoom_body.clone(),
+                        };
+                        cx.notify();
+                    });
+                })
                 .child(img(svg.image).w(px(disp_w)).h(px(disp_h)).object_fit(ObjectFit::Contain))
                 .into_any_element()
         } else {
@@ -182,6 +208,36 @@ impl AkironMuxApp
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id}-zoom")))
+                                    .h(px(22.))
+                                    .px_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgb(p.card_bg))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text_primary))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = weak_zoom_btn.update(cx, |this, cx| {
+                                            this.mermaid_zoom = 1.0;
+                                            this.mermaid_lightbox_show_source = false;
+                                            this.active_overlay = ActiveOverlay::MermaidLightbox {
+                                                code: code_zoom_btn.clone(),
+                                                kind_label: kind_zoom_btn.clone(),
+                                            };
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(icons::lucide(IconName::Maximize2, 11., p.text_secondary))
+                                    .child(zoom_lbl),
+                            )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("{id}-toggle")))

@@ -12,10 +12,33 @@ impl WorkspaceState
     pub fn add_host(&mut self, client: Arc<dyn HostClient>)
     {
         let info = client.host_info();
-        if !self.hosts.iter().any(|h| h.host_id == info.host_id) {
+        if let Some(slot) = self.hosts.iter_mut().find(|h| h.host_id == info.host_id) {
+            *slot = info.clone();
+        } else {
             self.hosts.push(info.clone());
         }
         self.clients.insert(info.host_id, client);
+    }
+
+    pub fn mark_host_offline(&mut self, host_id: &str)
+    {
+        if let Some(slot) = self.hosts.iter_mut().find(|h| h.host_id == host_id) {
+            slot.status = HostStatus::Offline;
+        }
+        if self.active_host_id == host_id {
+            self.host_loading = false;
+        }
+    }
+
+    pub fn ensure_connecting_host_placeholder(&mut self, host_id: &str)
+    {
+        if let Some(slot) = self.hosts.iter_mut().find(|h| h.host_id == host_id) {
+            if !self.clients.contains_key(host_id) {
+                slot.status = HostStatus::Connecting;
+            }
+        } else if let Some(info) = super::host_cache::synthesize_connecting_host_info(host_id, self.host_sidebar_cache.hosts.get(host_id)) {
+            self.hosts.push(info);
+        }
     }
 
     pub fn remove_host(&mut self, host_id: &str) -> Result<(), RpcError>
@@ -26,8 +49,11 @@ impl WorkspaceState
         }
         self.hosts.retain(|h| h.host_id != host_id);
         self.clients.remove(host_id);
+        self.remove_host_sidebar_cache(host_id);
         if let Some(distro) = host_id.strip_prefix("wsl:") {
             self.update_preferences(|p| p.enabled_wsl_distros.retain(|d| d != distro));
+        } else if let Some(target) = host_id.strip_prefix("ssh:") {
+            self.update_preferences(|p| p.saved_ssh_hosts.retain(|s| s.target != target));
         }
         if self.pending_restore_host_id.as_deref() == Some(host_id) {
             self.pending_restore_host_id = None;
@@ -60,6 +86,43 @@ impl WorkspaceState
         ordered
     }
 
+    /// Returns saved SSH hosts to auto-reconnect on startup, placing the remembered active SSH host first (`#32`).
+    pub fn startup_ssh_hosts_to_connect(&self) -> Vec<crate::preferences::SavedSshHost>
+    {
+        let mut ordered = Vec::new();
+        if let Some(target) = self.pending_restore_host_id.as_deref().and_then(|id| id.strip_prefix("ssh:")) {
+            if let Some(saved) = self.preferences.saved_ssh_hosts.iter().find(|s| s.target == target) {
+                ordered.push(saved.clone());
+            }
+        }
+        for saved in &self.preferences.saved_ssh_hosts {
+            if !saved.target.trim().is_empty() && !ordered.iter().any(|x| x.target == saved.target) {
+                ordered.push(saved.clone());
+            }
+        }
+        ordered
+    }
+
+    pub fn register_connected_ssh_host(&mut self, target: &str, remote_bin: Option<String>, client: Arc<dyn HostClient>) -> bool
+    {
+        self.ssh_connecting_targets.remove(target);
+        let hid = client.host_info().host_id.clone();
+        self.add_host(client);
+        let t_owned = target.to_owned();
+        let bin_owned = remote_bin.filter(|b| !b.trim().is_empty());
+        self.update_preferences(|p| {
+            if let Some(existing) = p.saved_ssh_hosts.iter_mut().find(|s| s.target == t_owned) {
+                existing.remote_bin = bin_owned.clone();
+            } else {
+                p.saved_ssh_hosts.push(crate::preferences::SavedSshHost {
+                    target: t_owned.clone(),
+                    remote_bin: bin_owned.clone(),
+                });
+            }
+        });
+        self.pending_restore_host_id.as_deref() == Some(hid.as_str()) || self.active_host_id == hid
+    }
+
     pub fn clear_pending_restore_host_if(&mut self, host_id: &str)
     {
         if self.pending_restore_host_id.as_deref() == Some(host_id) {
@@ -85,7 +148,7 @@ impl WorkspaceState
                 p.enabled_wsl_distros.push(d_owned.clone());
             }
         });
-        self.pending_restore_host_id.as_deref() == Some(hid.as_str())
+        self.pending_restore_host_id.as_deref() == Some(hid.as_str()) || self.active_host_id == hid
     }
 
     pub fn disconnect_wsl_distro(&mut self, distro: &str)
@@ -128,12 +191,23 @@ impl WorkspaceState
             self.push_toast(ToastLevel::Error, msg);
             return Err(err);
         };
+        let same_host_upgrade = self.active_host_id == host_id;
+        if !same_host_upgrade && !self.active_host_from_cache && self.clients.contains_key(&self.active_host_id) {
+            self.save_active_host_sidebar_cache();
+        }
         self.pending_restore_host_id = None;
         self.cleanup_all_sidebar_states();
         self.close_all_host_terminals();
         self.active_host_id = host_id.to_owned();
         self.settings_provider_host_id = host_id.to_owned();
         self.skills_host_id = host_id.to_owned();
+        self.host_loading = true;
+        if !same_host_upgrade && !self.apply_cached_sidebar_for_host(host_id) {
+            self.session_groups.clear();
+            self.projects.clear();
+            self.threads.clear();
+            self.active_host_from_cache = false;
+        }
         self.active_thread = None;
         self.archived_threads.clear();
         self.archived_agent_filter = None;
@@ -226,6 +300,12 @@ impl WorkspaceState
                 self.close_active_sidebar_and_reset();
             }
         }
+        self.host_loading = false;
+        self.active_host_from_cache = false;
+        if let Some(slot) = self.hosts.iter_mut().find(|h| h.host_id == self.active_host_id) {
+            slot.status = HostStatus::Online;
+        }
+        self.save_active_host_sidebar_cache();
     }
 
     pub fn apply_startup_deferred_snapshot(&mut self, snap: StartupDeferredSnapshot)

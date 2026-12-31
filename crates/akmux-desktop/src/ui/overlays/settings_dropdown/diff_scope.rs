@@ -204,8 +204,12 @@ impl AkironMuxApp
             }
         }
 
+        let win_w = f32::from(self.get_window_size().width).max(360.);
         div()
-            .w(px(496.))
+            .id("popover-card-scroll")
+            .w(px(496.0_f32.min((win_w - 24.).max(240.))))
+            .max_h_full()
+            .overflow_y_scroll()
             .p_2()
             .rounded_xl()
             .bg(rgb(p.popover_bg))

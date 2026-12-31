@@ -17,6 +17,7 @@ mod init_runtime;
 mod inspector;
 mod markdown;
 mod mermaid_card;
+mod mermaid_lightbox;
 mod modal_submit;
 mod navigation;
 mod overlay_types;

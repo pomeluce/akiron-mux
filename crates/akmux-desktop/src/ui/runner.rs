@@ -9,7 +9,11 @@ use std::time::Duration;
 use akmux_protocol::ThreadSpace;
 use gpui_kit::*;
 
-use super::window_chrome::{capture_window_bounds, persist_window_bounds, restore_window_bounds, uses_custom_window_controls};
+use super::types::PreservedDesktopSession;
+use super::window_chrome::{
+    capture_window_bounds, hide_window_to_tray, persist_window_bounds, resolve_window_background_appearance, restore_hidden_window, restore_window_bounds,
+    uses_custom_window_controls,
+};
 use super::{ActiveOverlay, AkironMuxApp};
 use crate::client::HostClient;
 use crate::preferences::{DesktopPreferences, WindowCloseAction};
@@ -68,11 +72,13 @@ pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener:
 
             let active_window: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::new(RefCell::new(None));
             let active_app: Rc<RefCell<Option<WeakEntity<AkironMuxApp>>>> = Rc::new(RefCell::new(None));
+            let preserved_session: Rc<RefCell<Option<PreservedDesktopSession>>> = Rc::new(RefCell::new(None));
 
             let open_main_window = {
                 let client = client.clone();
                 let active_window = active_window.clone();
                 let active_app = active_app.clone();
+                let preserved_session = preserved_session.clone();
                 let force_quit = force_quit.clone();
                 let tray_close_handle = tray_handle.clone();
                 move |initial_action: Option<DesktopTrayEvent>, cx: &mut App| {
@@ -90,22 +96,21 @@ pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener:
                         } else {
                             None
                         },
-                        window_background: if prefs_now.translucent_sidebar {
-                            WindowBackgroundAppearance::Blurred
-                        } else {
-                            WindowBackgroundAppearance::Opaque
-                        },
+                        window_background: resolve_window_background_appearance(prefs_now.translucent_sidebar, prefs_now.windows_backdrop_material),
                         app_id: Some("akiron-mux".into()),
                         window_min_size: Some(size(px(900.), px(620.))),
                         ..Default::default()
                     };
                     let win_slot = active_window.clone();
                     let app_slot = active_app.clone();
+                    let preserved_slot = preserved_session.clone();
                     let fq = force_quit.clone();
                     let cl = client.clone();
                     let tray_chk = tray_close_handle.clone();
                     let tray_for_app = tray_close_handle.clone();
-                    match gpui_kit::open_window(options, cx, move |window, cx| {
+                    let mut built_entity: Option<Entity<AkironMuxApp>> = None;
+                    let init_translucent = prefs_now.translucent_sidebar;
+                    match cx.open_window(options, |window, cx| {
                         let slot_close = win_slot.clone();
                         let app_close = app_slot.clone();
                         let fq_close = fq.clone();
@@ -113,19 +118,35 @@ pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener:
                         window.on_window_should_close(cx, move |window, cx| {
                             persist_window_bounds(capture_window_bounds(window));
                             let prefs = DesktopPreferences::load_from(&DesktopPreferences::default_path());
-                            *slot_close.borrow_mut() = None;
-                            *app_close.borrow_mut() = None;
                             // If tray is unavailable on this OS/compositor, always quit cleanly so no unreachable headless process remains (`P0-3`).
                             let should_quit = fq_close.load(Ordering::SeqCst) || prefs.window_close_action == WindowCloseAction::QuitApp || !tray_inner.is_active();
                             if should_quit {
+                                *slot_close.borrow_mut() = None;
+                                *app_close.borrow_mut() = None;
                                 fq_close.store(true, Ordering::SeqCst);
                                 cx.quit();
+                                return true;
                             }
+                            // On Windows, hide the live native window in-place so reopening from tray is instant with zero reload (`#27`).
+                            if hide_window_to_tray(window) {
+                                return false;
+                            }
+                            // On Linux/macOS, preserve full live WorkspaceState + scroll/draft state across native window teardown (`#27`).
+                            if let Some(weak) = app_close.borrow().clone() {
+                                let _ = weak.update(cx, |app, cx| app.preserve_session_into_slot(cx));
+                            }
+                            *slot_close.borrow_mut() = None;
+                            *app_close.borrow_mut() = None;
                             true
                         });
-                        cx.new(|cx| {
-                            let mut app = AkironMuxApp::new(cl.clone(), window, cx);
+                        let view = cx.new(|cx| {
+                            let mut app = if let Some(preserved) = preserved_slot.borrow_mut().take() {
+                                AkironMuxApp::from_preserved_session(preserved, window, cx)
+                            } else {
+                                AkironMuxApp::new(cl.clone(), window, cx)
+                            };
                             app.set_tray_handle(tray_for_app.clone());
+                            app.set_preserved_session_slot(preserved_slot.clone());
                             match initial_action {
                                 Some(DesktopTrayEvent::NewChat) => {
                                     app.state.enter_new_thread_draft(ThreadSpace::Session, None, None);
@@ -140,11 +161,23 @@ pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener:
                                 _ => {}
                             }
                             app
-                        })
+                        });
+                        built_entity = Some(view.clone());
+                        let root = cx.new(|cx| {
+                            let mut r = gpui_kit::base::Root::new(view.clone(), window, cx);
+                            // Override `gpui-component`'s opaque Root background so Windows Mica/Acrylic
+                            // and Wayland/macOS blur shine cleanly through the translucent sidebar (`#30`).
+                            if init_translucent {
+                                r.style().background = Some(transparent_black().into());
+                            }
+                            r
+                        });
+                        view.update(cx, |app, _| app.set_root_entity(root.downgrade()));
+                        root
                     }) {
-                        Ok((handle, entity)) => {
-                            *active_window.borrow_mut() = Some(handle);
-                            *active_app.borrow_mut() = Some(entity.downgrade());
+                        Ok(handle) => {
+                            *active_window.borrow_mut() = Some(handle.into());
+                            *active_app.borrow_mut() = built_entity.map(|e| e.downgrade());
                         }
                         Err(err) => {
                             eprintln!("akmux: failed to open desktop window: {err:#}");
@@ -187,6 +220,7 @@ pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener:
                                 if let Some(handle) = existing_win {
                                     let activated = handle
                                         .update(cx, |_, window, cx| {
+                                            restore_hidden_window(window);
                                             window.activate_window();
                                             if let Some(weak) = &existing_app {
                                                 let _ = weak.update(cx, |app, cx| {

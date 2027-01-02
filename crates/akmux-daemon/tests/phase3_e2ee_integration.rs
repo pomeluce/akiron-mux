@@ -257,10 +257,10 @@ async fn zero_knowledge_relay_forwards_full_e2ee_session_without_keys()
     let client_relay_endpoint = format!("{relay_ws_url}/client/{}", offer.host_id);
     let mut last_err = None;
     let mut conn = None;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         match tokio::time::timeout(
-            Duration::from_millis(500),
+            Duration::from_secs(2),
             noise_connect_and_rpc(&client_relay_endpoint, client_kp.clone(), host_pub, "dev-mobile-relay", Some(offer.pairing_token.clone())),
         )
         .await

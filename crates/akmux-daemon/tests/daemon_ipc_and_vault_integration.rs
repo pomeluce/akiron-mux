@@ -37,12 +37,14 @@ async fn unix_ipc_enforces_0600_permissions_and_serves_concurrent_clients()
         let _ = transport::serve_unix_ipc(&server_sock, server_eng).await;
     });
 
-    // Wait for socket bind
-    for _ in 0..40 {
-        if sock_path.exists() {
-            break;
+    // Wait for socket bind AND chmod 0600 (eliminates bind-then-chmod TOCTOU race under CI load).
+    for _ in 0..250 {
+        if let Ok(meta) = std::fs::metadata(&sock_path) {
+            if (meta.permissions().mode() & 0o777) == 0o600 {
+                break;
+            }
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(sock_path.exists());
     assert_eq!(std::fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777, 0o700);
@@ -201,7 +203,7 @@ async fn unknown_rpc_method_preserves_request_id_in_error_envelope()
     let unknown_req = br#"{"protocol_version":1,"id":42,"request":{"method":"future_unknown_rpc_v99"}}"#.to_vec();
     transport::write_frame(&mut client_side, &BridgeFrame::control(unknown_req)).await.unwrap();
 
-    let reply = tokio::time::timeout(Duration::from_secs(2), transport::read_frame(&mut client_side))
+    let reply = tokio::time::timeout(Duration::from_secs(5), transport::read_frame(&mut client_side))
         .await
         .expect("timed out waiting for error reply")
         .unwrap()
@@ -240,12 +242,13 @@ async fn bridge_stdio_proxies_transparently_to_running_unix_ipc_daemon()
         let _ = transport::serve_unix_ipc(&sock_srv, engine).await;
     });
 
-    for _ in 0..40 {
+    for _ in 0..200 {
         if sock_path.exists() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert!(sock_path.exists(), "unix IPC socket was not created in time");
 
     let unix_stream = tokio::net::UnixStream::connect(&sock_path).await.unwrap();
     let (mut client_side, bridge_side) = tokio::io::duplex(8192);
@@ -265,7 +268,7 @@ async fn bridge_stdio_proxies_transparently_to_running_unix_ipc_daemon()
     })
     .unwrap();
     transport::write_frame(&mut client_side, &BridgeFrame::control(req)).await.unwrap();
-    let frame = tokio::time::timeout(Duration::from_secs(2), transport::read_frame(&mut client_side))
+    let frame = tokio::time::timeout(Duration::from_secs(5), transport::read_frame(&mut client_side))
         .await
         .expect("timed out waiting for proxied HostGetInfo")
         .unwrap()

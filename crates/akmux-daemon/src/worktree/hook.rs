@@ -96,11 +96,11 @@ fn kill_child_tree(child: &mut std::process::Child)
 {
     #[cfg(unix)]
     {
-        let pid = child.id() as libc::pid_t;
-        if pid > 0 {
+        let raw_pid = child.id();
+        if raw_pid > 1 && raw_pid <= libc::pid_t::MAX as u32 {
             // Signal the entire process group created via `process_group(0)` directly via syscall.
             unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+                libc::kill(-(raw_pid as libc::pid_t), libc::SIGKILL);
             }
         }
     }

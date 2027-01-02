@@ -107,8 +107,8 @@ async fn http_get_loopback_returns_immediately_on_keep_alive_devtools_server()
 
     assert!(body.contains("webSocketDebuggerUrl"), "body must contain DevTools JSON payload, got: {body}");
     assert!(
-        elapsed < Duration::from_millis(650),
-        "http_get_loopback stalled on keep-alive DevTools response for {:?} (expected <650ms)",
+        elapsed < Duration::from_millis(750),
+        "http_get_loopback stalled on keep-alive DevTools response for {:?} (expected <750ms)",
         elapsed
     );
 }

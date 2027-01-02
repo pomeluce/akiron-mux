@@ -97,11 +97,14 @@ impl HostTerminalSession
         }
         if let Some(mut child) = child_opt {
             #[cfg(unix)]
-            unsafe {
-                let pgid = -(child.id() as libc::pid_t);
-                if pgid < 0 {
-                    libc::kill(pgid, libc::SIGHUP);
-                    libc::kill(pgid, libc::SIGKILL);
+            {
+                let raw_pid = child.id();
+                if raw_pid > 1 && raw_pid <= libc::pid_t::MAX as u32 {
+                    let pgid = -(raw_pid as libc::pid_t);
+                    unsafe {
+                        libc::kill(pgid, libc::SIGHUP);
+                        libc::kill(pgid, libc::SIGKILL);
+                    }
                 }
             }
             let _ = child.kill();

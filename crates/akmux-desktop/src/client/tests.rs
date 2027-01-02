@@ -104,7 +104,7 @@ fn local_ipc_persistent_connection_delivers_live_events_and_catches_up_since_seq
     assert!(matches!(pong, RpcResponse::Pong { .. }));
 
     let mut received = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..200 {
         received.extend(adapter.drain_events());
         if !received.is_empty() {
             break;
@@ -257,7 +257,7 @@ fn direct_first_and_relay_fallback_adapters_establish_noise_ik_e2ee()
         device_name: "Desktop".into(),
         local_static: client_kp.clone(),
         pairing_token: Some("tok-1".into()),
-        direct_probe_timeout: Duration::from_millis(500),
+        direct_probe_timeout: Duration::from_secs(2),
     })
     .unwrap();
     assert_eq!(direct_adapter.host_info().transport, TransportMode::DirectE2ee);
@@ -294,6 +294,7 @@ fn framed_rpc_connection_does_not_hang_when_legacy_daemon_replies_with_id_zero_e
     let reader = client_sock.try_clone().unwrap();
     let conn = Arc::new(FramedRpcConnection::new(reader, client_sock));
 
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
     let srv = std::thread::spawn(move || {
         let _req = read_frame_sync(&mut server_sock).unwrap();
         let legacy_err = RpcResponseEnvelope {
@@ -304,7 +305,8 @@ fn framed_rpc_connection_does_not_hang_when_legacy_daemon_replies_with_id_zero_e
         };
         let payload = serde_json::to_vec(&legacy_err).unwrap();
         write_frame_sync(&mut server_sock, &BridgeFrame::control(payload)).unwrap();
-        std::thread::sleep(Duration::from_millis(800));
+        // Keep the socket open until the client finishes failing fast so EOF cannot mask a hang.
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
     });
 
     let (done_tx, done_rx) = mpsc::sync_channel(1);
@@ -314,8 +316,9 @@ fn framed_rpc_connection_does_not_hang_when_legacy_daemon_replies_with_id_zero_e
     });
 
     let outcome = done_rx
-        .recv_timeout(Duration::from_millis(500))
+        .recv_timeout(Duration::from_secs(3))
         .expect("client hung waiting for legacy id=0 error response instead of failing fast");
+    let _ = release_tx.send(());
     let err = outcome.unwrap_err();
     assert_eq!(err.code, RpcErrorCode::InvalidRequest);
     srv.join().unwrap();

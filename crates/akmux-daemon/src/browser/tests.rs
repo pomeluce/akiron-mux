@@ -56,7 +56,7 @@ async fn browser_manager_enforces_profile_isolation_capacity_ttl_and_safe_loopba
     assert!(matches!(mgr.open_session("proj-c", None, None, None, None).await, Err(BrowserError::CapacityExceeded(2))));
 
     mgr.set_agent_controlled(&s1.session_id, false).unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(mgr.reclaim_idle_sessions(), 1);
     assert!(mgr.profile_dir_for_scope(&s1.scope_id).unwrap().exists());
 

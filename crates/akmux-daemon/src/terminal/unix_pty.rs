@@ -93,10 +93,10 @@ pub(super) fn spawn_unix_pty(
 
     let read_fd = unsafe { libc::dup(master) };
     if read_fd < 0 {
+        let raw_pid = child.id();
         unsafe {
-            let pgid = -(child.id() as libc::pid_t);
-            if pgid < 0 {
-                libc::kill(pgid, libc::SIGKILL);
+            if raw_pid > 1 && raw_pid <= libc::pid_t::MAX as u32 {
+                libc::kill(-(raw_pid as libc::pid_t), libc::SIGKILL);
             }
             libc::close(master);
         }

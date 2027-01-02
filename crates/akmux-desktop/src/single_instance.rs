@@ -87,10 +87,35 @@ pub fn acquire_or_activate_at(lock_path: PathBuf) -> SingleInstanceGuard
     }
 }
 
+const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(not(unix))]
+const HANDSHAKE_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+fn read_protocol_line<R: std::io::Read>(reader: &mut R, max_bytes: usize) -> Option<String>
+{
+    let mut out = Vec::with_capacity(max_bytes.min(64));
+    let mut byte = [0u8; 1];
+    while out.len() < max_bytes {
+        match reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    break;
+                }
+                out.push(byte[0]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    std::str::from_utf8(&out).ok().map(|s| s.trim().to_owned())
+}
+
 #[cfg(unix)]
 fn acquire_unix(sock_path: PathBuf) -> SingleInstanceGuard
 {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
@@ -123,18 +148,19 @@ fn acquire_unix(sock_path: PathBuf) -> SingleInstanceGuard
         while !shutdown_bg.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-                    let mut buf = [0u8; 32];
-                    if let Ok(n) = stream.read(&mut buf) {
-                        if std::str::from_utf8(&buf[..n]).is_ok_and(|s| s.trim() == "SHOW") {
-                            let _ = tx.send(());
-                            let _ = stream.write_all(b"OK\n");
-                        }
+                    // macOS/BSD inherit `O_NONBLOCK` from a non-blocking listener onto accepted
+                    // sockets; explicitly switch back to blocking so `read_timeout` is honored.
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+                    if read_protocol_line(&mut stream, 32).as_deref() == Some("SHOW") {
+                        let _ = tx.send(());
+                        let _ = stream.write_all(b"OK\n");
+                        let _ = stream.flush();
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(80));
+                    std::thread::sleep(ACCEPT_POLL_INTERVAL);
                 }
                 Err(_) => break,
             }
@@ -151,38 +177,35 @@ fn acquire_unix(sock_path: PathBuf) -> SingleInstanceGuard
 #[cfg(unix)]
 fn try_signal_unix(sock_path: &Path) -> bool
 {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::os::unix::net::UnixStream;
 
     let Ok(mut stream) = UnixStream::connect(sock_path) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
-    if stream.write_all(b"SHOW\n").is_err() {
+    let _ = stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+    if stream.write_all(b"SHOW\n").is_err() || stream.flush().is_err() {
         return false;
     }
-    let mut ack = [0u8; 8];
-    stream.read(&mut ack).ok().is_some_and(|n| std::str::from_utf8(&ack[..n]).is_ok_and(|s| s.trim() == "OK"))
+    read_protocol_line(&mut stream, 16).as_deref() == Some("OK")
 }
 
 #[cfg(not(unix))]
 fn acquire_loopback(lock_path: PathBuf) -> SingleInstanceGuard
 {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::{TcpListener, TcpStream};
 
     if let Ok(raw) = std::fs::read_to_string(&lock_path) {
         if let Some((port_str, token)) = raw.trim().split_once(':') {
             if let Ok(port) = port_str.parse::<u16>() {
-                if let Ok(mut stream) = TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)) {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
-                    if stream.write_all(format!("SHOW {token}\n").as_bytes()).is_ok() {
-                        let mut ack = [0u8; 8];
-                        if stream.read(&mut ack).ok().is_some_and(|n| std::str::from_utf8(&ack[..n]).is_ok_and(|s| s.trim() == "OK")) {
-                            return SingleInstanceGuard::SecondaryActivated;
-                        }
+                if let Ok(mut stream) = TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), HANDSHAKE_CONNECT_TIMEOUT) {
+                    let _ = stream.set_nodelay(true);
+                    let _ = stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+                    if stream.write_all(format!("SHOW {token}\n").as_bytes()).is_ok() && stream.flush().is_ok() && read_protocol_line(&mut stream, 16).as_deref() == Some("OK") {
+                        return SingleInstanceGuard::SecondaryActivated;
                     }
                 }
             }
@@ -217,18 +240,20 @@ fn acquire_loopback(lock_path: PathBuf) -> SingleInstanceGuard
         while !shutdown_bg.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-                    let mut buf = [0u8; 128];
-                    if let Ok(n) = stream.read(&mut buf) {
-                        if std::str::from_utf8(&buf[..n]).is_ok_and(|s| s.trim() == expected) {
-                            let _ = tx.send(());
-                            let _ = stream.write_all(b"OK\n");
-                        }
+                    // Windows Winsock inherits non-blocking mode from the listening socket onto
+                    // accepted sockets; switch back to blocking so `read_timeout` is honored.
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_nodelay(true);
+                    let _ = stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+                    if read_protocol_line(&mut stream, 128).as_deref() == Some(expected.as_str()) {
+                        let _ = tx.send(());
+                        let _ = stream.write_all(b"OK\n");
+                        let _ = stream.flush();
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(80));
+                    std::thread::sleep(ACCEPT_POLL_INTERVAL);
                 }
                 Err(_) => break,
             }
@@ -247,7 +272,7 @@ mod tests
     fn second_instance_activates_primary_and_does_not_duplicate()
     {
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("desktop-test.sock");
+        let sock = dir.path().join("s.sock");
         let SingleInstanceGuard::Primary(primary) = acquire_or_activate_at(sock.clone()) else {
             panic!("first acquire must become primary");
         };
@@ -257,7 +282,7 @@ mod tests
         assert!(matches!(second, SingleInstanceGuard::SecondaryActivated));
 
         let mut received = false;
-        for _ in 0..50 {
+        for _ in 0..100 {
             if primary.try_recv_activate() {
                 received = true;
                 break;
@@ -265,5 +290,53 @@ mod tests
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(received, "primary instance must receive activation signal");
+    }
+
+    #[test]
+    fn primary_listener_waits_for_delayed_secondary_handshake()
+    {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("d.sock");
+        let SingleInstanceGuard::Primary(primary) = acquire_or_activate_at(lock_path.clone()) else {
+            panic!("first acquire must become primary");
+        };
+
+        // Connect first and intentionally pause longer than `ACCEPT_POLL_INTERVAL` so the
+        // primary listener calls `accept()` and enters `read()` before bytes arrive. On macOS
+        // and Windows, forgetting `stream.set_nonblocking(false)` fails here deterministically.
+        #[cfg(unix)]
+        {
+            let mut stream = std::os::unix::net::UnixStream::connect(&lock_path).unwrap();
+            let _ = stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+            std::thread::sleep(Duration::from_millis(80));
+            stream.write_all(b"SHOW\n").unwrap();
+            stream.flush().unwrap();
+            assert_eq!(read_protocol_line(&mut stream, 16).as_deref(), Some("OK"));
+        }
+        #[cfg(not(unix))]
+        {
+            let raw = std::fs::read_to_string(&lock_path).unwrap();
+            let (port_str, token) = raw.trim().split_once(':').unwrap();
+            let port: u16 = port_str.parse().unwrap();
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT));
+            std::thread::sleep(Duration::from_millis(80));
+            stream.write_all(format!("SHOW {token}\n").as_bytes()).unwrap();
+            stream.flush().unwrap();
+            assert_eq!(read_protocol_line(&mut stream, 16).as_deref(), Some("OK"));
+        }
+
+        let mut received = false;
+        for _ in 0..100 {
+            if primary.try_recv_activate() {
+                received = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(received, "primary instance must receive delayed activation signal");
     }
 }

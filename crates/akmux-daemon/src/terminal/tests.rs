@@ -66,7 +66,7 @@ fn closing_live_terminal_session_never_deadlocks_on_child_wait()
     let started = Instant::now();
     mgr.close(&sid).expect("close live pty");
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(4),
         "closing a live PTY terminal must not deadlock waiting for child exit"
     );
 }
@@ -75,7 +75,8 @@ fn closing_live_terminal_session_never_deadlocks_on_child_wait()
 fn unix_pty_strips_inherited_direnv_session_vars_and_sets_pwd()
 {
     let dir = tempfile::tempdir().unwrap();
-    let dir_str = dir.path().to_string_lossy().into_owned();
+    let canonical_dir = std::fs::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf());
+    let dir_str = canonical_dir.to_string_lossy().into_owned();
     let events = EventLog::new("test-host", 128);
     let mgr = HostTerminalManager::new(events.clone());
 

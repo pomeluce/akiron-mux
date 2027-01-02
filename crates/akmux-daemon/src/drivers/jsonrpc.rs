@@ -312,13 +312,16 @@ mod tests
         let proc = JsonRpcStdioProcess::spawn("/bin/sh", &["-c", "exit 0"], "/tmp", "test-crash", tx, |_, _, _| {}).unwrap();
         let res = proc.request_with_timeout("ping", json!({}), Duration::from_secs(5)).await;
         assert!(matches!(res, Err(DriverError::ProcessExited(_)) | Err(DriverError::Io(_))));
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let mut saw_crash = false;
-        while let Ok(ev) = rx.try_recv() {
-            if matches!(ev, DriverEvent::ProcessCrashed { .. }) {
-                saw_crash = true;
+        let saw_crash = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(ev) = rx.recv().await {
+                if matches!(ev, DriverEvent::ProcessCrashed { .. }) {
+                    return true;
+                }
             }
-        }
+            false
+        })
+        .await
+        .unwrap_or(false);
         assert!(saw_crash);
 
         // 2. Graceful close MUST NOT emit ProcessCrashed

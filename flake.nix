@@ -22,7 +22,6 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
 
@@ -267,7 +266,13 @@
           linuxChromiumRpath = pkgs.lib.makeLibraryPath linuxChromiumRuntimeLibs;
           linuxElfInterpreter = pkgs.stdenv.cc.bintools.dynamicLinker;
 
-          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
+          # Keep `pkgs.sqlite` even though Cargo.toml enables `rusqlite/bundled`:
+          # nixpkgs' `cargoUseSystemLibs` hook exports `LIBSQLITE3_SYS_USE_PKG_CONFIG=1`,
+          # overriding `bundled` and forcing `libsqlite3-sys` to link `-lsqlite3` via pkg-config.
+          sqliteBuildInputs = [ pkgs.sqlite ];
+
+          buildInputs =
+            sqliteBuildInputs ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
 
           linuxHybridEglHook = ''
             if [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] &&
@@ -373,6 +378,7 @@
               pkgs.makeWrapper
             ];
             nativeCheckInputs = [ pkgs.git ];
+            buildInputs = sqliteBuildInputs;
             cargoBuildFlags = [
               "-p"
               "akmux-daemon"
@@ -452,22 +458,27 @@
             default = {
               type = "app";
               program = "${akmux}/bin/akmux";
+              meta.description = akmux.meta.description;
             };
             akmux = {
               type = "app";
               program = "${akmux}/bin/akmux";
+              meta.description = akmux.meta.description;
             };
             akmuxd = {
               type = "app";
               program = "${akmuxd}/bin/akmuxd";
+              meta.description = akmuxd.meta.description;
             };
             akmux-cef-host = {
               type = "app";
               program = "${akmux-cef-host}/bin/akmux-cef-host";
+              meta.description = akmux-cef-host.meta.description;
             };
             akmux-relay = {
               type = "app";
               program = "${akmux-relay}/bin/akmux-relay";
+              meta.description = akmux-relay.meta.description;
             };
           };
 

@@ -138,7 +138,6 @@ fn ssh_bridge_args_reuse_ssh_config_and_invoke_bridge_stdio()
     assert!(SshTunnelHostAdapter::connect("host with space", None).is_err());
 }
 
-#[cfg(unix)]
 #[test]
 fn stdio_bridge_handshake_times_out_and_kills_stalled_child()
 {
@@ -161,7 +160,9 @@ fn stdio_bridge_handshake_times_out_and_kills_stalled_child()
         registered_agents: Vec::new(),
     };
     let started = std::time::Instant::now();
-    let err = match StdioBridgeHostAdapter::spawn_with_timeout("sh", &["-c".into(), "sleep 30".into()], info, Duration::from_millis(120)) {
+    // Append `; true` so shells like bash cannot `exec`-optimize `sleep`, ensuring a real
+    // forked grandchild holds stdout/stderr pipes open (matching Ubuntu dash / ssh ProxyCommand).
+    let err = match StdioBridgeHostAdapter::spawn_with_timeout("sh", &["-c".into(), "sleep 5; true".into()], info, Duration::from_millis(120)) {
         Ok(_) => panic!("stalled bridge should time out"),
         Err(err) => err,
     };

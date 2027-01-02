@@ -323,7 +323,7 @@ mod tests
 
         // 2. Graceful close MUST NOT emit ProcessCrashed
         let (tx2, mut rx2) = mpsc::unbounded_channel();
-        let proc2 = JsonRpcStdioProcess::spawn("/bin/sh", &["-c", "sleep 30"], "/tmp", "test-close", tx2, |_, _, _| {}).unwrap();
+        let proc2 = JsonRpcStdioProcess::spawn("/bin/sh", &["-c", "exec sleep 30"], "/tmp", "test-close", tx2, |_, _, _| {}).unwrap();
         proc2.close().await.unwrap();
         tokio::time::sleep(Duration::from_millis(40)).await;
         while let Ok(ev) = rx2.try_recv() {

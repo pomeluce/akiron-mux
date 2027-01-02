@@ -32,6 +32,11 @@ impl StdioBridgeHostAdapter
     {
         let mut cmd = Command::new(program);
         super::configure_background_command(&mut cmd);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let mut child = cmd
             .args(args)
             .stdin(Stdio::piped())
@@ -61,11 +66,12 @@ impl StdioBridgeHostAdapter
             })
         });
 
-        let mut collect_stderr = |child: &mut Child| -> String {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(Ok(handle)) = stderr_join.take() {
-                let _ = handle.join();
+        let mut collect_stderr = |child: &mut Child, wait_for_pipe: bool| -> String {
+            kill_bridge_child(child);
+            if wait_for_pipe {
+                if let Some(Ok(handle)) = stderr_join.take() {
+                    let _ = handle.join();
+                }
             }
             stderr_buf.lock().ok().map(|b| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default()
         };
@@ -79,7 +85,7 @@ impl StdioBridgeHostAdapter
                 let _ = hs_tx.send((stdout, res));
             })
             .map_err(|e| {
-                let _ = collect_stderr(&mut child);
+                let _ = collect_stderr(&mut child, true);
                 RpcError::new(RpcErrorCode::Internal, format!("failed to spawn bridge handshake thread: {e}"))
             })?;
 
@@ -89,7 +95,7 @@ impl StdioBridgeHostAdapter
                 (stdout, magic)
             }
             Ok((_, Err(e))) => {
-                let stderr_msg = collect_stderr(&mut child);
+                let stderr_msg = collect_stderr(&mut child, true);
                 let _ = hs_join.join();
                 let detail = if stderr_msg.is_empty() {
                     format!("bridge handshake failed: {e}")
@@ -99,8 +105,14 @@ impl StdioBridgeHostAdapter
                 return Err(RpcError::new(RpcErrorCode::Internal, detail));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let stderr_msg = collect_stderr(&mut child);
-                let _ = hs_join.join();
+                kill_bridge_child(&mut child);
+                // Reap handshake reader promptly if killing the process group closed stdout,
+                // without hanging indefinitely if an escaped descendant retained the pipe FD.
+                let closed_promptly = hs_rx.recv_timeout(Duration::from_millis(250)).is_ok();
+                if closed_promptly {
+                    let _ = hs_join.join();
+                }
+                let stderr_msg = collect_stderr(&mut child, closed_promptly);
                 let secs = handshake_timeout.as_secs_f32();
                 let detail = if stderr_msg.is_empty() {
                     format!("bridge handshake timed out after {secs:.1}s")
@@ -110,7 +122,7 @@ impl StdioBridgeHostAdapter
                 return Err(RpcError::new(RpcErrorCode::Timeout, detail));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let stderr_msg = collect_stderr(&mut child);
+                let stderr_msg = collect_stderr(&mut child, true);
                 let _ = hs_join.join();
                 let detail = if stderr_msg.is_empty() {
                     "bridge handshake channel closed unexpectedly".to_owned()
@@ -121,7 +133,7 @@ impl StdioBridgeHostAdapter
             }
         };
         if &magic != BRIDGE_MAGIC {
-            let stderr_msg = collect_stderr(&mut child);
+            let stderr_msg = collect_stderr(&mut child, true);
             let detail = if stderr_msg.is_empty() {
                 "invalid bridge magic header".to_owned()
             } else {
@@ -149,11 +161,28 @@ impl Drop for StdioBridgeHostAdapter
     {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_bridge_child(&mut child);
             }
         }
     }
+}
+
+/// Terminates the bridge child and (on Unix) its entire process group so forked grandchildren
+/// (`sh` subcommands, SSH `ProxyCommand`, etc.) never linger holding stdout/stderr pipes open.
+fn kill_bridge_child(child: &mut Child)
+{
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        if pid > 1 && pid <= libc::pid_t::MAX as u32 {
+            // SAFETY: child was spawned in its own process group (`process_group(0)`) and has not been waited yet.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl HostClient for StdioBridgeHostAdapter

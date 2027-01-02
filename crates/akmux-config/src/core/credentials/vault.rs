@@ -264,7 +264,7 @@ impl CredentialStore for OverlayCredentialStore
 mod tests
 {
     use super::*;
-    use crate::core::credentials::{encode_key, random_key};
+    use crate::core::credentials::random_key;
 
     #[test]
     fn host_vault_serializes_concurrent_writes_without_lost_updates()
@@ -299,6 +299,8 @@ mod tests
     fn unlock_from_key_file_rejects_symlinks_and_group_readable_permissions()
     {
         use std::os::unix::fs::{symlink, PermissionsExt};
+
+        use crate::core::credentials::encode_key;
 
         let dir = tempfile::tempdir().unwrap();
         let key = random_key().unwrap();

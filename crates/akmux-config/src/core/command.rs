@@ -311,16 +311,14 @@ fn terminate(child: &mut Child)
 {
     #[cfg(unix)]
     {
-        // Child was spawned in its own process group (`process_group(0)`): terminate the whole group
-        // so subshells / helper descendants don't linger holding stdout/stderr pipes (`C3`).
+        // Child was spawned in its own process group (`process_group(0)`): signal the whole group
+        // directly via `libc::kill` so subshells / helper descendants don't linger holding pipes (`C3`).
         let pid = child.id();
-        if pid > 0 {
-            let _ = Command::new("kill")
-                .args(["-KILL", &format!("-{pid}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        if pid > 1 && pid <= libc::pid_t::MAX as u32 {
+            // SAFETY: child has not been waited yet and owns its own process group (`pgid == pid > 1`).
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
         }
     }
     let _ = child.kill();

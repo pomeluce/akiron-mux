@@ -9,7 +9,7 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 use super::{PiPendingDialogMap, PiPendingMap};
-use crate::drivers::jsonrpc::{format_turn_prompt, DEFAULT_RPC_TIMEOUT};
+use crate::drivers::jsonrpc::{format_turn_prompt, QUICK_CONFIG_RPC_TIMEOUT};
 use crate::drivers::{BoxFuture, DriverError, DriverEvent, DriverSession, DriverTurnInput, SessionReconfigureOutcome};
 
 pub struct PiSession
@@ -23,13 +23,14 @@ pub struct PiSession
     pub(super) current_turn_id: Arc<Mutex<Option<TurnId>>>,
     pub(super) is_streaming: Arc<AtomicBool>,
     pub(super) is_plan_mode: AtomicBool,
+    pub(super) applied_model_thinking: Mutex<(Option<String>, Option<String>)>,
     pub(super) events: mpsc::UnboundedSender<DriverEvent>,
     pub(super) native_session_id: Mutex<Option<String>>,
 }
 
 impl PiSession
 {
-    pub(super) async fn command(&self, mut payload: serde_json::Map<String, Value>, timeout: Duration) -> Result<Value, DriverError>
+    async fn send_command_frame(&self, mut payload: serde_json::Map<String, Value>) -> Result<(String, oneshot::Receiver<Result<Value, DriverError>>), DriverError>
     {
         let id = format!("pi-req-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
         payload.insert("id".into(), Value::String(id.clone()));
@@ -53,7 +54,12 @@ impl PiSession
                 return Err(DriverError::Io(err.to_string()));
             }
         }
+        Ok((id, rx))
+    }
 
+    pub(super) async fn command(&self, payload: serde_json::Map<String, Value>, timeout: Duration) -> Result<Value, DriverError>
+    {
+        let (id, rx) = self.send_command_frame(payload).await?;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(DriverError::ProcessExited("pi rpc terminated before response".into())),
@@ -66,22 +72,60 @@ impl PiSession
         }
     }
 
+    /// Awaits a Pi RPC command response while the child process remains alive (`#47`),
+    /// preventing artificial timeouts during long turns, interactive UI dialogs, or compactions.
+    pub(super) async fn command_until_closed(&self, payload: serde_json::Map<String, Value>) -> Result<Value, DriverError>
+    {
+        let (id, rx) = self.send_command_frame(payload).await?;
+        match rx.await {
+            Ok(res) => res,
+            Err(_) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                Err(DriverError::ProcessExited("pi rpc terminated before response".into()))
+            }
+        }
+    }
+
     async fn apply_model_and_thinking(&self, model: Option<&str>, thinking: Option<&str>)
     {
-        if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
-            if let Some((provider, model_id)) = m.split_once('/') {
+        let clean_model = model.map(str::trim).filter(|s| !s.is_empty());
+        let clean_thinking = thinking.map(str::trim).filter(|s| !s.is_empty());
+        let (need_model, need_thinking) = self
+            .applied_model_thinking
+            .lock()
+            .map(|g| {
+                (
+                    clean_model.is_some_and(|m| g.0.as_deref() != Some(m)),
+                    clean_thinking.is_some_and(|t| g.1.as_deref() != Some(t)),
+                )
+            })
+            .unwrap_or((clean_model.is_some(), clean_thinking.is_some()));
+        if need_model {
+            if let Some((provider, model_id)) = clean_model.and_then(|m| m.split_once('/')) {
                 let mut cmd = serde_json::Map::new();
                 cmd.insert("type".into(), Value::String("set_model".into()));
                 cmd.insert("provider".into(), Value::String(provider.to_owned()));
                 cmd.insert("modelId".into(), Value::String(model_id.to_owned()));
-                let _ = self.command(cmd, DEFAULT_RPC_TIMEOUT).await;
+                if self.command(cmd, QUICK_CONFIG_RPC_TIMEOUT).await.is_ok() {
+                    if let Ok(mut g) = self.applied_model_thinking.lock() {
+                        g.0 = clean_model.map(ToOwned::to_owned);
+                    }
+                }
             }
         }
-        if let Some(level) = thinking.filter(|s| !s.trim().is_empty()) {
-            let mut cmd = serde_json::Map::new();
-            cmd.insert("type".into(), Value::String("set_thinking_level".into()));
-            cmd.insert("level".into(), Value::String(level.to_owned()));
-            let _ = self.command(cmd, DEFAULT_RPC_TIMEOUT).await;
+        if need_thinking {
+            if let Some(level) = clean_thinking {
+                let mut cmd = serde_json::Map::new();
+                cmd.insert("type".into(), Value::String("set_thinking_level".into()));
+                cmd.insert("level".into(), Value::String(level.to_owned()));
+                if self.command(cmd, QUICK_CONFIG_RPC_TIMEOUT).await.is_ok() {
+                    if let Ok(mut g) = self.applied_model_thinking.lock() {
+                        g.1 = Some(level.to_owned());
+                    }
+                }
+            }
         }
     }
 }
@@ -108,7 +152,7 @@ impl DriverSession for PiSession
                     if let Some(instr) = custom_instructions {
                         cmd.insert("customInstructions".into(), Value::String(instr));
                     }
-                    match self.command(cmd, Duration::from_secs(300)).await {
+                    match self.command_until_closed(cmd).await {
                         Ok(data) => {
                             let tokens_before = data.get("tokensBefore").and_then(Value::as_u64);
                             let tokens_after = data.get("estimatedTokensAfter").and_then(Value::as_u64);
@@ -176,7 +220,7 @@ impl DriverSession for PiSession
             if self.is_streaming.load(Ordering::SeqCst) {
                 cmd.insert("streamingBehavior".into(), Value::String("followUp".into()));
             }
-            let data = self.command(cmd, DEFAULT_RPC_TIMEOUT).await?;
+            let data = self.command_until_closed(cmd).await?;
             if data.get("disposition").and_then(Value::as_str) == Some("handled") {
                 // Extension command handled synchronously without emitting `agent_settled` (`H4`).
                 let _ = self
@@ -197,7 +241,7 @@ impl DriverSession for PiSession
         Box::pin(async move {
             let mut cmd = serde_json::Map::new();
             cmd.insert("type".into(), Value::String("abort".into()));
-            let _ = self.command(cmd, DEFAULT_RPC_TIMEOUT).await?;
+            let _ = self.command(cmd, QUICK_CONFIG_RPC_TIMEOUT).await?;
             Ok(())
         })
     }
@@ -213,7 +257,7 @@ impl DriverSession for PiSession
             cmd.insert("type".into(), Value::String("prompt".into()));
             cmd.insert("message".into(), Value::String(prompt_text));
             cmd.insert("streamingBehavior".into(), Value::String("steer".into()));
-            self.command(cmd, DEFAULT_RPC_TIMEOUT).await?;
+            self.command(cmd, QUICK_CONFIG_RPC_TIMEOUT).await?;
             Ok(true)
         })
     }
@@ -291,7 +335,7 @@ impl DriverSession for PiSession
             let mut cmd = serde_json::Map::new();
             cmd.insert("type".into(), Value::String("set_session_name".into()));
             cmd.insert("name".into(), Value::String(name));
-            self.command(cmd, DEFAULT_RPC_TIMEOUT).await.map(|_| ())
+            self.command(cmd, QUICK_CONFIG_RPC_TIMEOUT).await.map(|_| ())
         })
     }
 

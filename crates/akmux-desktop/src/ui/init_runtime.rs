@@ -460,12 +460,10 @@ impl AkironMuxApp
                         app.ensure_official_quotas_loaded(cx);
                     }
                     let mut files_auto_refreshed = false;
-                    if app.state.workspace_files_dirty {
+                    if app.state.workspace_files_dirty && app.state.inspector_open && app.state.inspector_tab == InspectorTab::Files {
                         app.state.workspace_files_dirty = false;
-                        if app.state.inspector_open && app.state.inspector_tab == InspectorTab::Files {
-                            app.state.refresh_open_workspace_files_preserving_state();
-                            files_auto_refreshed = true;
-                        }
+                        app.state.refresh_open_workspace_files_preserving_state();
+                        files_auto_refreshed = true;
                     }
                     let pick_flash_tick = ticks.is_multiple_of(8)
                         && app

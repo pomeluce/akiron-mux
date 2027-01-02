@@ -3,9 +3,10 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use cef_dll_sys::{cef_base_ref_counted_t, cef_client_t, cef_display_handler_t, cef_life_span_handler_t, cef_render_handler_t};
+use cef_dll_sys::{cef_base_ref_counted_t, cef_client_t, cef_display_handler_t, cef_download_handler_t, cef_life_span_handler_t, cef_render_handler_t};
 
 use super::display::AkDisplayHandler;
+use super::download::AkDownloadHandler;
 use super::life_span::AkLifeSpanHandler;
 use super::render::AkRenderHandler;
 use super::{add_ref_base, release_base, SharedHostState};
@@ -18,6 +19,7 @@ pub struct AkClient
     render_handler: *mut cef_render_handler_t,
     life_span_handler: *mut cef_life_span_handler_t,
     display_handler: *mut cef_display_handler_t,
+    download_handler: *mut cef_download_handler_t,
 }
 
 impl Drop for AkClient
@@ -33,6 +35,9 @@ impl Drop for AkClient
             }
             if !self.display_handler.is_null() {
                 release_base(&mut (*self.display_handler).base);
+            }
+            if !self.download_handler.is_null() {
+                release_base(&mut (*self.download_handler).base);
             }
         }
     }
@@ -50,7 +55,12 @@ impl AkClient
             AkRenderHandler::new_raw(tab_id.clone(), state.clone())
         };
         let life_span_handler = AkLifeSpanHandler::new_raw(tab_id.clone(), is_chrome_window, state.clone());
-        let display_handler = AkDisplayHandler::new_raw(tab_id, state);
+        let display_handler = AkDisplayHandler::new_raw(tab_id, state.clone());
+        let download_handler = if state.download_dir.is_some() {
+            AkDownloadHandler::new_raw(state)
+        } else {
+            std::ptr::null_mut()
+        };
 
         let mut cef: cef_client_t = unsafe { std::mem::zeroed() };
         cef.base = cef_base_ref_counted_t {
@@ -63,6 +73,7 @@ impl AkClient
         cef.get_render_handler = Some(cl_get_render_handler);
         cef.get_life_span_handler = Some(cl_get_life_span_handler);
         cef.get_display_handler = Some(cl_get_display_handler);
+        cef.get_download_handler = Some(cl_get_download_handler);
 
         Box::into_raw(Box::new(Self {
             cef,
@@ -70,6 +81,7 @@ impl AkClient
             render_handler,
             life_span_handler,
             display_handler,
+            download_handler,
         })) as *mut cef_client_t
     }
 }
@@ -108,4 +120,16 @@ unsafe extern "C" fn cl_get_display_handler(self_: *mut cef_client_t) -> *mut ce
         unsafe { add_ref_base(&mut (*cl.display_handler).base) };
     }
     cl.display_handler
+}
+
+unsafe extern "C" fn cl_get_download_handler(self_: *mut cef_client_t) -> *mut cef_download_handler_t
+{
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let cl = unsafe { &*(self_ as *const AkClient) };
+    if !cl.download_handler.is_null() {
+        unsafe { add_ref_base(&mut (*cl.download_handler).base) };
+    }
+    cl.download_handler
 }

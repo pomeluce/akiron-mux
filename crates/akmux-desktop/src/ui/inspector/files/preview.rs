@@ -42,17 +42,6 @@ pub(in crate::ui) fn resolve_preview_editor_language(rel_path: &str, language: O
     "plaintext".to_owned()
 }
 
-fn format_bytes(bytes: u64) -> String
-{
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
 impl AkironMuxApp
 {
     pub(in crate::ui) fn render_file_preview_pane(&self, p: NeutralPalette, cx: &mut Context<Self>) -> AnyElement
@@ -86,12 +75,12 @@ impl AkironMuxApp
                 let is_svg = prev.kind == WorkspaceFileContentKind::Image && prev.mime_type.as_deref() == Some("image/svg+xml");
                 let is_markdown = is_markdown_file(&rel, prev.language.as_deref());
                 let tabular_delim = (prev.kind == WorkspaceFileContentKind::Text).then(|| is_tabular_text_file(&rel)).flatten();
-                let has_visual_pages = prev.kind == WorkspaceFileContentKind::Document && !self.cached_file_doc_pages.is_empty();
+                let has_visual_pages = prev.kind == WorkspaceFileContentKind::Document && (!self.cached_file_doc_pages.is_empty() || prev.structured_doc.is_some());
                 let supports_source_toggle = is_markdown || is_svg || tabular_delim.is_some() || has_visual_pages;
                 let show_md_source = self.state.files_markdown_source_mode;
                 let preview_scrollbar = self.render_vertical_scrollbar("files-preview", &self.files_preview_scroll_handle, p, cx);
                 let hdr_icon = file_header_icon(prev.kind, doc_fmt.as_deref(), tabular_delim.is_some());
-                let size_str = format_bytes(prev.size_bytes);
+                let size_str = crate::state::format_attachment_size(prev.size_bytes);
 
                 let render_code_editor = |mono: String| -> AnyElement {
                     let code_surface = theme::resolve_code_block_theme(self.state.preferences.code_block_theme, p.is_dark);

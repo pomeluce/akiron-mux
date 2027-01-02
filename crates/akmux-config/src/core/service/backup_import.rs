@@ -73,14 +73,14 @@ impl AkmuxService
             Some(self.backups.create(target_id, tool, "restore", current_inputs)?)
         };
 
-        let mut snapshot: BTreeMap<PathBuf, (PathPair, Option<Vec<u8>>)> = BTreeMap::new();
+        let mut snapshot: BTreeMap<PathBuf, (PathPair, Option<Vec<u8>>, bool)> = BTreeMap::new();
         for (file, _) in &restore_files {
             let host = host_path_for_native(&target, &file.original_path);
             let pair = PathPair {
                 host: host.clone(),
                 native: file.original_path.clone(),
             };
-            snapshot.insert(host, (pair, self.io.read(&host_path_for_native(&target, &file.original_path))?));
+            snapshot.insert(host, (pair, self.io.read(&host_path_for_native(&target, &file.original_path))?, file.encrypted));
         }
 
         let write_result = (|| -> Result<()> {

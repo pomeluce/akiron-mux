@@ -261,19 +261,30 @@ impl EventLog
 
     pub fn publish(&self, event: RpcEvent) -> RpcEventEnvelope
     {
-        let event_seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let env = RpcEventEnvelope {
-            event_seq,
-            host_id: self.host_id.clone(),
-            timestamp: now_rfc3339(),
-            event,
-        };
-        if let Ok(mut ring) = self.ring.lock() {
+        // Increment `seq` and push into `ring` atomically under `ring.lock()` so `catch_up()`
+        // never observes a higher `current_seq` before an earlier sequence number is buffered (`D4`).
+        let env = if let Ok(mut ring) = self.ring.lock() {
+            let event_seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let env = RpcEventEnvelope {
+                event_seq,
+                host_id: self.host_id.clone(),
+                timestamp: now_rfc3339(),
+                event,
+            };
             if ring.len() >= self.capacity {
                 ring.pop_front();
             }
             ring.push_back(env.clone());
-        }
+            env
+        } else {
+            let event_seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+            RpcEventEnvelope {
+                event_seq,
+                host_id: self.host_id.clone(),
+                timestamp: now_rfc3339(),
+                event,
+            }
+        };
         let _ = self.tx.send(env.clone());
         env
     }
@@ -286,13 +297,13 @@ impl EventLog
     /// Returns `(current_seq, missed_events, snapshot_required)` for a reconnecting client.
     pub fn catch_up(&self, since_seq: u64) -> (u64, Vec<RpcEventEnvelope>, bool)
     {
+        let Ok(ring) = self.ring.lock() else {
+            return (self.current_seq(), Vec::new(), true);
+        };
         let current = self.current_seq();
         if since_seq >= current {
             return (current, Vec::new(), false);
         }
-        let Ok(ring) = self.ring.lock() else {
-            return (current, Vec::new(), true);
-        };
         let Some(oldest) = ring.front() else {
             return (current, Vec::new(), since_seq < current);
         };
@@ -437,5 +448,41 @@ mod tests
         assert_eq!(cur2, 20);
         assert!(snap2);
         assert!(missed2.is_empty());
+    }
+
+    #[test]
+    fn event_log_concurrent_publish_and_catch_up_never_loses_or_reorders_events()
+    {
+        let log = EventLog::new("host-1", 512);
+        let mut handles = Vec::new();
+        for w in 0..4 {
+            let l = log.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..50 {
+                    l.publish(RpcEvent::ThreadDeleted { thread_id: format!("w{w}-{i}") });
+                }
+            }));
+        }
+        let reader = {
+            let l = log.clone();
+            std::thread::spawn(move || {
+                for _ in 0..100 {
+                    let (cur, missed, snap) = l.catch_up(0);
+                    assert!(!snap);
+                    assert_eq!(missed.len() as u64, cur);
+                    for (idx, env) in missed.iter().enumerate() {
+                        assert_eq!(env.event_seq, (idx + 1) as u64);
+                    }
+                }
+            })
+        };
+        for h in handles {
+            h.join().unwrap();
+        }
+        reader.join().unwrap();
+        let (cur, missed, snap) = log.catch_up(0);
+        assert!(!snap);
+        assert_eq!(cur, 200);
+        assert_eq!(missed.len(), 200);
     }
 }

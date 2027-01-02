@@ -178,24 +178,6 @@ impl DaemonEngine
             }
         }
 
-        if let Some(mut active) = active_turn_snapshot {
-            if let Some(slot) = thread.turns.iter_mut().find(|t| t.id == active.id) {
-                if active.parent_turn_id.is_none() {
-                    active.parent_turn_id = slot.parent_turn_id.clone();
-                }
-                if active.branch_info.is_none() {
-                    active.branch_info = slot.branch_info.clone();
-                }
-                *slot = active;
-            } else {
-                thread.turns.push(active);
-            }
-        }
-        sanitize_turns_in_place(&mut thread.turns);
-        if thread.context_usage.is_none() && !thread.turns.is_empty() {
-            thread.context_usage = Some(estimate_thread_context_usage(&thread.turns));
-        }
-
         // Detect if this native session is currently open in another CLI/app (`#1`, `#2`).
         if !owned_live_session {
             if let Some(native_id) = thread.summary.native_session_id.clone() {
@@ -234,7 +216,55 @@ impl DaemonEngine
             map.remove(&thread_id);
         }
 
-        thread.last_event_seq = self.events.current_seq();
+        // Re-overlay the latest live state AFTER all blocking filesystem/lock probes finish,
+        // capturing `snapshot_seq` BEFORE locking `live_threads` so no event published after
+        // the returned snapshot can ever be skipped by clients advancing `last_event_seq` (`#48`).
+        let had_active_at_start = active_turn_snapshot.is_some();
+        let snapshot_seq = self.events.current_seq();
+        let mut final_active_turn: Option<Turn> = None;
+        if let Ok(live) = self.live_threads.lock() {
+            if let Some(st) = live.get(&thread_id) {
+                thread.summary.is_live = st.session.is_some();
+                thread.summary.attention = st.attention.state();
+                thread.summary.pending_interaction = st.attention.pending_interaction();
+                thread.queued_turn_count = st.queue.queued_len();
+                thread.queued_turns = st.queue.queued_previews();
+                if st.last_context_usage.is_some() {
+                    thread.context_usage = st.last_context_usage.clone();
+                }
+                if let Some(active) = &st.active_turn {
+                    thread.summary.active_turn_status = Some(active.status);
+                    final_active_turn = Some(active.clone());
+                } else {
+                    thread.summary.active_turn_status = None;
+                }
+            }
+        }
+        if had_active_at_start && final_active_turn.is_none() {
+            // The active turn finished while `spawn_blocking` ran; reload finalized turns from SQLite.
+            if let Ok(Some(fresh)) = self.storage.get_thread(&thread_id) {
+                thread.turns = fresh.turns;
+            }
+        }
+        if let Some(mut active) = final_active_turn {
+            if let Some(slot) = thread.turns.iter_mut().find(|t| t.id == active.id) {
+                if active.parent_turn_id.is_none() {
+                    active.parent_turn_id = slot.parent_turn_id.clone();
+                }
+                if active.branch_info.is_none() {
+                    active.branch_info = slot.branch_info.clone();
+                }
+                *slot = active;
+            } else {
+                thread.turns.push(active);
+            }
+        }
+        sanitize_turns_in_place(&mut thread.turns);
+        if thread.context_usage.is_none() && !thread.turns.is_empty() {
+            thread.context_usage = Some(estimate_thread_context_usage(&thread.turns));
+        }
+
+        thread.last_event_seq = snapshot_seq;
         Ok(RpcResponse::Thread(Box::new(thread)))
     }
 }

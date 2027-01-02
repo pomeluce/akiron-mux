@@ -22,7 +22,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
-use super::jsonrpc::DEFAULT_RPC_TIMEOUT;
+use super::jsonrpc::SESSION_BOOTSTRAP_RPC_TIMEOUT;
 use super::{redact_driver_error, AgentDriver, BoxFuture, DriverError, DriverEvent, DriverSession, DriverStartRequest};
 
 pub use events::dispatch_pi_record;
@@ -179,6 +179,7 @@ impl PiRpcDriver
             current_turn_id,
             is_streaming,
             is_plan_mode: AtomicBool::new(is_plan_mode),
+            applied_model_thinking: Mutex::new((None, None)),
             events,
             native_session_id: Mutex::new(None),
         }))
@@ -212,7 +213,7 @@ impl AgentDriver for PiRpcDriver
             let session = self.spawn_process(&args, &req.cwd, is_plan, events.clone()).await?;
             let mut cmd = serde_json::Map::new();
             cmd.insert("type".into(), Value::String("get_state".into()));
-            if let Ok(state) = session.command(cmd, DEFAULT_RPC_TIMEOUT).await {
+            if let Ok(state) = session.command(cmd, SESSION_BOOTSTRAP_RPC_TIMEOUT).await {
                 if let Some(sid) = state
                     .get("sessionId")
                     .or_else(|| state.get("sessionFile"))
@@ -258,7 +259,7 @@ impl AgentDriver for PiRpcDriver
             let mut resolved_id = native_session_id;
             let mut cmd = serde_json::Map::new();
             cmd.insert("type".into(), Value::String("get_state".into()));
-            if let Ok(state) = session.command(cmd, DEFAULT_RPC_TIMEOUT).await {
+            if let Ok(state) = session.command(cmd, SESSION_BOOTSTRAP_RPC_TIMEOUT).await {
                 if let Some(sid) = state.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     resolved_id = sid.to_owned();
                 }

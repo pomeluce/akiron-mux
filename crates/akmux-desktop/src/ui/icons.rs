@@ -3,11 +3,12 @@
 
 use std::sync::{Arc, LazyLock};
 
-use akmux_protocol::AgentKind;
+use akmux_protocol::{AgentKind, ApprovalPermissionMode};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::{img, px, rgb, AnyElement, Image, ImageFormat, IntoElement, Styled};
 
+use crate::i18n::Language;
 use crate::theme::NeutralPalette;
 
 static ANTIGRAVITY_ICON_PNG: LazyLock<Arc<Image>> =
@@ -37,4 +38,19 @@ pub fn agent_icon(agent: AgentKind, size_px: f32, p: NeutralPalette) -> AnyEleme
 pub fn lucide(name: IconName, size_px: f32, color: u32) -> AnyElement
 {
     Icon::new(name).size(px(size_px)).text_color(rgb(color)).flex_shrink_0().into_any_element()
+}
+
+/// Shared icon + short localized label for an `ApprovalPermissionMode` pill (`C4`).
+pub fn permission_mode_badge(mode: ApprovalPermissionMode, lang: Language) -> (IconName, &'static str)
+{
+    match (mode, lang) {
+        (ApprovalPermissionMode::Plan, Language::ZhCn) => (IconName::Eye, "规划"),
+        (ApprovalPermissionMode::Plan, Language::English) => (IconName::Eye, "Plan"),
+        (ApprovalPermissionMode::Ask, Language::ZhCn) => (IconName::Shield, "按需审批"),
+        (ApprovalPermissionMode::Ask, Language::English) => (IconName::Shield, "Ask"),
+        (ApprovalPermissionMode::AutoEdit, Language::ZhCn) => (IconName::FilePen, "自动"),
+        (ApprovalPermissionMode::AutoEdit, Language::English) => (IconName::FilePen, "Auto"),
+        (ApprovalPermissionMode::FullAccess, Language::ZhCn) => (IconName::ShieldAlert, "完全访问"),
+        (ApprovalPermissionMode::FullAccess, Language::English) => (IconName::ShieldAlert, "Full access"),
+    }
 }

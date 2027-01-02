@@ -156,26 +156,51 @@ impl WorkspaceState
     {
         let _ = self.refresh_workspace_dir(None);
         let prev_mode = self.files_markdown_source_mode;
+        let prev_visual = self
+            .workspace_file_preview
+            .as_ref()
+            .and_then(|p| (!p.rendered_pages.is_empty()).then(|| (p.rel_path.clone(), p.size_bytes, p.rendered_pages.clone(), p.total_pages, p.renderer_engine.clone())));
         let open_target = self.workspace_file_preview.as_ref().map(|p| (p.is_external, p.rel_path.clone(), p.full_path.clone()));
         if let Some((is_ext, rel, full)) = open_target {
+            let mut refreshed = None;
+            let mut deleted = false;
             if is_ext {
                 if let Some(path) = full.or(Some(rel)) {
                     if let Some(client) = self.active_client() {
-                        if let Ok(RpcResponse::WorkspaceFilePreview(preview)) = client.call(RpcRequest::ReadHostFile { path, max_bytes: None }) {
-                            self.workspace_file_preview = Some(*preview);
+                        match client.call(RpcRequest::ReadHostFile { path, max_bytes: None }) {
+                            Ok(RpcResponse::WorkspaceFilePreview(preview)) => refreshed = Some(*preview),
+                            Err(err) if err.code == RpcErrorCode::NotFound => deleted = true,
+                            _ => {}
                         }
                     }
                 }
             } else if let Some(cwd) = self.active_cwd() {
                 if let Some(client) = self.active_client() {
-                    if let Ok(RpcResponse::WorkspaceFilePreview(preview)) = client.call(RpcRequest::ReadWorkspaceFile(ReadWorkspaceFileParams {
+                    match client.call(RpcRequest::ReadWorkspaceFile(ReadWorkspaceFileParams {
                         cwd,
                         rel_path: rel,
                         max_bytes: None,
                     })) {
-                        self.workspace_file_preview = Some(*preview);
+                        Ok(RpcResponse::WorkspaceFilePreview(preview)) => refreshed = Some(*preview),
+                        Err(err) if err.code == RpcErrorCode::NotFound => deleted = true,
+                        _ => {}
                     }
                 }
+            }
+            if deleted {
+                self.workspace_file_preview = None;
+            } else if let Some(mut preview) = refreshed {
+                if preview.rendered_pages.is_empty() {
+                    if let Some((prev_rel, prev_size, pages, total, engine)) = prev_visual {
+                        if preview.rel_path == prev_rel && preview.size_bytes == prev_size {
+                            preview.rendered_pages = pages;
+                            preview.total_pages = total;
+                            preview.renderer_engine = engine;
+                            preview.base64_data = None;
+                        }
+                    }
+                }
+                self.workspace_file_preview = Some(preview);
             }
             self.files_markdown_source_mode = prev_mode;
         }

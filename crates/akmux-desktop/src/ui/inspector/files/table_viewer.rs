@@ -3,6 +3,7 @@
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::office_primitives::excel_col_letter;
 use crate::i18n::Language;
 use crate::theme::NeutralPalette;
 
@@ -93,20 +94,6 @@ fn looks_numeric(s: &str) -> bool
 {
     let t = s.trim().trim_start_matches(['$', '€', '¥', '£', '+', '-']).trim_end_matches('%').replace(',', "");
     !t.is_empty() && t.parse::<f64>().is_ok()
-}
-
-/// Converts 0-based column index to Excel column letters (`0 -> A`, `25 -> Z`, `26 -> AA`).
-fn excel_col_letter(mut idx: usize) -> String
-{
-    let mut chars = Vec::new();
-    loop {
-        chars.push((b'A' + (idx % 26) as u8) as char);
-        if idx < 26 {
-            break;
-        }
-        idx = idx / 26 - 1;
-    }
-    chars.into_iter().rev().collect()
 }
 
 pub(super) fn render_styled_data_table(rows: &[Vec<String>], p: NeutralPalette, lang: Language) -> AnyElement

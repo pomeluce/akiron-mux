@@ -209,6 +209,7 @@ impl AkironMuxApp
         };
         self.host_dispatch.thread_sync_in_flight = true;
         self.state.active_thread_needs_refresh = false;
+        let expected_gen = self.state.active_thread_mutation_gen;
         let tid = thread_id.to_owned();
         cx.spawn(async move |this, cx| {
             let tid_rpc = tid.clone();
@@ -226,7 +227,7 @@ impl AkironMuxApp
                         || app.state.pending_scroll_to_bottom
                         || app.scroll_to_bottom_settle_frames > 0
                         || app.pending_scroll_restore.is_some_and(|s| s.pinned_to_bottom);
-                    if app.state.merge_background_thread_refresh(*thread, pinned) {
+                    if app.state.merge_background_thread_refresh_if_fresh(*thread, pinned, expected_gen) {
                         if app.state.pending_scroll_to_bottom {
                             app.pending_scroll_restore = None;
                         }

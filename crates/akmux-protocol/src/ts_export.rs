@@ -449,7 +449,8 @@ export type RpcEvent =
   | {{ kind: "thread_usage_updated"; thread_id: string; usage: ThreadContextUsage }}
   | {{ kind: "antigravity_model_config_updated"; config: AntigravityGlobalModelConfig }}
   | {{ kind: "terminal_output"; session_id: string; data_base64: string }}
-  | {{ kind: "terminal_exited"; session_id: string; exit_code?: number | null }};
+  | {{ kind: "terminal_exited"; session_id: string; exit_code?: number | null }}
+  | {{ kind: "workspace_files_changed"; cwd: string }};
 
 export interface RpcEventEnvelope {{
   event_seq: number;

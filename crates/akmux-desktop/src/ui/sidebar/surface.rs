@@ -9,7 +9,7 @@ use gpui_kit::{rgb, rgba, Rgba};
 use crate::theme::NeutralPalette;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SidebarSurface
+pub(in crate::ui) struct SidebarSurface
 {
     pub hover_bg: Rgba,
     pub active_bg: Rgba,
@@ -27,7 +27,7 @@ pub(super) struct SidebarSurface
 
 impl SidebarSurface
 {
-    pub(super) fn resolve(p: NeutralPalette, translucent: bool) -> Self
+    pub(in crate::ui) fn resolve(p: NeutralPalette, translucent: bool) -> Self
     {
         if !translucent {
             return Self {

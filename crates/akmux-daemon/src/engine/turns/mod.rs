@@ -252,7 +252,16 @@ pub(super) fn finalize_turn_items(turn: &mut Turn, status: TurnStatus, error: Op
                 *item_status = target_status;
                 updated.push(item.clone());
             }
-            CanonicalTimelineItem::UserQuestionRequest { resolution, .. } if resolution.is_none() && matches!(status, TurnStatus::Cancelled | TurnStatus::Failed) => {
+            CanonicalTimelineItem::ApprovalRequest { resolution, .. } if resolution.is_none() => {
+                *resolution = Some(ApprovalResolution {
+                    option_id: if status == TurnStatus::Completed { "allow_once".into() } else { "cancel".into() },
+                    resolved_at: now_rfc3339(),
+                    resolved_by: Some("system".into()),
+                    note: None,
+                });
+                updated.push(item.clone());
+            }
+            CanonicalTimelineItem::UserQuestionRequest { resolution, .. } if resolution.is_none() => {
                 *resolution = Some(QuestionResolution {
                     answers: Vec::new(),
                     cancelled: true,

@@ -15,6 +15,7 @@ use crate::drivers::DriverEvent;
 pub struct PendingPermissionEntry
 {
     pub rpc_id: RpcId,
+    pub tool_call_id: Option<String>,
     pub tool_name: String,
     pub tool_kind: String,
     pub command_line: String,

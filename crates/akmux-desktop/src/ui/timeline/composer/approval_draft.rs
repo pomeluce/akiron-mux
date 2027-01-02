@@ -191,6 +191,29 @@ impl AkironMuxApp
         }
         false
     }
+
+    /// Dismisses the floating approval card safely: sends the Deny option if the request is still
+    /// live on the daemon, or automatically reconciles & closes if it was already resolved (`#48`).
+    pub(in crate::ui) fn dismiss_approval_card(&mut self, cx: &mut Context<Self>)
+    {
+        let Some((tid, apr)) = self
+            .state
+            .active_thread
+            .as_ref()
+            .and_then(|t| find_pending_approval_request(&t.turns).map(|a| (t.summary.id.clone(), a)))
+        else {
+            return;
+        };
+        let opts = effective_approval_options(&apr.options, self.state.language);
+        let deny_opt_id = opts
+            .iter()
+            .find(|o| matches!(o.kind, ApprovalOptionKind::DenyOnce | ApprovalOptionKind::DenyAlways))
+            .map(|o| o.option_id.clone())
+            .unwrap_or_else(|| "decline".into());
+        let _ = self.state.respond_approval(&tid, &apr.approval_id, deny_opt_id);
+        self.approval_card_draft.clear();
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

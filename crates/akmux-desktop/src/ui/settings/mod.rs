@@ -39,6 +39,7 @@ use crate::i18n::{self, Language};
 use crate::state::SettingsSection;
 use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
+use crate::ui::sidebar::surface::SidebarSurface;
 use crate::ui::window_chrome::{render_window_controls, translucent_sidebar_bg, uses_custom_window_controls, window_drag_spacer};
 use crate::ui::{ActiveOverlay, AkironMuxApp};
 
@@ -65,9 +66,11 @@ impl AkironMuxApp
         let search_q = self.settings_search_input.read(cx).value().trim().to_owned();
         let search_active = !search_q.is_empty();
         let search_hits = if search_active { search_settings_items(&search_q) } else { Vec::new() };
-        let nav_bg = translucent_sidebar_bg(p, self.state.preferences.translucent_sidebar, self.state.preferences.windows_backdrop_material);
+        let translucent = self.state.preferences.translucent_sidebar;
+        let sb = SidebarSurface::resolve(p, translucent);
+        let nav_bg = translucent_sidebar_bg(p, translucent, self.state.preferences.windows_backdrop_material);
 
-        // Left 232px Settings Navigation with top `← Back to app` + ChatGPT-style Global Settings Search (`#3`, `#9`, `#11`)
+        // Left 232px Settings Navigation with top `← Back to app` + ChatGPT-style Global Settings Search (`#3`, `#9`, `#11`, `#45`)
         let mut nav = div()
             .w(px(232.))
             .h_full()
@@ -76,7 +79,7 @@ impl AkironMuxApp
             .when(cfg!(target_os = "macos"), |el| el.pt(px(40.)))
             .bg(nav_bg)
             .border_r_1()
-            .border_color(rgb(p.border))
+            .border_color(sb.divider)
             .flex()
             .flex_col()
             .gap_1()
@@ -97,13 +100,13 @@ impl AkironMuxApp
                             .rounded_lg()
                             .cursor_pointer()
                             .bg(rgba(0x00000000))
-                            .hover(|s| s.bg(rgb(p.hover_bg)).text_color(rgb(p.text_primary)))
+                            .hover(move |s| s.bg(sb.hover_bg).text_color(rgb(p.text_primary)))
                             .flex()
                             .items_center()
                             .gap_2()
                             .text_sm()
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(rgb(p.text_secondary))
+                            .text_color(sb.text_secondary)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.return_to_workspace_preserving_scroll(cx);
                             }))
@@ -121,9 +124,9 @@ impl AkironMuxApp
                     .h_8()
                     .px_2()
                     .rounded_lg()
-                    .bg(rgb(p.card_bg))
+                    .bg(sb.host_pill_bg)
                     .border_1()
-                    .border_color(rgb(p.border_strong))
+                    .border_color(sb.host_pill_border)
                     .flex()
                     .items_center()
                     .gap_1p5()
@@ -136,7 +139,7 @@ impl AkironMuxApp
                                 .p_0p5()
                                 .rounded_sm()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgb(p.hover_bg)))
+                                .hover(move |s| s.bg(sb.icon_hover_bg))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.settings_search_input.update(cx, |i, cx| i.set_value("", window, cx));
                                     cx.notify();
@@ -159,15 +162,17 @@ impl AkironMuxApp
                     .px_2p5()
                     .rounded_lg()
                     .cursor_pointer()
-                    .bg(if active { rgb(p.active_bg) } else { rgba(0x00000000) })
-                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                    .border_1()
+                    .border_color(if active { sb.active_border } else { rgba(0x00000000) })
+                    .bg(if active { sb.active_bg } else { rgba(0x00000000) })
+                    .hover(move |s| s.bg(if active { sb.active_bg } else { sb.hover_bg }))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .text_sm()
                     .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                    .text_color(if active || search_active { rgb(p.text_primary) } else { rgb(p.text_secondary) })
+                    .text_color(if active || search_active { rgb(p.text_primary) } else { sb.text_secondary })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.active_overlay = ActiveOverlay::None;
                         this.shortcut_capturing = false;
@@ -187,12 +192,17 @@ impl AkironMuxApp
                     .when(search_active, |el| {
                         el.child(
                             div()
+                                .h(px(19.))
                                 .px_1p5()
-                                .py_0p5()
                                 .rounded_full()
-                                .bg(rgb(p.active_bg))
+                                .bg(sb.pill_bg)
+                                .border_1()
+                                .border_color(sb.pill_border)
+                                .flex()
+                                .items_center()
                                 .text_size(px(10.5))
-                                .text_color(rgb(p.text_secondary))
+                                .line_height(px(15.))
+                                .text_color(sb.pill_text)
                                 .child(match_count.to_string()),
                         )
                     }),

@@ -63,16 +63,25 @@ impl HostTerminalSession
         let cols = cols.clamp(MIN_COLS, MAX_COLS);
         let rows = rows.clamp(MIN_ROWS, MAX_ROWS);
         #[cfg(unix)]
-        if let Some(fd) = self.master_fd {
-            let ws = libc::winsize {
-                ws_row: rows as libc::c_ushort,
-                ws_col: cols as libc::c_ushort,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
+        {
+            // Hold `self.writer` across `ioctl` so `terminate()` cannot close `master_fd` concurrently (`D3`).
+            let Ok(writer_guard) = self.writer.lock() else {
+                return;
             };
-            unsafe {
-                #[allow(clippy::useless_conversion)]
-                let _ = libc::ioctl(fd, libc::TIOCSWINSZ.into(), &ws);
+            if writer_guard.is_none() || self.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(fd) = self.master_fd {
+                let ws = libc::winsize {
+                    ws_row: rows as libc::c_ushort,
+                    ws_col: cols as libc::c_ushort,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                };
+                unsafe {
+                    #[allow(clippy::useless_conversion)]
+                    let _ = libc::ioctl(fd, libc::TIOCSWINSZ.into(), &ws);
+                }
             }
         }
         #[cfg(not(unix))]

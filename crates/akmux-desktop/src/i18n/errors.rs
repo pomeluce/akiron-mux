@@ -272,6 +272,27 @@ fn classify_known_error_text(raw: &str, lang: Language) -> Option<String>
             "Network connection failed or service unreachable. Check network/proxy settings.",
         );
     }
+    if lower.contains("already resolved or unknown") || (lower.contains("approval") && (lower.contains("expired") || lower.contains("conflict"))) {
+        return hit("该审批请求已过期或已处理，已同步最新状态。", "Approval request already expired or resolved.");
+    }
+    if lower.contains("session busy") || lower.contains("already has an active turn") || lower.contains("prompt already in progress") {
+        return hit(
+            "当前会话仍有进行中的任务，请等待完成或点击停止后重试。",
+            "Session still has an active turn. Wait for it to finish or stop it first.",
+        );
+    }
+    if lower.contains("exited before responding") || lower.contains("closed stdout unexpectedly") || lower.contains("terminated before response") {
+        return hit(
+            "后台 Agent 进程意外退出，请重试以自动恢复会话。",
+            "Background Agent process exited unexpectedly. Retry to resume the session.",
+        );
+    }
+    if lower.contains("agent protocol error") {
+        return hit(
+            "Agent 协议响应异常，会话已重置，请重新发送消息。",
+            "Agent protocol error; session has been reset. Please resend your message.",
+        );
+    }
     if lower.contains("timed out") || lower.contains("timeout") {
         return hit("操作超时，请稍后重试。", "Operation timed out. Please try again.");
     }

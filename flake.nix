@@ -267,9 +267,7 @@
           linuxChromiumRpath = pkgs.lib.makeLibraryPath linuxChromiumRuntimeLibs;
           linuxElfInterpreter = pkgs.stdenv.cc.bintools.dynamicLinker;
 
-          buildInputs = [
-            pkgs.sqlite
-          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxBuildInputs;
 
           linuxHybridEglHook = ''
             if [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] &&
@@ -375,7 +373,6 @@
               pkgs.makeWrapper
             ];
             nativeCheckInputs = [ pkgs.git ];
-            buildInputs = [ pkgs.sqlite ];
             cargoBuildFlags = [
               "-p"
               "akmux-daemon"

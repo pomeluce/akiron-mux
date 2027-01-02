@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::flow_parse::Direction;
 use super::flowchart::{FlowEdge, FlowNode, NodeShape};
 use super::{escape_xml, measure_text_px, SvgTheme};
 
@@ -50,12 +51,15 @@ pub(super) fn draw_edges(
     pos: &[(f32, f32)],
     sizes: &[(f32, f32)],
     layer: &[usize],
-    horizontal: bool,
+    back_edges: &[(usize, usize)],
+    dir: Direction,
     total_w: f32,
     total_h: f32,
     theme: SvgTheme,
 )
 {
+    let horizontal = matches!(dir, Direction::Lr | Direction::Rl);
+    let reversed = matches!(dir, Direction::Rl | Direction::Bt);
     let mut back_idx = 0usize;
     for e in edges {
         let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
@@ -79,7 +83,7 @@ pub(super) fn draw_edges(
         };
 
         let is_self = u == v;
-        let is_back = !is_self && ((horizontal && ux > vx) || (!horizontal && uy > vy));
+        let is_back = !is_self && back_edges.contains(&(u, v));
         let layer_span = layer[u].abs_diff(layer[v]);
 
         let (path_d, lx, ly) = if is_self {
@@ -116,7 +120,11 @@ pub(super) fn draw_edges(
                 )
             }
         } else if horizontal {
-            let (sx, sy, ex, ey) = (ux + uw, uy + uh * 0.5, vx, vy + vh * 0.5);
+            let (sx, sy, ex, ey) = if reversed {
+                (ux, uy + uh * 0.5, vx + vw, vy + vh * 0.5)
+            } else {
+                (ux + uw, uy + uh * 0.5, vx, vy + vh * 0.5)
+            };
             let dx = (ex - sx) * 0.45;
             let bow = if layer_span > 1 && (sy - ey).abs() < 26.0 { -28.0 } else { 0.0 };
             let c1x = sx + dx;
@@ -127,7 +135,11 @@ pub(super) fn draw_edges(
             let mid_y = 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ey;
             (format!("M {sx:.1} {sy:.1} C {c1x:.1} {c1y:.1}, {c2x:.1} {c2y:.1}, {ex:.1} {ey:.1}"), mid_x, mid_y)
         } else {
-            let (sx, sy, ex, ey) = (ux + uw * 0.5, uy + uh, vx + vw * 0.5, vy);
+            let (sx, sy, ex, ey) = if reversed {
+                (ux + uw * 0.5, uy, vx + vw * 0.5, vy + vh)
+            } else {
+                (ux + uw * 0.5, uy + uh, vx + vw * 0.5, vy)
+            };
             let dy = (ey - sy) * 0.45;
             let bow = if layer_span > 1 && (sx - ex).abs() < 26.0 { 32.0 } else { 0.0 };
             let c1x = sx + bow;

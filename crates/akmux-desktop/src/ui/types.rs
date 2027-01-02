@@ -197,6 +197,8 @@ pub struct AkironMuxApp
     pub(in crate::ui) browser_hover_in_flight: bool,
     pub(in crate::ui) browser_hover_pending_pt: Option<(f64, f64)>,
     pub(in crate::ui) browser_hover_seq: u64,
+    pub(in crate::ui) browser_input_queue: std::collections::VecDeque<BrowserInputEvent>,
+    pub(in crate::ui) browser_input_in_flight: bool,
     pub(in crate::ui) last_synced_patch: String,
     pub(in crate::ui) last_diff_selected_file: Option<String>,
 
@@ -205,12 +207,17 @@ pub struct AkironMuxApp
     pub(in crate::ui) cached_cef_shm_seq: u64,
     pub(in crate::ui) cached_browser_frame_sig: (usize, u64),
     pub(in crate::ui) cached_browser_render_image: Option<Arc<RenderImage>>,
+    pub(in crate::ui) cached_file_identity: String,
     pub(in crate::ui) cached_file_preview_key: String,
     pub(in crate::ui) cached_file_image: Option<Arc<Image>>,
     pub(in crate::ui) cached_file_doc_pages: Vec<CachedDocPage>,
+    pub(in crate::ui) cached_doc_media: HashMap<String, Arc<Image>>,
     pub(in crate::ui) file_preview_loading_path: Option<String>,
+    pub(in crate::ui) file_preview_load_seq: u64,
+    pub(in crate::ui) quota_refresh_seq: u64,
     pub(in crate::ui) file_image_zoom: f32,
     pub(in crate::ui) file_xlsx_sheet_idx: usize,
+    pub(in crate::ui) file_sheet_selected_cell: Option<(u32, u16)>,
 
     // Scheduled Tasks dashboard & Create/Edit modal (`#6`, `C4`)
     pub(in crate::ui) automations_search_input: Entity<InputState>,

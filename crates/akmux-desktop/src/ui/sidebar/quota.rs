@@ -74,6 +74,8 @@ impl AkironMuxApp
             return;
         };
         let host_id = self.state.active_host_id.clone();
+        self.quota_refresh_seq = self.quota_refresh_seq.wrapping_add(1);
+        let req_seq = self.quota_refresh_seq;
         self.state.official_quota.loading = true;
         self.state.official_quota.fetched_host_id = Some(host_id.clone());
         self.state.official_quota.last_fetched_at = Some(Instant::now());
@@ -83,11 +85,17 @@ impl AkironMuxApp
                 .spawn(async move { client.call(RpcRequest::QueryOfficialQuotas { force_refresh }) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if this.state.active_host_id == host_id {
+                if this.state.active_host_id == host_id && this.quota_refresh_seq == req_seq {
                     this.state.official_quota.loading = false;
-                    this.state.official_quota.last_fetched_at = Some(Instant::now());
-                    if let Ok(RpcResponse::OfficialQuotas(list)) = res {
-                        this.state.official_quota.quotas = list;
+                    match res {
+                        Ok(RpcResponse::OfficialQuotas(list)) => {
+                            this.state.official_quota.quotas = list;
+                            this.state.official_quota.last_fetched_at = Some(Instant::now());
+                        }
+                        _ => {
+                            // Allow retry sooner after a transient RPC error instead of waiting a full refresh cycle (`L8`).
+                            this.state.official_quota.last_fetched_at = Instant::now().checked_sub(Duration::from_secs(35));
+                        }
                     }
                     cx.notify();
                 }
@@ -130,7 +138,7 @@ impl AkironMuxApp
                 .gap_1p5()
                 .child(
                     div()
-                        .h(px(18.))
+                        .h(px(19.))
                         .px_1p5()
                         .rounded_full()
                         .bg(rgba((col << 8) | if p.is_dark { 0x22 } else { 0x16 }))
@@ -141,7 +149,8 @@ impl AkironMuxApp
                         .child(
                             div()
                                 .text_size(px(10.5))
-                                .line_height(px(11.5))
+                                .line_height(px(15.))
+                                .mb(px(1.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(col))
                                 .child(format!("{pct}%")),

@@ -1,8 +1,9 @@
 //! AkironMux v3 GPUI Desktop Client (`akmux`).
 //!
-//! Architectural invariant: `akmux-desktop` depends ONLY on `akmux-protocol`
-//! (plus `gpui-kit` when the `gui` feature is enabled), never directly on
-//! `akmux-config` or `akmux-daemon`.
+//! Architectural invariant: `akmux-desktop` communicates with host daemons solely
+//! through `akmux-protocol` (using `akmux-config` only for local credential vault
+//! and WSL discovery helpers, plus `gpui-kit` when the `gui` feature is enabled),
+//! and never depends on `akmux-daemon`.
 
 pub mod browser_viewport;
 pub mod client;

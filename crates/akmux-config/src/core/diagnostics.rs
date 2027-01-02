@@ -142,6 +142,16 @@ fn is_sensitive_json_key(key: &str) -> bool
         || lower.ends_with("_secret")
 }
 
+fn mask_all_leaf_values(value: &Value) -> Value
+{
+    match value {
+        Value::String(s) if !s.is_empty() => Value::String(mask_secret(s).to_owned()),
+        Value::Array(items) => Value::Array(items.iter().map(mask_all_leaf_values).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (redact_text(k), mask_all_leaf_values(v))).collect()),
+        other => other.clone(),
+    }
+}
+
 fn redact_json_value(value: &Value, primary_home: Option<&Path>, fallback_home: Option<&Path>) -> Value
 {
     match value {
@@ -156,10 +166,7 @@ fn redact_json_value(value: &Value, primary_home: Option<&Path>, fallback_home: 
                 .map(|(k, v)| {
                     let clean_key = redact_user_segments_in_text(&redact_text(k));
                     let clean_val = if is_sensitive_json_key(k) {
-                        match v {
-                            Value::String(s) if !s.is_empty() => Value::String(mask_secret(s).to_owned()),
-                            _ => redact_json_value(v, primary_home, fallback_home),
-                        }
+                        mask_all_leaf_values(v)
                     } else {
                         redact_json_value(v, primary_home, fallback_home)
                     };

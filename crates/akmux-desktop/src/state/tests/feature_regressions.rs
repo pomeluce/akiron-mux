@@ -263,11 +263,11 @@ fn v33_marketplaces_plugins_dev_pack_and_thread_cache_work()
 
     // 1. Plugins hub & marketplace CRUD + independent Plugin/MCP/Skill catalogs + targeted Skill install (#3, #7, #8, #10)
     state.open_settings(Some(SettingsSection::Plugins));
-    assert_eq!(state.marketplaces.len(), 3);
+    assert_eq!(state.marketplaces.len(), 6);
     let added = state
         .add_marketplace("Custom Skills".into(), MarketplaceKind::Skill, "https://github.com/acme/skills".into())
         .unwrap();
-    assert_eq!(added.len(), 4);
+    assert_eq!(added.len(), 7);
 
     let plug_catalog = state.refresh_marketplace_catalog(MarketplaceKind::Plugin).unwrap();
     assert!(!plug_catalog.is_empty());

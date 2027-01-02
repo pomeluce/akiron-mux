@@ -116,7 +116,13 @@ unsafe extern "C" fn ls_on_before_close(self_: *mut cef_life_span_handler_t, _br
     }
     let ls = unsafe { &*(self_ as *const AkLifeSpanHandler) };
     if ls.is_chrome_window {
-        ls.state.open_chrome_windows.fetch_sub(1, Ordering::SeqCst);
+        let mut cur = ls.state.open_chrome_windows.load(Ordering::SeqCst);
+        while cur > 0 {
+            match ls.state.open_chrome_windows.compare_exchange_weak(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(next) => cur = next,
+            }
+        }
     }
     if let Ok(mut tabs) = ls.state.tabs.lock() {
         if let Some(removed) = tabs.remove(&ls.tab_id) {

@@ -178,6 +178,9 @@ pub fn find_pending_approval_request(turns: &[Turn]) -> Option<PendingApprovalVi
     let mut first: Option<PendingApprovalView> = None;
     let mut count = 0usize;
     for turn in turns {
+        if !matches!(turn.status, TurnStatus::Running | TurnStatus::WaitingApproval) {
+            continue;
+        }
         for item in &turn.items {
             if let CanonicalTimelineItem::ApprovalRequest {
                 approval_id,
@@ -241,6 +244,9 @@ pub fn wrap_long_unbroken_lines(text: &str, max_col: usize) -> String
 pub fn find_pending_question_request(turns: &[Turn]) -> Option<(String, String, Vec<UserQuestionItem>)>
 {
     for turn in turns.iter().rev() {
+        if !matches!(turn.status, TurnStatus::Running | TurnStatus::WaitingApproval) {
+            continue;
+        }
         for item in turn.items.iter().rev() {
             if let CanonicalTimelineItem::UserQuestionRequest {
                 question_request_id,

@@ -28,7 +28,7 @@ impl AkironMuxApp
         let viewport_label = match ws.browser_default_viewport {
             BrowserViewportPreset::Auto => i18n::text(lang, "browser.vp_auto"),
             BrowserViewportPreset::Desktop => "Desktop 1280×800",
-            BrowserViewportPreset::Tablet => "Tablet 768×1024",
+            BrowserViewportPreset::Tablet => "Tablet 820×1180",
             BrowserViewportPreset::Mobile => "Mobile 390×844",
         };
 

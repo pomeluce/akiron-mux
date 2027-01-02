@@ -2,13 +2,15 @@
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use akmux_protocol::*;
 
 use super::framed_rpc::FramedRpcConnection;
 use super::HostClient;
+
+const BRIDGE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Stdio-bridged Host adapter used for **WSL Hosts** (`wsl.exe -d <distro> --exec ...`)
 /// and **SSH Tunnels** (`ssh <host> akmuxd bridge-stdio`).
@@ -21,7 +23,12 @@ pub struct StdioBridgeHostAdapter
 
 impl StdioBridgeHostAdapter
 {
-    pub fn spawn(program: &str, args: &[String], mut info: HostInfo) -> Result<Self, RpcError>
+    pub fn spawn(program: &str, args: &[String], info: HostInfo) -> Result<Self, RpcError>
+    {
+        Self::spawn_with_timeout(program, args, info, BRIDGE_HANDSHAKE_TIMEOUT)
+    }
+
+    pub(super) fn spawn_with_timeout(program: &str, args: &[String], mut info: HostInfo, handshake_timeout: Duration) -> Result<Self, RpcError>
     {
         let mut cmd = Command::new(program);
         super::configure_background_command(&mut cmd);
@@ -63,16 +70,56 @@ impl StdioBridgeHostAdapter
             stderr_buf.lock().ok().map(|b| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default()
         };
 
-        let mut magic = [0u8; 8];
-        if let Err(e) = stdout.read_exact(&mut magic) {
-            let stderr_msg = collect_stderr(&mut child);
-            let detail = if stderr_msg.is_empty() {
-                format!("bridge handshake failed: {e}")
-            } else {
-                format!("bridge handshake failed: {e} ({stderr_msg})")
-            };
-            return Err(RpcError::new(RpcErrorCode::Internal, detail));
-        }
+        let (hs_tx, hs_rx) = mpsc::sync_channel(1);
+        let hs_join = std::thread::Builder::new()
+            .name("akmux-bridge-handshake".into())
+            .spawn(move || {
+                let mut magic = [0u8; 8];
+                let res = stdout.read_exact(&mut magic).map(|()| magic);
+                let _ = hs_tx.send((stdout, res));
+            })
+            .map_err(|e| {
+                let _ = collect_stderr(&mut child);
+                RpcError::new(RpcErrorCode::Internal, format!("failed to spawn bridge handshake thread: {e}"))
+            })?;
+
+        let (stdout, magic) = match hs_rx.recv_timeout(handshake_timeout) {
+            Ok((stdout, Ok(magic))) => {
+                let _ = hs_join.join();
+                (stdout, magic)
+            }
+            Ok((_, Err(e))) => {
+                let stderr_msg = collect_stderr(&mut child);
+                let _ = hs_join.join();
+                let detail = if stderr_msg.is_empty() {
+                    format!("bridge handshake failed: {e}")
+                } else {
+                    format!("bridge handshake failed: {e} ({stderr_msg})")
+                };
+                return Err(RpcError::new(RpcErrorCode::Internal, detail));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let stderr_msg = collect_stderr(&mut child);
+                let _ = hs_join.join();
+                let secs = handshake_timeout.as_secs_f32();
+                let detail = if stderr_msg.is_empty() {
+                    format!("bridge handshake timed out after {secs:.1}s")
+                } else {
+                    format!("bridge handshake timed out after {secs:.1}s ({stderr_msg})")
+                };
+                return Err(RpcError::new(RpcErrorCode::Timeout, detail));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let stderr_msg = collect_stderr(&mut child);
+                let _ = hs_join.join();
+                let detail = if stderr_msg.is_empty() {
+                    "bridge handshake channel closed unexpectedly".to_owned()
+                } else {
+                    format!("bridge handshake channel closed unexpectedly ({stderr_msg})")
+                };
+                return Err(RpcError::new(RpcErrorCode::Internal, detail));
+            }
+        };
         if &magic != BRIDGE_MAGIC {
             let stderr_msg = collect_stderr(&mut child);
             let detail = if stderr_msg.is_empty() {
@@ -140,6 +187,8 @@ pub fn build_ssh_bridge_args(target: &str, remote_bin: Option<&str>) -> Vec<Stri
         "-T".into(),
         "-o".into(),
         "BatchMode=yes".into(),
+        "-o".into(),
+        "ConnectTimeout=10".into(),
         "-o".into(),
         "ServerAliveInterval=15".into(),
         "-o".into(),

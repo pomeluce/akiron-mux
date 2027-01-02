@@ -229,11 +229,35 @@ impl AkironMuxApp
                                 )
                             }),
                     )
-                    .child(div().flex_shrink_0().text_size(px(10.5)).text_color(rgb(p.text_secondary)).child(i18n::pick(
-                        lang,
-                        "↑↓ 选择 · Enter 确认",
-                        "↑↓ Select · Enter Confirm",
-                    ))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(p.text_secondary))
+                                    .child(i18n::pick(lang, "↑↓ 选择 · Enter 确认", "↑↓ Select · Enter Confirm")),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("apr-btn-dismiss-{}", apr.approval_id)))
+                                    .w(px(22.))
+                                    .h(px(22.))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.hover_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dismiss_approval_card(cx);
+                                    }))
+                                    .child(lucide(IconName::X, 12., p.text_secondary)),
+                            ),
+                    ),
             )
             .child(
                 div()

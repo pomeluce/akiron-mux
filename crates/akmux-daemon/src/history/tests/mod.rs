@@ -325,3 +325,51 @@ fn parses_compaction_markers_without_duplicates_across_all_three_agents()
     );
     assert_eq!(scanner.resolve_native_source_path(AgentKind::Antigravity, "conv-compact"), Some(agy_log));
 }
+
+#[test]
+fn scan_pi_skips_unchanged_sessions_without_pruning_and_reindexes_on_change()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let pi_home = dir.path().join("pi");
+    let sessions_dir = pi_home.join("sessions");
+    fs::create_dir_all(&sessions_dir).unwrap();
+    let pi_file = sessions_dir.join("pi-fastpath.jsonl");
+    let initial = concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"pi-fp-1\",\"timestamp\":\"2026-12-28T00:00:00Z\",\"cwd\":\"/tmp/proj\"}\n",
+        "{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-12-28T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":\"First question\"}}\n",
+    );
+    fs::write(&pi_file, initial).unwrap();
+
+    let storage = DaemonStorage::open(&dir.path().join("daemon.sqlite")).unwrap();
+    let scanner = NativeHistoryScanner::new(
+        "local",
+        dir.path().join("general").to_string_lossy().into_owned(),
+        NativeHistoryRoots {
+            codex_home: dir.path().join("codex"),
+            agy_home: dir.path().join("agy"),
+            pi_home,
+        },
+    );
+    let only_pi: BTreeSet<AgentKind> = [AgentKind::Pi].into_iter().collect();
+
+    let r1 = scanner.scan_for_agents(&storage, &only_pi).unwrap();
+    assert_eq!(r1.scanned_files, 1);
+    assert_eq!(r1.skipped_unchanged, 0);
+    let threads1 = storage.list_threads(false).unwrap();
+    assert_eq!(threads1.len(), 1);
+    assert_eq!(threads1[0].title, "First question");
+
+    let r2 = scanner.scan_for_agents(&storage, &only_pi).unwrap();
+    assert_eq!(r2.scanned_files, 1);
+    assert_eq!(r2.skipped_unchanged, 1);
+    assert_eq!(storage.list_threads(false).unwrap().len(), 1, "unchanged Pi session must not be pruned");
+
+    let updated = format!("{initial}{{\"type\":\"session_info\",\"id\":\"si1\",\"parentId\":\"m1\",\"timestamp\":\"2026-12-28T00:01:00Z\",\"name\":\"Renamed Pi Session\"}}\n");
+    fs::write(&pi_file, updated).unwrap();
+    let r3 = scanner.scan_for_agents(&storage, &only_pi).unwrap();
+    assert_eq!(r3.scanned_files, 1);
+    assert_eq!(r3.skipped_unchanged, 0);
+    let threads3 = storage.list_threads(false).unwrap();
+    assert_eq!(threads3.len(), 1);
+    assert_eq!(threads3[0].title, "Renamed Pi Session");
+}

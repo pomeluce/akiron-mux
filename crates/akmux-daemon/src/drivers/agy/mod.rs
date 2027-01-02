@@ -2,18 +2,19 @@
 
 mod events;
 mod permissions;
+mod questions;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use akmux_protocol::*;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::jsonrpc::{format_turn_prompt, JsonRpcIncomingLine, JsonRpcStdioProcess};
+use super::jsonrpc::{format_turn_prompt, JsonRpcIncomingLine, JsonRpcStdioProcess, QUICK_CONFIG_RPC_TIMEOUT};
 use super::{redact_driver_error, AgentDriver, BoxFuture, DriverError, DriverEvent, DriverSession, DriverStartRequest, DriverTurnInput, SessionReconfigureOutcome};
 use crate::agents::shared::acp::{acp_initialize, acp_session_cancel, acp_session_load, acp_session_new};
 
@@ -67,6 +68,7 @@ impl AgyAcpDriver
         let current_turn_id: Arc<Mutex<Option<TurnId>>> = Arc::new(Mutex::new(None));
         let init_mode = parse_agy_permission_mode(req.approval_policy.as_deref());
         let live_permission_mode = Arc::new(Mutex::new(init_mode));
+        let loading_history = Arc::new(AtomicBool::new(false));
         let (auto_reply_tx, mut auto_reply_rx) = mpsc::unbounded_channel::<(RpcId, Value)>();
 
         let dispatch_state = Arc::new(AgyDispatchState {
@@ -75,6 +77,7 @@ impl AgyAcpDriver
             question_bridge: question_bridge.clone(),
             current_turn_id: current_turn_id.clone(),
             live_permission_mode: live_permission_mode.clone(),
+            loading_history: loading_history.clone(),
             auto_reply_tx: Some(auto_reply_tx.clone()),
         });
 
@@ -103,6 +106,8 @@ impl AgyAcpDriver
             question_bridge,
             current_turn_id,
             live_permission_mode,
+            loading_history,
+            applied_config: Mutex::new(None),
             auto_reply_tx,
             events,
             native_session_id: Mutex::new(None),
@@ -116,32 +121,60 @@ impl AgyAcpDriver
     async fn apply_initial_session_config(&self, session: &AgySession, session_id: &str, req: &DriverStartRequest)
     {
         let mode = parse_agy_permission_mode(req.approval_policy.as_deref());
-        apply_agy_mode_and_model(&session.process, &self.home_dir, session_id, mode, req.model.as_deref(), req.reasoning_effort.as_deref()).await;
+        apply_agy_mode_and_model(
+            &session.process,
+            &self.home_dir,
+            &session.applied_config,
+            session_id,
+            mode,
+            req.model.as_deref(),
+            req.reasoning_effort.as_deref(),
+        )
+        .await;
     }
 }
 
 async fn apply_agy_mode_and_model(
     process: &JsonRpcStdioProcess,
     home_dir: &std::path::Path,
+    applied_config: &Mutex<Option<(ApprovalPermissionMode, Option<String>)>>,
     session_id: &str,
     mode: ApprovalPermissionMode,
     model: Option<&str>,
     reasoning_effort: Option<&str>,
 )
 {
-    let mode_id = agy_acp_mode_id(mode);
-    let _ = process.request("session/set_mode", json!({ "sessionId": session_id, "modeId": mode_id })).await;
-    if let Some(model_raw) = model.map(str::trim).filter(|s| !s.is_empty()) {
+    let native_model = if let Some(model_raw) = model.map(str::trim).filter(|s| !s.is_empty()) {
         let model_owned = model_raw.to_owned();
         let effort_owned = reasoning_effort.map(ToOwned::to_owned);
         let home = home_dir.to_path_buf();
-        let native_model =
-            tokio::task::spawn_blocking(move || crate::catalog::resolve_agy_native_model_id(&home, Some(&model_owned), effort_owned.as_deref()).unwrap_or(model_owned))
-                .await
-                .unwrap_or_else(|_| model_raw.to_owned());
-        if !native_model.is_empty() {
-            let _ = process.request("session/set_model", json!({ "sessionId": session_id, "modelId": native_model })).await;
+        let resolved = tokio::task::spawn_blocking(move || crate::catalog::resolve_agy_native_model_id(&home, Some(&model_owned), effort_owned.as_deref()).unwrap_or(model_owned))
+            .await
+            .unwrap_or_else(|_| model_raw.to_owned());
+        (!resolved.is_empty()).then_some(resolved)
+    } else {
+        None
+    };
+    let (need_mode, need_model) = applied_config
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(pm, pmod)| (*pm != mode, *pmod != native_model)))
+        .unwrap_or((true, native_model.is_some()));
+    if need_mode {
+        let mode_id = agy_acp_mode_id(mode);
+        let _ = process
+            .request_with_timeout("session/set_mode", json!({ "sessionId": session_id, "modeId": mode_id }), QUICK_CONFIG_RPC_TIMEOUT)
+            .await;
+    }
+    if need_model {
+        if let Some(ref m) = native_model {
+            let _ = process
+                .request_with_timeout("session/set_model", json!({ "sessionId": session_id, "modelId": m }), QUICK_CONFIG_RPC_TIMEOUT)
+                .await;
         }
+    }
+    if let Ok(mut g) = applied_config.lock() {
+        *g = Some((mode, native_model));
     }
 }
 
@@ -153,6 +186,8 @@ pub struct AgySession
     question_bridge: Arc<Mutex<AgyTurnQuestionBridge>>,
     current_turn_id: Arc<Mutex<Option<TurnId>>>,
     live_permission_mode: Arc<Mutex<ApprovalPermissionMode>>,
+    loading_history: Arc<AtomicBool>,
+    applied_config: Mutex<Option<(ApprovalPermissionMode, Option<String>)>>,
     auto_reply_tx: mpsc::UnboundedSender<(RpcId, Value)>,
     events: mpsc::UnboundedSender<DriverEvent>,
     native_session_id: Mutex<Option<String>>,
@@ -212,7 +247,10 @@ impl AgentDriver for AgyAcpDriver
     {
         Box::pin(async move {
             let session = self.spawn_and_init(&req, events.clone()).await?;
-            let _res = acp_session_load(&session.process, &native_session_id, &req.cwd, &req.mcp_endpoints).await?;
+            session.loading_history.store(true, Ordering::SeqCst);
+            let load_res = acp_session_load(&session.process, &native_session_id, &req.cwd, &req.mcp_endpoints).await;
+            session.loading_history.store(false, Ordering::SeqCst);
+            let _res = load_res?;
             if let Ok(mut guard) = session.native_session_id.lock() {
                 *guard = Some(native_session_id.clone());
             }
@@ -244,6 +282,7 @@ impl DriverSession for AgySession
             apply_agy_mode_and_model(
                 &self.process,
                 &self.home_dir,
+                &self.applied_config,
                 &session_id,
                 input.permission_mode,
                 input.model.as_deref(),
@@ -256,18 +295,21 @@ impl DriverSession for AgySession
                     bridge.pending_resume_rx = None;
                     bridge.suppress_fallback_chunk = false;
                 }
-                // Prompts can run up to 30 minutes for complex engineering turns.
+                // Match native `agy` CLI: never enforce an artificial wall-clock timeout while the
+                // ACP process is alive; crash/exit/cancel immediately unblocks this waiter (`#47`).
                 let val = self
                     .process
-                    .request_with_timeout(
+                    .request_until_closed(
                         "session/prompt",
                         json!({
                             "sessionId": session_id,
                             "prompt": [{ "type": "text", "text": prompt_text }],
                         }),
-                        Duration::from_secs(1800),
                     )
                     .await?;
+                if let Ok(mut map) = self.approvals.lock() {
+                    map.clear();
+                }
                 let explicit_err = val
                     .get("error")
                     .and_then(|e| e.as_str().or_else(|| e.get("message").and_then(Value::as_str)))
@@ -315,6 +357,9 @@ impl DriverSession for AgySession
     {
         Box::pin(async move {
             self.cancel_pending_prompt_questions();
+            if let Ok(mut map) = self.approvals.lock() {
+                map.clear();
+            }
             if let Some(session_id) = self.native_session_id() {
                 acp_session_cancel(&self.process, &session_id).await?;
             }
@@ -415,10 +460,17 @@ impl DriverSession for AgySession
         let session_id = self.native_session_id();
         let proc = self.process.clone();
         let mode_id = agy_acp_mode_id(mode);
+        if let Ok(mut g) = self.applied_config.lock() {
+            if let Some((ref mut pm, _)) = g.as_mut() {
+                *pm = mode;
+            }
+        }
         Box::pin(async move {
             if let Some(sid) = session_id {
                 tokio::spawn(async move {
-                    let _ = proc.request("session/set_mode", json!({ "sessionId": sid, "modeId": mode_id })).await;
+                    let _ = proc
+                        .request_with_timeout("session/set_mode", json!({ "sessionId": sid, "modeId": mode_id }), QUICK_CONFIG_RPC_TIMEOUT)
+                        .await;
                 });
             }
             Ok(SessionReconfigureOutcome::Applied)

@@ -96,7 +96,11 @@ pub(super) fn render_mindmap(src: &str, theme: SvgTheme) -> Option<MermaidSvgRes
             mid
         }
     }
-    place_y(0, &mut nodes, &mut next_leaf_y);
+    for root_idx in 0..nodes.len() {
+        if nodes[root_idx].depth == 0 {
+            place_y(root_idx, &mut nodes, &mut next_leaf_y);
+        }
+    }
     for node in &mut nodes {
         node.x = col_x[node.depth];
     }

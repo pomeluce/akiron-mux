@@ -74,12 +74,14 @@ impl DaemonEngine
                 }
             }
             DriverEvent::ItemUpserted { turn_id, item } => {
-                let (snapshot, published_item, post_compact_usage) = {
+                let (snapshot, published_item, post_compact_usage, canonical_turn_id) = {
                     let mut published = item;
                     let mut compact_usage_update: Option<ThreadContextUsage> = None;
+                    let mut resolved_tid = turn_id;
                     let snap = self.live_threads.lock().ok().and_then(|mut live| {
                         let st = live.get_mut(thread_id)?;
                         let turn = st.active_turn.as_mut()?;
+                        resolved_tid = turn.id.clone();
                         // Coalesce driver-emitted compaction updates onto the turn's seeded `cmp-{turn_id}` item
                         // so manual `/compact` never produces duplicate compaction dividers.
                         if let CanonicalTimelineItem::ContextCompaction {
@@ -146,14 +148,14 @@ impl DaemonEngine
                         turn.upsert_item(published.clone());
                         Some(turn.clone())
                     });
-                    (snap, published, compact_usage_update)
+                    (snap, published, compact_usage_update, resolved_tid)
                 };
                 if let Some(turn) = snapshot {
                     let _ = self.storage.save_turn(thread_id, &turn);
                 }
                 self.events.publish(RpcEvent::TimelineItemUpserted {
                     thread_id: thread_id.to_owned(),
-                    turn_id,
+                    turn_id: canonical_turn_id,
                     item: published_item,
                 });
                 if let Some(usage) = post_compact_usage {
@@ -170,16 +172,18 @@ impl DaemonEngine
                 is_reasoning,
                 delta,
             } => {
+                let mut canonical_turn_id = turn_id;
                 if let Ok(mut live) = self.live_threads.lock() {
                     if let Some(st) = live.get_mut(thread_id) {
                         if let Some(turn) = &mut st.active_turn {
+                            canonical_turn_id = turn.id.clone();
                             turn.append_text_delta(&item_id, is_reasoning, &delta);
                         }
                     }
                 }
                 self.events.publish(RpcEvent::TimelineTextDelta {
                     thread_id: thread_id.to_owned(),
-                    turn_id,
+                    turn_id: canonical_turn_id,
                     item_id,
                     is_reasoning,
                     delta,
@@ -255,24 +259,26 @@ impl DaemonEngine
                     CanonicalTimelineItem::ApprovalRequest { approval_id, title, .. } => (approval_id.clone(), title.clone()),
                     _ => (String::new(), "Approval required".into()),
                 };
-                let (new_att, snapshot) = if let Ok(mut live) = self.live_threads.lock() {
+                let (new_att, snapshot, canonical_turn_id) = if let Ok(mut live) = self.live_threads.lock() {
                     let st = live.entry(thread_id.to_owned()).or_default();
                     let att = st.attention.on_approval_requested(approval_id.clone());
+                    let mut ctid = turn_id;
                     let snap = st.active_turn.as_mut().map(|turn| {
+                        ctid = turn.id.clone();
                         turn.status = TurnStatus::WaitingApproval;
                         turn.upsert_item(item.clone());
                         turn.clone()
                     });
-                    (att, snap)
+                    (att, snap, ctid)
                 } else {
-                    (AttentionState::Interaction, None)
+                    (AttentionState::Interaction, None, turn_id)
                 };
                 if let Some(turn) = snapshot {
                     let _ = self.storage.save_turn(thread_id, &turn);
                 }
                 self.events.publish(RpcEvent::TimelineItemUpserted {
                     thread_id: thread_id.to_owned(),
-                    turn_id,
+                    turn_id: canonical_turn_id,
                     item,
                 });
                 self.events.publish(RpcEvent::AttentionChanged {
@@ -293,77 +299,36 @@ impl DaemonEngine
                 );
             }
             DriverEvent::ApprovalResolved { approval_id, option_id } => {
-                let resolved_opt = option_id.unwrap_or_else(|| "allow_once".into());
-                let (new_att, snapshot, resolved_item) = if let Ok(mut live) = self.live_threads.lock() {
-                    if let Some(st) = live.get_mut(thread_id) {
-                        let att = st.attention.resolve_approval(&approval_id).ok();
-                        let mut out_item = None;
-                        if let Some(turn) = &mut st.active_turn {
-                            if turn.status == TurnStatus::WaitingApproval && att.is_some_and(|a| a != AttentionState::Interaction) {
-                                turn.status = TurnStatus::Running;
-                            }
-                            for item in &mut turn.items {
-                                if let CanonicalTimelineItem::ApprovalRequest { approval_id: aid, resolution, .. } = item {
-                                    if aid == &approval_id && resolution.is_none() {
-                                        *resolution = Some(ApprovalResolution {
-                                            option_id: resolved_opt.clone(),
-                                            resolved_at: now_rfc3339(),
-                                            resolved_by: Some("permission_mode".into()),
-                                            note: None,
-                                        });
-                                        out_item = Some((turn.id.clone(), item.clone()));
-                                    }
-                                }
-                            }
-                        }
-                        (att, st.active_turn.clone(), out_item)
-                    } else {
-                        (None, None, None)
-                    }
-                } else {
-                    (None, None, None)
-                };
-                if let Some(turn) = snapshot {
-                    let _ = self.storage.save_turn(thread_id, &turn);
-                }
-                if let Some((turn_id, item)) = resolved_item {
-                    self.events.publish(RpcEvent::TimelineItemUpserted {
-                        thread_id: thread_id.to_owned(),
-                        turn_id,
-                        item,
-                    });
-                }
-                if let Some(attention) = new_att {
-                    self.events.publish(RpcEvent::AttentionChanged {
-                        thread_id: thread_id.to_owned(),
-                        attention,
-                    });
-                }
+                self.resolve_driver_interaction(thread_id, &approval_id, Some(option_id.unwrap_or_else(|| "allow_once".into())));
             }
-            DriverEvent::QuestionResolved { .. } => {}
+            DriverEvent::QuestionResolved { question_request_id } => {
+                self.resolve_driver_interaction(thread_id, &question_request_id, None);
+            }
             DriverEvent::QuestionRequested { turn_id, item } => {
                 let (question_id, question_title) = match &item {
                     CanonicalTimelineItem::UserQuestionRequest { question_request_id, title, .. } => (question_request_id.clone(), title.clone()),
                     _ => (String::new(), "Question from Agent".into()),
                 };
-                let (new_att, snapshot) = if let Ok(mut live) = self.live_threads.lock() {
+                let (new_att, snapshot, canonical_turn_id) = if let Ok(mut live) = self.live_threads.lock() {
                     let st = live.entry(thread_id.to_owned()).or_default();
                     let att = st.attention.on_question_requested(question_id.clone());
+                    let mut ctid = turn_id;
                     let snap = st.active_turn.as_mut().map(|turn| {
+                        ctid = turn.id.clone();
                         turn.status = TurnStatus::WaitingApproval;
                         turn.upsert_item(item.clone());
                         turn.clone()
                     });
-                    (att, snap)
+                    (att, snap, ctid)
                 } else {
-                    (AttentionState::Interaction, None)
+                    (AttentionState::Interaction, None, turn_id)
                 };
                 if let Some(turn) = snapshot {
                     let _ = self.storage.save_turn(thread_id, &turn);
                 }
                 self.events.publish(RpcEvent::TimelineItemUpserted {
                     thread_id: thread_id.to_owned(),
-                    turn_id,
+                    turn_id: canonical_turn_id,
                     item,
                 });
                 self.events.publish(RpcEvent::AttentionChanged {
@@ -446,6 +411,77 @@ impl DaemonEngine
                     self.advance_queued_turns(thread_id.to_owned(), next).await;
                 }
             }
+        }
+    }
+
+    /// Resolves an active approval (`option_id = Some(...)`) or question (`option_id = None`)
+    /// triggered by a driver-side event (`set_permission_mode`, `serverRequest/resolved`, or tool completion).
+    fn resolve_driver_interaction(&self, thread_id: &str, interaction_id: &str, approval_option: Option<String>)
+    {
+        let (new_att, snapshot, resolved_item) = if let Ok(mut live) = self.live_threads.lock() {
+            if let Some(st) = live.get_mut(thread_id) {
+                let att = st.attention.resolve_approval(interaction_id).ok();
+                let mut out_item = None;
+                if let Some(turn) = &mut st.active_turn {
+                    if turn.status == TurnStatus::WaitingApproval && att.is_some_and(|a| a != AttentionState::Interaction) {
+                        turn.status = TurnStatus::Running;
+                    }
+                    for item in &mut turn.items {
+                        let matched = match (&mut *item, approval_option.as_ref()) {
+                            (CanonicalTimelineItem::ApprovalRequest { approval_id: aid, resolution, .. }, Some(opt)) if aid == interaction_id && resolution.is_none() => {
+                                *resolution = Some(ApprovalResolution {
+                                    option_id: opt.clone(),
+                                    resolved_at: now_rfc3339(),
+                                    resolved_by: Some("permission_mode".into()),
+                                    note: None,
+                                });
+                                true
+                            }
+                            (
+                                CanonicalTimelineItem::UserQuestionRequest {
+                                    question_request_id: qid,
+                                    resolution,
+                                    ..
+                                },
+                                None,
+                            ) if qid == interaction_id && resolution.is_none() => {
+                                *resolution = Some(QuestionResolution {
+                                    answers: Vec::new(),
+                                    cancelled: true,
+                                    resolved_at: now_rfc3339(),
+                                    resolved_by: Some("system".into()),
+                                });
+                                true
+                            }
+                            _ => false,
+                        };
+                        if matched {
+                            out_item = Some((turn.id.clone(), item.clone()));
+                        }
+                    }
+                }
+                (att, st.active_turn.clone(), out_item)
+            } else {
+                (None, None, None)
+            }
+        } else {
+            (None, None, None)
+        };
+        if let Some(turn) = snapshot {
+            let _ = self.storage.save_turn(thread_id, &turn);
+        }
+        if let Some((turn_id, item)) = resolved_item {
+            self.events.publish(RpcEvent::TimelineItemUpserted {
+                thread_id: thread_id.to_owned(),
+                turn_id,
+                item,
+            });
+        }
+        if let Some(attention) = new_att {
+            self.events.publish(RpcEvent::AttentionChanged {
+                thread_id: thread_id.to_owned(),
+                attention,
+            });
         }
     }
 }

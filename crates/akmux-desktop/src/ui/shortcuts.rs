@@ -120,13 +120,6 @@ impl AkironMuxApp
                 }
                 if no_mods {
                     match k {
-                        "f2" => {
-                            if let Some((tid, title)) = self.state.active_thread.as_ref().map(|t| (t.summary.id.clone(), t.summary.title.clone())) {
-                                self.start_inline_rename(crate::ui::InlineRenameTarget::SidebarThread(tid), title, window, cx);
-                                cx.stop_propagation();
-                                return;
-                            }
-                        }
                         "f5" => {
                             self.refresh_active_context_shortcut(cx);
                             cx.stop_propagation();

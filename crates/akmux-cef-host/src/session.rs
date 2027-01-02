@@ -98,6 +98,14 @@ pub fn navigate_active_or_tab(api: &CefApi, state: &SharedHostState, tab_id: Opt
 
 pub fn open_tab(api: &Arc<CefApi>, state: &Arc<SharedHostState>, tab_id: &str, url: &str)
 {
+    // If replacing an existing tab ID, close the previous browser cleanly before creating the new one (`L7`).
+    if let Some(existing_br) = get_tab_browser(state, Some(tab_id)) {
+        with_browser_host(existing_br, |host| unsafe {
+            if let Some(close_fn) = (*host).close_browser {
+                close_fn(host, 1);
+            }
+        });
+    }
     let prev = state.active_tab_id.lock().map(|g| g.clone()).unwrap_or_default();
     if !prev.is_empty() && prev != tab_id {
         set_tab_hidden(state, &prev, true);
@@ -267,9 +275,15 @@ pub fn with_active_browser_host(state: &SharedHostState, f: impl FnOnce(*mut cef
 
 fn get_tab_browser(state: &SharedHostState, tab_id: Option<&str>) -> Option<*mut cef_browser_t>
 {
-    let target = tab_id.map(ToOwned::to_owned).or_else(|| state.active_tab_id.lock().ok().map(|g| g.clone()))?;
     let tabs = state.tabs.lock().ok()?;
-    let br = tabs.get(&target).or_else(|| tabs.values().find(|s| !s.is_chrome_window))?.browser;
+    let slot = match tab_id {
+        Some(explicit) => tabs.get(explicit)?,
+        None => {
+            let active = state.active_tab_id.lock().ok().map(|g| g.clone())?;
+            tabs.get(&active).or_else(|| tabs.values().find(|s| !s.is_chrome_window))?
+        }
+    };
+    let br = slot.browser;
     (!br.is_null()).then_some(br)
 }
 

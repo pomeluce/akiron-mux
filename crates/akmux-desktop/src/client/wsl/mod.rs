@@ -255,7 +255,7 @@ fn deploy_single_wsl_binary(distro: &str, local_path: &Path, remote_path: &str) 
     }
 
     let install_script = format!(
-        "{WSL_PATH_BOOTSTRAP}mkdir -p \"$HOME/.local/share/akmux/wsl-bin\" && cat > \"{remote_path}.tmp\" && chmod 755 \"{remote_path}.tmp\" && mv -f \"{remote_path}.tmp\" \"{remote_path}\""
+        "{WSL_PATH_BOOTSTRAP}mkdir -p \"$HOME/.local/share/akmux/wsl-bin\" && tmp=\"{remote_path}.tmp.$$\" && trap 'rm -f \"$tmp\"' EXIT && cat > \"$tmp\" && chmod 755 \"$tmp\" && mv -f \"$tmp\" \"{remote_path}\""
     );
     let install_args = build_wsl_sh_args(distro, &install_script);
     let mut push_cmd = Command::new("wsl.exe");

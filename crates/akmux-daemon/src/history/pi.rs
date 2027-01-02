@@ -29,6 +29,21 @@ impl NativeHistoryScanner
             let Ok((mtime_ns, size_bytes)) = file_fingerprint(&path) else {
                 continue;
             };
+            let source_path = path.to_string_lossy().into_owned();
+            if let Some(id) = read_pi_session_id(&path) {
+                let key = NativeSessionKey {
+                    host_id: self.host_id.clone(),
+                    agent: AgentKind::Pi,
+                    native_session_id: id.clone(),
+                };
+                if let Ok(Some(prev)) = storage.get_native_history_row(&key) {
+                    if prev.mtime_ns == mtime_ns && prev.size_bytes == size_bytes && prev.source_path == source_path {
+                        valid_ids.insert(id);
+                        report.skipped_unchanged += 1;
+                        continue;
+                    }
+                }
+            }
             let Some(meta) = read_pi_session_meta(&path) else {
                 report.corrupt_skipped += 1;
                 continue;
@@ -43,7 +58,7 @@ impl NativeHistoryScanner
                 native_session_id: meta.id.clone(),
             };
             if let Ok(Some(prev)) = storage.get_native_history_row(&key) {
-                if prev.mtime_ns == mtime_ns && prev.size_bytes == size_bytes {
+                if prev.mtime_ns == mtime_ns && prev.size_bytes == size_bytes && prev.source_path == source_path {
                     report.skipped_unchanged += 1;
                     continue;
                 }
@@ -55,7 +70,7 @@ impl NativeHistoryScanner
                 .unwrap_or_else(|| default_title_for_cwd(AgentKind::Pi, &meta.cwd));
             storage.upsert_native_history_row(&NativeHistoryIndexRow {
                 key,
-                source_path: path.to_string_lossy().into_owned(),
+                source_path,
                 mtime_ns,
                 size_bytes,
                 title,
@@ -85,6 +100,24 @@ struct PiSessionMeta
     updated_at: String,
     model: Option<String>,
     thinking_level: Option<String>,
+}
+
+/// Reads only the leading `type == "session"` header line so `scan_pi` can skip
+/// unchanged `.jsonl` sessions without parsing the full tree (`C2`).
+fn read_pi_session_id(path: &Path) -> Option<String>
+{
+    let file = File::open(path).ok()?;
+    for line in BufReader::new(file).lines().take(16).map_while(Result::ok) {
+        let Ok(val) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if val.get("type").and_then(Value::as_str) == Some("session") {
+            if let Some(id) = val.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                return Some(id.to_owned());
+            }
+        }
+    }
+    None
 }
 
 fn load_pi_active_branch(path: &Path) -> Option<(Option<String>, String, Vec<Value>)>

@@ -47,7 +47,7 @@ pub(super) fn parse_flowchart(src: &str) -> Option<ParsedFlowchart>
     let mut subgraph_stack: Vec<String> = Vec::new();
 
     for raw_line in lines {
-        for stmt in raw_line.split(';') {
+        for stmt in split_statements_outside_quotes(raw_line) {
             let line = stmt.trim();
             if line.is_empty()
                 || line.starts_with("classDef ")
@@ -102,6 +102,35 @@ pub(super) fn parse_flowchart(src: &str) -> Option<ParsedFlowchart>
         return None;
     }
     Some(ParsedFlowchart { dir, nodes, edges })
+}
+
+/// Splits `;`-delimited Mermaid statements without splitting inside quoted strings or node brackets (`L4`).
+fn split_statements_outside_quotes(line: &str) -> Vec<&str>
+{
+    let mut parts = Vec::new();
+    let bytes = line.as_bytes();
+    let mut in_quotes = false;
+    let mut bracket_depth = 0usize;
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes {
+            match b {
+                b'[' | b'(' | b'{' => bracket_depth += 1,
+                b']' | b')' | b'}' => bracket_depth = bracket_depth.saturating_sub(1),
+                b';' if bracket_depth == 0 => {
+                    parts.push(&line[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    if start <= line.len() {
+        parts.push(&line[start..]);
+    }
+    parts
 }
 
 fn clean_subgraph_title(raw: &str) -> String

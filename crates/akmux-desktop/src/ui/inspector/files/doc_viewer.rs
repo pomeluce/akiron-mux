@@ -1,7 +1,7 @@
 //! Rich Files Inspector viewers: editorial Document Paper Sheet, multi-sheet XLSX tab shell,
 //! stacked PPTX Slide Cards, and zoomable Image Canvas (`#28`).
 
-use akmux_protocol::{WorkspaceFileContentKind, WorkspaceFilePreview};
+use akmux_protocol::{WorkspaceFileContentKind, WorkspaceFilePreview, WorkspaceStructuredDoc};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -18,11 +18,11 @@ pub(super) fn file_header_icon(kind: WorkspaceFileContentKind, doc_fmt: Option<&
     if kind == WorkspaceFileContentKind::Image {
         return IconName::Image;
     }
-    if is_tabular || matches!(doc_fmt, Some("xlsx")) {
+    if is_tabular || matches!(doc_fmt, Some("xlsx" | "xls" | "ods")) {
         return IconName::FileSpreadsheet;
     }
     match doc_fmt {
-        Some("pptx") => IconName::Presentation,
+        Some("pptx" | "ppt" | "odp") => IconName::Presentation,
         Some("html") => IconName::Globe,
         _ => IconName::FileText,
     }
@@ -62,9 +62,19 @@ impl AkironMuxApp
         cx: &mut Context<Self>,
     ) -> AnyElement
     {
-        // Tier 1: True high-fidelity rasterized visual pages (`Poppler` / `WinRT PDF` / `LibreOffice` / `WPS` / `MS Office` / `Chromium`, `#39`)
+        // Tier 1: Built-in pure-Rust PDF rasterized pages (`hayro`, `#43`)
         if !self.cached_file_doc_pages.is_empty() && !self.state.files_markdown_source_mode {
             return self.render_visual_pages_view(prev, p, cx);
+        }
+
+        // Tier 2: Built-in pure-Rust rich Office document viewers (Word A4 paper, Excel styled grid, PPTX 16:9 canvas, `#43`)
+        if !self.state.files_markdown_source_mode {
+            match prev.structured_doc.as_ref() {
+                Some(WorkspaceStructuredDoc::Word(w)) => return self.render_word_document_view(prev, w, p, cx),
+                Some(WorkspaceStructuredDoc::Spreadsheet(wb)) => return self.render_spreadsheet_view(prev, wb, p, cx),
+                Some(WorkspaceStructuredDoc::Presentation(deck)) => return self.render_presentation_view(prev, deck, p, cx),
+                None => {}
+            }
         }
 
         let lang = self.state.language;
@@ -77,7 +87,7 @@ impl AkironMuxApp
             .unwrap_or(&prev.rel_path)
             .to_owned();
 
-        if fmt == "xlsx" {
+        if fmt == "xlsx" && !self.state.files_markdown_source_mode {
             let sheets = parse_markdown_sheets(content);
             if !sheets.is_empty() {
                 let active_idx = self.file_xlsx_sheet_idx.min(sheets.len().saturating_sub(1));
@@ -127,7 +137,7 @@ impl AkironMuxApp
             }
         }
 
-        if fmt == "pptx" {
+        if fmt == "pptx" && !self.state.files_markdown_source_mode {
             let slides = parse_pptx_slides(content);
             if !slides.is_empty() {
                 let total = slides.len();

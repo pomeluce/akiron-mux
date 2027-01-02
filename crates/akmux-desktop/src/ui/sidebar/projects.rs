@@ -98,7 +98,7 @@ impl AkironMuxApp
                                     .when(has_branch, |el| {
                                         el.child(
                                             div()
-                                                .h(px(18.))
+                                                .h(px(20.))
                                                 .px_1p5()
                                                 .rounded_full()
                                                 .flex_shrink_0()
@@ -108,13 +108,14 @@ impl AkironMuxApp
                                                 .flex()
                                                 .items_center()
                                                 .gap_1()
-                                                .child(lucide(IconName::GitBranch, 10., p.text_secondary))
+                                                .child(lucide(IconName::GitBranch, 10.5, p.text_secondary))
                                                 .child(
                                                     div()
-                                                        .max_w(px(72.))
+                                                        .max_w(px(76.))
                                                         .truncate()
-                                                        .text_size(px(10.5))
-                                                        .line_height(px(11.5))
+                                                        .text_size(px(11.))
+                                                        .line_height(px(16.))
+                                                        .mb(px(1.5))
                                                         .text_color(sb.pill_text)
                                                         .child(branch),
                                                 )

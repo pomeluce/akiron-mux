@@ -42,11 +42,18 @@ impl ShmFrameWriter
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().create(true).read(true).write(true).truncate(true).open(&path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         }
         let slot_capacity = INITIAL_SLOT_CAPACITY;
         file.set_len((SHM_HEADER_BYTES + 2 * slot_capacity) as u64)?;

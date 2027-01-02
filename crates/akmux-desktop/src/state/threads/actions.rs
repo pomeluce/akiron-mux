@@ -2,13 +2,14 @@
 
 use akmux_protocol::*;
 
-use crate::state::WorkspaceState;
+use crate::state::{ToastLevel, WorkspaceState};
 
 impl WorkspaceState
 {
     pub fn respond_approval(&mut self, thread_id: &str, approval_id: &str, option_id: String) -> Result<(), RpcError>
     {
         let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
+        self.active_thread_mutation_gen = self.active_thread_mutation_gen.wrapping_add(1);
         let res = client.call(RpcRequest::RespondApproval(RespondApprovalParams {
             thread_id: thread_id.to_owned(),
             approval_id: approval_id.to_owned(),
@@ -17,28 +18,51 @@ impl WorkspaceState
                 note: None,
             },
         }));
-        self.record_error(res)?;
-        self.thread_cache.remove(thread_id);
+        match res {
+            Ok(_) => {
+                self.thread_cache.remove(thread_id);
+                self.apply_local_approval_resolution(thread_id, approval_id, &option_id, "user");
+                Ok(())
+            }
+            Err(err) if matches!(err.code, RpcErrorCode::Conflict | RpcErrorCode::NotFound) => {
+                // The approval was already resolved/expired on the daemon (`#48`): reconcile
+                // immediately with fresh Host state and guarantee the zombie popup closes.
+                self.thread_cache.remove(thread_id);
+                if let Ok(RpcResponse::Thread(fresh)) = client.call(RpcRequest::GetThread { thread_id: thread_id.to_owned() }) {
+                    self.apply_fetched_thread(*fresh, false);
+                }
+                self.apply_local_approval_resolution(thread_id, approval_id, &option_id, "system");
+                let msg = crate::i18n::pick(self.language, "该审批已处理，已自动同步最新状态。", "Approval was already resolved; synced latest state.").to_owned();
+                self.push_toast(ToastLevel::Info, msg);
+                Ok(())
+            }
+            Err(err) => self.record_error(Err(err)),
+        }
+    }
+
+    fn apply_local_approval_resolution(&mut self, thread_id: &str, approval_id: &str, option_id: &str, resolved_by: &str)
+    {
         let now = chrono::Utc::now().to_rfc3339();
         let mut still_has_pending_approval = false;
         let mut still_has_pending_question = false;
         if let Some(active) = self.active_thread.as_mut().filter(|t| t.summary.id == thread_id) {
             for turn in &mut active.turns {
+                let is_active_turn = matches!(turn.status, TurnStatus::Running | TurnStatus::WaitingApproval);
                 for item in &mut turn.items {
                     match item {
                         CanonicalTimelineItem::ApprovalRequest { approval_id: aid, resolution, .. } => {
-                            if aid == approval_id {
+                            if aid == approval_id && resolution.is_none() {
                                 *resolution = Some(ApprovalResolution {
-                                    option_id: option_id.clone(),
+                                    option_id: option_id.to_owned(),
                                     resolved_at: now.clone(),
-                                    resolved_by: Some("user".into()),
+                                    resolved_by: Some(resolved_by.to_owned()),
                                     note: None,
                                 });
-                            } else if resolution.is_none() {
+                            } else if is_active_turn && resolution.is_none() {
                                 still_has_pending_approval = true;
                             }
                         }
-                        CanonicalTimelineItem::UserQuestionRequest { resolution: None, .. } => {
+                        CanonicalTimelineItem::UserQuestionRequest { resolution: None, .. } if is_active_turn => {
                             still_has_pending_question = true;
                         }
                         _ => {}
@@ -69,19 +93,39 @@ impl WorkspaceState
         if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
             apply_summary_pending(t, next_pending);
         }
-        Ok(())
     }
 
     pub fn respond_question(&mut self, thread_id: &str, question_request_id: &str, response: QuestionResponse) -> Result<(), RpcError>
     {
         let client = self.active_client().ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, "no active host"))?;
+        self.active_thread_mutation_gen = self.active_thread_mutation_gen.wrapping_add(1);
         let res = client.call(RpcRequest::RespondQuestion(RespondQuestionParams {
             thread_id: thread_id.to_owned(),
             question_request_id: question_request_id.to_owned(),
             response: response.clone(),
         }));
-        self.record_error(res)?;
-        self.thread_cache.remove(thread_id);
+        match res {
+            Ok(_) => {
+                self.thread_cache.remove(thread_id);
+                self.apply_local_question_resolution(thread_id, question_request_id, &response, "user");
+                Ok(())
+            }
+            Err(err) if matches!(err.code, RpcErrorCode::Conflict | RpcErrorCode::NotFound) => {
+                self.thread_cache.remove(thread_id);
+                if let Ok(RpcResponse::Thread(fresh)) = client.call(RpcRequest::GetThread { thread_id: thread_id.to_owned() }) {
+                    self.apply_fetched_thread(*fresh, false);
+                }
+                self.apply_local_question_resolution(thread_id, question_request_id, &response, "system");
+                let msg = crate::i18n::pick(self.language, "该问题已处理，已自动同步最新状态。", "Question was already resolved; synced latest state.").to_owned();
+                self.push_toast(ToastLevel::Info, msg);
+                Ok(())
+            }
+            Err(err) => self.record_error(Err(err)),
+        }
+    }
+
+    fn apply_local_question_resolution(&mut self, thread_id: &str, question_request_id: &str, response: &QuestionResponse, resolved_by: &str)
+    {
         if let Some(active) = self.active_thread.as_mut().filter(|t| t.summary.id == thread_id) {
             let now = chrono::Utc::now().to_rfc3339();
             for turn in &mut active.turns {
@@ -92,12 +136,12 @@ impl WorkspaceState
                         ..
                     } = item
                     {
-                        if qid == question_request_id {
+                        if qid == question_request_id && resolution.is_none() {
                             *resolution = Some(QuestionResolution {
                                 answers: response.answers.clone(),
                                 cancelled: response.cancelled,
                                 resolved_at: now.clone(),
-                                resolved_by: Some("user".into()),
+                                resolved_by: Some(resolved_by.to_owned()),
                             });
                         }
                     }
@@ -119,7 +163,6 @@ impl WorkspaceState
                 t.active_turn_status = Some(TurnStatus::Running);
             }
         }
-        Ok(())
     }
 
     pub fn toggle_activity_group(&mut self, group_id: &str)

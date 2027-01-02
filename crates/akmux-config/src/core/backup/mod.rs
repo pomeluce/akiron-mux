@@ -123,7 +123,8 @@ impl BackupManager
             let _ = std::fs::remove_dir(&id_dir);
         }
         let record = result?;
-        self.prune(target_id, tool)?;
+        // Prune is best-effort maintenance; never fail a completed backup creation if pruning hits a transient FS error (`C3`).
+        let _ = self.prune(target_id, tool);
         Ok(record)
     }
 

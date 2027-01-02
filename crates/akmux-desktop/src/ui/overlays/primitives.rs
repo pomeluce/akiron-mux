@@ -45,7 +45,6 @@ impl AkironMuxApp
                     .justify_center()
                     .p_6()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.provider_draft_dirty = false;
                         this.active_overlay = ActiveOverlay::None;
                         cx.notify();
                     }))
@@ -99,7 +98,6 @@ impl AkironMuxApp
                 .inset_0()
                 .occlude()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.provider_draft_dirty = false;
                     this.active_overlay = ActiveOverlay::None;
                     cx.notify();
                 }))
@@ -173,7 +171,6 @@ impl AkironMuxApp
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(p.hover_bg)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.provider_draft_dirty = false;
                                 this.active_overlay = ActiveOverlay::None;
                                 cx.notify();
                             }))
@@ -260,7 +257,6 @@ impl AkironMuxApp
                         i18n::text(lang, "action.cancel"),
                         p,
                         cx.listener(|this, _, _, cx| {
-                            this.state.provider_draft_dirty = false;
                             this.active_overlay = ActiveOverlay::None;
                             cx.notify();
                         }),

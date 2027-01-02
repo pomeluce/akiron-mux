@@ -1,17 +1,41 @@
-//! Pure-Rust document preview extraction for common non-plain-text formats (`#3`, `#13`):
-//! - Office Open XML (`.docx`, `.xlsx`, `.pptx`) and OpenDocument (`.odt`) via zero-dep ZIP + `flate2` XML extraction
-//! - PDF (`.pdf`) via lightweight text/object stream extraction (`FlateDecode` + `Tj`/`TJ` operators)
-//! - HTML (`.html`, `.htm`, `.xhtml`) via tag-stripping structured text/Markdown preview
+//! 100% pure-Rust built-in document parsing & PDF rasterization (`#3`, `#13`, `#43`):
+//! - PDF (`.pdf`): pure-Rust `hayro` CPU page rasterizer + `ToUnicode` text layer extraction
+//! - Word/Rich (`.docx`, `.odt`, `.rtf`): rich structured page/paragraph/table/image IR
+//! - Spreadsheets (`.xlsx`, `.xls`, `.ods`): rich styled workbook IR (`xl/styles.xml` + `calamine`)
+//! - Presentations (`.pptx`): 16:9 / 4:3 positioned slide canvas IR with theme colors & images
+//! - HTML (`.html`, `.htm`, `.xhtml`): structured Markdown/sheet preview
+//!
+//! Zero external Office/PDF/browser subprocesses are spawned. Single-pass parsing derives both
+//! the rich structured IR and the plain Markdown fallback from one decode (`A1`).
 
-mod office_sheets;
+mod docx_rich;
+mod docx_styles;
 mod pdf_html;
-mod visual;
-mod visual_win;
+mod pdf_render;
+mod pptx_rich;
+mod rich_text;
+#[cfg(test)]
+mod tests;
+mod xlsx_rich;
+mod xlsx_styles;
 mod zip_office;
 
-pub(crate) use visual::render_visual_document_pages;
+use akmux_protocol::{
+    WorkspaceDocumentPage, WorkspacePresentationDoc, WorkspaceSlideElement, WorkspaceSpreadsheetDoc, WorkspaceStructuredDoc, WorkspaceWordBlock, WorkspaceWordDoc,
+};
+use pdf_render::render_pdf_bytes_builtin;
 
 const MAX_EXTRACTED_CHARS: usize = 200_000;
+
+pub(crate) struct ParsedDocument
+{
+    pub markdown: String,
+    pub line_count: u32,
+    pub rendered_pages: Vec<WorkspaceDocumentPage>,
+    pub total_pages: Option<u32>,
+    pub renderer_engine: Option<String>,
+    pub structured_doc: Option<WorkspaceStructuredDoc>,
+}
 
 pub(crate) fn document_format_for_ext(ext: &str) -> Option<&'static str>
 {
@@ -32,26 +56,229 @@ pub(crate) fn document_format_for_ext(ext: &str) -> Option<&'static str>
     }
 }
 
-/// Extracts a readable Markdown preview for supported document formats.
-/// Returns `Some((markdown, line_count))` on success, or `None` if format is unsupported.
-pub(crate) fn extract_document_preview(format: &str, bytes: &[u8]) -> Option<(String, u32)>
+/// Single-pass pure-Rust document parser (`A1`): decodes the document once into its structured IR
+/// (or PDF page rasters) and derives the Markdown source/fallback view from that parsed result.
+pub(crate) fn parse_document(format: &str, bytes: &[u8]) -> Option<ParsedDocument>
 {
-    let md = match format {
-        "docx" => zip_office::extract_docx(bytes)?,
-        "xlsx" => office_sheets::extract_xlsx(bytes)?,
-        "pptx" => office_sheets::extract_pptx(bytes)?,
-        "odt" => zip_office::extract_odt(bytes)?,
-        "pdf" => pdf_html::extract_pdf(bytes),
-        "html" => pdf_html::extract_html(bytes),
-        "doc" | "xls" | "ppt" | "ods" | "odp" | "rtf" => format!(
-            "*(Legacy/Office `{}` document — install LibreOffice, WPS, or MS Office for high-fidelity page preview, or click Open to view externally.)*",
-            format.to_ascii_uppercase()
-        ),
-        _ => return None,
-    };
-    let clipped = truncate_chars(&md, MAX_EXTRACTED_CHARS);
-    let lines = clipped.lines().count().max(usize::from(!clipped.is_empty())) as u32;
-    Some((clipped, lines))
+    match format {
+        "pdf" => {
+            let pdf_visual = render_pdf_bytes_builtin(bytes);
+            let md = pdf_html::extract_pdf(bytes);
+            let (rendered_pages, total_pages, renderer_engine) = match pdf_visual {
+                Some(v) => (v.pages, Some(v.total_pages), Some("Built-in PDF".into())),
+                None => (Vec::new(), None, None),
+            };
+            Some(finalize_parsed(md, rendered_pages, total_pages, renderer_engine, None))
+        }
+        "html" => Some(finalize_parsed(pdf_html::extract_html(bytes), Vec::new(), None, None, None)),
+        "docx" => {
+            let doc = docx_rich::parse_docx_structured(bytes)?;
+            let md = word_doc_to_plain_markdown(&doc, "DOCX");
+            Some(finalize_parsed(md, Vec::new(), None, None, Some(WorkspaceStructuredDoc::Word(doc))))
+        }
+        "odt" => {
+            let doc = rich_text::parse_odt_structured(bytes)?;
+            let md = word_doc_to_plain_markdown(&doc, "ODT");
+            Some(finalize_parsed(md, Vec::new(), None, None, Some(WorkspaceStructuredDoc::Word(doc))))
+        }
+        "rtf" => {
+            let doc = rich_text::parse_rtf_structured(bytes)?;
+            let md = word_doc_to_plain_markdown(&doc, "RTF");
+            Some(finalize_parsed(md, Vec::new(), None, None, Some(WorkspaceStructuredDoc::Word(doc))))
+        }
+        "xlsx" | "xls" | "ods" => {
+            let doc = xlsx_rich::parse_spreadsheet_structured(format, bytes)?;
+            let md = spreadsheet_to_plain_markdown(&doc);
+            Some(finalize_parsed(md, Vec::new(), None, None, Some(WorkspaceStructuredDoc::Spreadsheet(doc))))
+        }
+        "pptx" => {
+            let doc = pptx_rich::parse_pptx_structured(bytes)?;
+            let md = presentation_to_plain_markdown(&doc);
+            Some(finalize_parsed(md, Vec::new(), None, None, Some(WorkspaceStructuredDoc::Presentation(doc))))
+        }
+        "doc" | "ppt" | "odp" => {
+            let md = format!(
+                "*(Legacy binary `{}` document — convert to `.docx`/`.pptx`/`.pdf` for full built-in rendering, or click Open to view externally.)*",
+                format.to_ascii_uppercase()
+            );
+            Some(finalize_parsed(md, Vec::new(), None, None, None))
+        }
+        _ => None,
+    }
+}
+
+fn finalize_parsed(
+    md: String,
+    rendered_pages: Vec<WorkspaceDocumentPage>,
+    total_pages: Option<u32>,
+    renderer_engine: Option<String>,
+    structured_doc: Option<WorkspaceStructuredDoc>,
+) -> ParsedDocument
+{
+    let markdown = truncate_chars(&md, MAX_EXTRACTED_CHARS);
+    let line_count = markdown.lines().count().max(usize::from(!markdown.is_empty())) as u32;
+    ParsedDocument {
+        markdown,
+        line_count,
+        rendered_pages,
+        total_pages,
+        renderer_engine,
+        structured_doc,
+    }
+}
+
+fn word_doc_to_plain_markdown(doc: &WorkspaceWordDoc, label: &str) -> String
+{
+    let mut blocks = Vec::new();
+    for pg in &doc.pages {
+        for blk in &pg.blocks {
+            match blk {
+                WorkspaceWordBlock::Paragraph {
+                    heading_level, list_marker, runs, ..
+                } => {
+                    let mut line = String::new();
+                    for run in runs {
+                        let t = run.text.as_str();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if heading_level.is_some() || t.trim().is_empty() {
+                            line.push_str(t);
+                        } else if run.code && !t.contains('`') {
+                            line.push('`');
+                            line.push_str(t.trim());
+                            line.push('`');
+                        } else if run.bold && run.italic {
+                            line.push_str(&format!("***{}***", t.trim()));
+                        } else if run.bold {
+                            line.push_str(&format!("**{}**", t.trim()));
+                        } else if run.italic {
+                            line.push_str(&format!("*{}*", t.trim()));
+                        } else {
+                            line.push_str(t);
+                        }
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(lvl) = heading_level {
+                        blocks.push(format!("{} {trimmed}", "#".repeat((*lvl as usize).clamp(1, 4))));
+                    } else if let Some(marker) = list_marker {
+                        blocks.push(format!("{marker} {trimmed}"));
+                    } else {
+                        blocks.push(trimmed.to_owned());
+                    }
+                }
+                WorkspaceWordBlock::Table { rows, .. } => {
+                    let raw_rows: Vec<Vec<String>> = rows
+                        .iter()
+                        .map(|r| {
+                            r.cells
+                                .iter()
+                                .map(|c| {
+                                    c.paragraphs
+                                        .iter()
+                                        .map(|p| p.iter().map(|run| run.text.as_str()).collect::<String>())
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let md = zip_office::format_markdown_table(&raw_rows, 20, 200);
+                    if !md.is_empty() {
+                        blocks.push(md.trim_end().to_owned());
+                    }
+                }
+                WorkspaceWordBlock::HorizontalRule => blocks.push("---".into()),
+                WorkspaceWordBlock::Image { .. } => {}
+            }
+        }
+    }
+    let body = collapse_blank_lines(&blocks.join("\n\n"));
+    if body.is_empty() {
+        format!("*(Empty {label} document)*")
+    } else {
+        body
+    }
+}
+
+fn spreadsheet_to_plain_markdown(doc: &WorkspaceSpreadsheetDoc) -> String
+{
+    let mut out = String::new();
+    for sh in &doc.sheets {
+        out.push_str(&format!("## {}\n\n", sh.name));
+        let rows: Vec<Vec<String>> = sh
+            .rows
+            .iter()
+            .map(|r| {
+                let mut v = vec![String::new(); sh.col_count.max(1) as usize];
+                for c in &r.cells {
+                    if (c.col as usize) < v.len() {
+                        v[c.col as usize] = c.value.clone();
+                    }
+                }
+                v
+            })
+            .collect();
+        out.push_str(&zip_office::format_markdown_table(&rows, 32, 200));
+        out.push('\n');
+    }
+    out.trim().to_owned()
+}
+
+fn presentation_to_plain_markdown(doc: &WorkspacePresentationDoc) -> String
+{
+    let mut sections = Vec::new();
+    for slide in &doc.slides {
+        let mut s = format!("## Slide {}\n\n", slide.slide_number);
+        for el in &slide.elements {
+            match el {
+                WorkspaceSlideElement::TextBox { is_title, paragraphs, .. } => {
+                    for (idx, p) in paragraphs.iter().enumerate() {
+                        let line: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if *is_title && idx == 0 {
+                            s.push_str(&format!("### {trimmed}\n\n"));
+                        } else if p.bullet {
+                            s.push_str(&format!("{}- {trimmed}\n", "  ".repeat(p.level.min(4) as usize)));
+                        } else {
+                            s.push_str(&format!("{trimmed}\n\n"));
+                        }
+                    }
+                }
+                WorkspaceSlideElement::Table { rows, .. } => {
+                    let raw_rows: Vec<Vec<String>> = rows
+                        .iter()
+                        .map(|r| {
+                            r.cells
+                                .iter()
+                                .map(|c| {
+                                    c.paragraphs
+                                        .iter()
+                                        .map(|p| p.iter().map(|run| run.text.as_str()).collect::<String>())
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    s.push_str(&zip_office::format_markdown_table(&raw_rows, 16, 100));
+                    s.push('\n');
+                }
+                WorkspaceSlideElement::Image { .. } => {}
+            }
+        }
+        if let Some(notes) = &slide.notes {
+            s.push_str(&format!("> Notes: {notes}\n"));
+        }
+        sections.push(s.trim().to_owned());
+    }
+    collapse_blank_lines(&sections.join("\n\n---\n\n"))
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String
@@ -123,108 +350,4 @@ pub(super) fn collapse_blank_lines(raw: &str) -> String
         }
     }
     lines.join("\n").trim().to_owned()
-}
-
-#[cfg(test)]
-mod tests
-{
-    use super::*;
-
-    /// Builds a minimal valid Stored-mode ZIP archive in memory for unit-testing DOCX/XLSX extractors.
-    fn build_stored_zip(files: &[(&str, &[u8])]) -> Vec<u8>
-    {
-        let mut out = Vec::new();
-        let mut cd = Vec::new();
-        for &(name, data) in files {
-            let offset = out.len() as u32;
-            let nb = name.as_bytes();
-            let sz = data.len() as u32;
-            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-            out.extend_from_slice(&20u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&sz.to_le_bytes());
-            out.extend_from_slice(&sz.to_le_bytes());
-            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(nb);
-            out.extend_from_slice(data);
-
-            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&sz.to_le_bytes());
-            cd.extend_from_slice(&sz.to_le_bytes());
-            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&offset.to_le_bytes());
-            cd.extend_from_slice(nb);
-        }
-        let cd_offset = out.len() as u32;
-        let cd_size = cd.len() as u32;
-        out.extend_from_slice(&cd);
-        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
-        out.extend_from_slice(&cd_size.to_le_bytes());
-        out.extend_from_slice(&cd_offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out
-    }
-
-    #[test]
-    fn extracts_html_tables_and_pdf_tounicode_cjk_text()
-    {
-        let (md, lines) = extract_document_preview(
-            "html",
-            b"<h1>Title</h1><p>Hello <strong>bold</strong> &amp; world</p><table><tr><th>K</th><th>V</th></tr><tr><td>A</td><td>1</td></tr></table>",
-        )
-        .unwrap();
-        assert!(md.contains("# Title"));
-        assert!(md.contains("**bold**"));
-        assert!(md.contains("| K | V |"));
-        assert!(lines >= 4);
-
-        let fake_pdf = b"%PDF-1.4\n1 0 obj\nstream\n1 beginbfchar\n<0001> <4E2D>\nendbfchar\nendstream\nendobj\n2 0 obj\nstream\nBT (Hello PDF) Tj <0001> Tj <FEFF6587> Tj ET\nendstream\nendobj\n";
-        let (pdf_md, _) = extract_document_preview("pdf", fake_pdf).unwrap();
-        assert!(pdf_md.contains("Hello PDF"));
-        assert!(pdf_md.contains("中文"));
-    }
-
-    #[test]
-    fn extracts_docx_headings_tables_and_xlsx_named_sparse_sheets()
-    {
-        let doc_xml = br#"<w:document><w:body>
-            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Design Spec</w:t></w:r></w:p>
-            <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Key</w:t></w:r><w:r><w:t> detail</w:t></w:r></w:p>
-            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Col1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Col2</w:t></w:r></w:p></w:tc></w:tr>
-            <w:tr><w:tc><w:p><w:r><w:t>Val1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Val2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
-        </w:body></w:document>"#;
-        let docx = build_stored_zip(&[("word/document.xml", doc_xml)]);
-        let (docx_md, _) = extract_document_preview("docx", &docx).unwrap();
-        assert!(docx_md.contains("# Design Spec"));
-        assert!(docx_md.contains("**Key**"));
-        assert!(docx_md.contains("| Col1 | Col2 |"));
-
-        let wb_xml = br#"<workbook><sheets><sheet name="Q4 Summary" r:id="rId1"/></sheets></workbook>"#;
-        let rels_xml = br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
-        let sh_xml =
-            br#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="C1" t="inlineStr"><is><t>Total</t></is></c></row></sheetData></worksheet>"#;
-        let xlsx = build_stored_zip(&[("xl/workbook.xml", wb_xml), ("xl/_rels/workbook.xml.rels", rels_xml), ("xl/worksheets/sheet1.xml", sh_xml)]);
-        let (xlsx_md, _) = extract_document_preview("xlsx", &xlsx).unwrap();
-        assert!(xlsx_md.contains("## Q4 Summary"));
-        assert!(xlsx_md.contains("| Item |  | Total |"));
-    }
 }

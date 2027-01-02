@@ -107,7 +107,7 @@ impl AkironMuxApp
     {
         let hash = hash_mermaid(&code);
         let show_source = self.mermaid_source_toggles.contains(&hash);
-        let rendered = if show_source { None } else { get_or_render_mermaid(&code, p.is_dark) };
+        let rendered = get_or_render_mermaid(&code, p.is_dark);
         let lang = self.state.language;
         let weak_toggle = cx.entity().downgrade();
         let weak_copy = cx.entity().downgrade();
@@ -138,8 +138,9 @@ impl AkironMuxApp
         };
         let copy_lbl = i18n::text(lang, "code.copy");
 
-        let body: AnyElement = if let Some(svg) = rendered {
-            let disp_w = svg.width.clamp(180.0, 960.0);
+        let body: AnyElement = if !show_source {
+            let svg = rendered.expect("checked rendered.is_some() above");
+            let disp_w = svg.width.max(180.0);
             let disp_h = svg.height.clamp(96.0, 620.0);
             let diagram_bg = if p.is_dark { rgb(0x1B1C20) } else { rgb(0xFFFFFF) };
             div()

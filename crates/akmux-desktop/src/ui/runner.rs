@@ -116,7 +116,13 @@ pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener:
                         let fq_close = fq.clone();
                         let tray_inner = tray_chk.clone();
                         window.on_window_should_close(cx, move |window, cx| {
-                            persist_window_bounds(capture_window_bounds(window));
+                            let bounds = capture_window_bounds(window);
+                            persist_window_bounds(bounds);
+                            if let Some(weak) = app_close.borrow().clone() {
+                                let _ = weak.update(cx, |app, _| {
+                                    app.state.preferences.window_bounds = Some(bounds);
+                                });
+                            }
                             let prefs = DesktopPreferences::load_from(&DesktopPreferences::default_path());
                             // If tray is unavailable on this OS/compositor, always quit cleanly so no unreachable headless process remains (`P0-3`).
                             let should_quit = fq_close.load(Ordering::SeqCst) || prefs.window_close_action == WindowCloseAction::QuitApp || !tray_inner.is_active();
@@ -235,7 +241,7 @@ pub fn run_desktop_with_instance(client: Arc<dyn HostClient>, instance_listener:
                                                         }
                                                         DesktopTrayEvent::OpenThread(tid) => {
                                                             app.active_overlay = ActiveOverlay::None;
-                                                            let _ = app.state.select_thread(tid);
+                                                            app.switch_to_thread(tid, window, cx);
                                                         }
                                                         DesktopTrayEvent::ShowWindow | DesktopTrayEvent::QuitApp => {}
                                                     }

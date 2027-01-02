@@ -287,6 +287,7 @@ impl WorkspaceState
         }
         self.new_thread_draft.text.clear();
         self.thread_cache.remove(&thread_id);
+        self.active_thread_mutation_gen = self.active_thread_mutation_gen.wrapping_add(1);
         if let RpcResponse::TurnQueued { turn_id, queued_position, .. } = resp {
             if queued_position > 0 {
                 self.queued_draft_overrides.insert(turn_id.clone(), (text, mentions));

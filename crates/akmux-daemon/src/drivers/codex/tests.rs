@@ -60,7 +60,42 @@ fn replays_phase0_redacted_codex_capture_through_real_driver_dispatcher()
             ..
         }
     )));
-    assert_eq!(state.approvals.lock().unwrap().len(), 1);
+    assert_eq!(
+        state.approvals.lock().unwrap().len(),
+        0,
+        "serverRequest/resolved + turn/completed must clear pending approvals"
+    );
+}
+
+#[test]
+fn codex_server_request_filtering_item_completed_and_server_resolved_clean_approvals()
+{
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    let state = mk_state(Some("turn-clean-1"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    // Non-approval server requests (auth refresh / attestation) must NEVER spawn approval cards.
+    let auth_req = r#"{"id":7,"method":"account/chatgptAuthTokens/refresh","params":{"reason":"unauthorized"}}"#;
+    dispatch_codex_message(serde_json::from_str(auth_req).unwrap(), &pending, &state, &tx);
+    assert!(state.approvals.lock().unwrap().is_empty());
+    assert!(rx.try_recv().is_err());
+
+    // Command approval auto-clears when `item/completed` arrives for that `itemId` (`#48`).
+    let apr = r#"{"id":88,"method":"item/commandExecution/requestApproval","params":{"threadId":"th-1","turnId":"ct-1","itemId":"call-88","command":"cargo check"}}"#;
+    dispatch_codex_message(serde_json::from_str(apr).unwrap(), &pending, &state, &tx);
+    assert!(state.approvals.lock().unwrap().contains_key("codex-apr-88"));
+    let _ = rx.try_recv().unwrap();
+
+    let done = r#"{"method":"item/completed","params":{"threadId":"th-1","turnId":"ct-1","item":{"type":"commandExecution","id":"call-88","command":"cargo check"}}}"#;
+    dispatch_codex_message(serde_json::from_str(done).unwrap(), &pending, &state, &tx);
+    assert!(!state.approvals.lock().unwrap().contains_key("codex-apr-88"));
+    let mut saw_resolved = false;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, DriverEvent::ApprovalResolved { approval_id, .. } if approval_id == "codex-apr-88") {
+            saw_resolved = true;
+        }
+    }
+    assert!(saw_resolved, "item/completed must emit ApprovalResolved for stale pending approval");
 }
 
 #[test]

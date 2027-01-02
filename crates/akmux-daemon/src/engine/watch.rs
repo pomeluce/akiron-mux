@@ -248,12 +248,12 @@ fn compute_workspace_fingerprint(cwd: &str, open_rel: Option<&str>, expanded_dir
     // Track Git index/HEAD so status badges auto-refresh after CLI git ops too.
     push_path_fp(&mut out, root.join(".git/index"));
     push_path_fp(&mut out, root.join(".git/HEAD"));
-    if let Some(rel) = open_rel.filter(|s| !s.is_empty() && !s.contains("..")) {
+    if let Some(rel) = open_rel.filter(|s| is_safe_relative_watch_path(s)) {
         push_path_fp(&mut out, root.join(rel));
     }
     collect_dir_entries_fp(&root, &mut out);
     for rel_dir in expanded_dirs.iter().take(48) {
-        if rel_dir.is_empty() || rel_dir.contains("..") {
+        if !is_safe_relative_watch_path(rel_dir) {
             continue;
         }
         let dir = root.join(rel_dir);
@@ -261,6 +261,19 @@ fn compute_workspace_fingerprint(cwd: &str, open_rel: Option<&str>, expanded_dir
         collect_dir_entries_fp(&dir, &mut out);
     }
     out
+}
+
+fn is_safe_relative_watch_path(rel: &str) -> bool
+{
+    let trimmed = rel.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['/', '\\']) {
+        return false;
+    }
+    let p = Path::new(trimmed);
+    !p.is_absolute()
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
 }
 
 fn collect_dir_entries_fp(dir: &Path, out: &mut Vec<(PathBuf, i64, i64)>)
@@ -299,11 +312,10 @@ fn collect_shallow_dir_fps(dir: &Path, out: &mut Vec<(PathBuf, i64, i64)>)
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten().take(32) {
-        let path = entry.path();
-        if path.is_dir() {
-            push_path_fp(out, path);
-        }
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).take(32).collect();
+    dirs.sort();
+    for path in dirs {
+        push_path_fp(out, path);
     }
 }
 

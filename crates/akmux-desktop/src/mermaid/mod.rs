@@ -366,4 +366,32 @@ mod tests
         let pie_svg = render_mermaid_to_svg(pie, false).expect("pie svg");
         assert!(String::from_utf8(pie_svg.svg_bytes).unwrap().contains("Dogs"));
     }
+
+    #[test]
+    fn renders_rl_bt_flowcharts_quoted_semicolons_and_multi_root_mindmap()
+    {
+        // Quoted semicolon inside node label must not truncate the edge (`L4`).
+        let semi = "flowchart LR\n  A[\"Alpha; Beta\"] --> B[\"Gamma\"]";
+        let semi_svg = render_mermaid_to_svg(semi, false).expect("quoted semicolon");
+        let semi_xml = String::from_utf8(semi_svg.svg_bytes).unwrap();
+        assert!(semi_xml.contains("Alpha; Beta") && semi_xml.contains("Gamma") && semi_xml.contains("<path"));
+
+        // RL and BT forward edges must NOT route as back-edge outer return loops (`L4`).
+        let rl = "flowchart RL\n  Start --> End";
+        let rl_svg = render_mermaid_to_svg(rl, false).expect("RL flowchart");
+        let rl_xml = String::from_utf8(rl_svg.svg_bytes).unwrap();
+        assert!(rl_xml.contains("Start") && rl_xml.contains("End") && rl_xml.contains("<path"));
+
+        let bt = "flowchart BT\n  Bottom --> Top";
+        let bt_svg = render_mermaid_to_svg(bt, true).expect("BT flowchart");
+        let bt_xml = String::from_utf8(bt_svg.svg_bytes).unwrap();
+        assert!(bt_xml.contains("Bottom") && bt_xml.contains("Top"));
+
+        // Multi-root mindmap lays out all depth-0 roots without overlapping at y=0 (`L4`).
+        let multi = "mindmap\n  RootA\n    ChildA\n  RootB\n    ChildB";
+        let multi_svg = render_mermaid_to_svg(multi, false).expect("multi-root mindmap");
+        let multi_xml = String::from_utf8(multi_svg.svg_bytes).unwrap();
+        assert!(multi_xml.contains("RootA") && multi_xml.contains("RootB") && multi_xml.contains("ChildB"));
+        assert!(!multi_xml.contains("y=\"0.0\""));
+    }
 }

@@ -57,7 +57,7 @@ impl LocalMcpHttpServer
                         let h = handler.clone();
                         let auth = expected_auth.clone();
                         tokio::spawn(async move {
-                            let _ = tokio::time::timeout(Duration::from_secs(30), handle_http_mcp(&mut stream, h, &auth)).await;
+                            let _ = tokio::time::timeout(Duration::from_secs(120), handle_http_mcp(&mut stream, h, &auth)).await;
                         });
                     }
                 }

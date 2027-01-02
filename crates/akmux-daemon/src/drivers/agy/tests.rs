@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use akmux_protocol::*;
@@ -17,6 +18,7 @@ fn mk_state(turn_id: Option<&str>, mode: ApprovalPermissionMode, auto_reply_tx: 
         question_bridge: Arc::new(Mutex::new(AgyTurnQuestionBridge::default())),
         current_turn_id: Arc::new(Mutex::new(turn_id.map(ToOwned::to_owned))),
         live_permission_mode: Arc::new(Mutex::new(mode)),
+        loading_history: Arc::new(AtomicBool::new(false)),
         auto_reply_tx,
     }
 }
@@ -256,4 +258,36 @@ fn live_permission_mode_enforces_both_directions_mid_turn_and_resolves_open_appr
         evaluate_agy_permission(ApprovalPermissionMode::Plan, "write_file", "edit", "", &opts),
         LivePermissionDecision::AutoDeny("deny".into())
     );
+}
+
+#[test]
+fn agy_tool_completion_resolves_stale_pending_approval_and_session_load_suppresses_replay()
+{
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    let state = mk_state(Some("turn-agy-clean"), ApprovalPermissionMode::Ask, None);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    // During `session/load`, replayed updates must NOT emit ghost question/tool events.
+    state.loading_history.store(true, std::sync::atomic::Ordering::SeqCst);
+    let replay = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"old_q","name":"ask_question","args":{"questions":[{"question":"Stale?"}]},"status":"pending"}}}"#;
+    dispatch_agy_message(serde_json::from_str(replay).unwrap(), &pending, &state, &tx);
+    assert!(rx.try_recv().is_err(), "session/load replay must not emit live events");
+    state.loading_history.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // Once a tool call finishes, any still-pending approval for that `toolCallId` auto-resolves (`#48`).
+    let perm = r#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"toolCall":{"toolCallId":"call_99","name":"run_command","kind":"execute","title":"echo ok"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}"#;
+    dispatch_agy_message(serde_json::from_str(perm).unwrap(), &pending, &state, &tx);
+    assert!(state.approvals.lock().unwrap().contains_key("agy-apr-p1"));
+    let _ = rx.try_recv().unwrap();
+
+    let done = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_99","name":"run_command","status":"completed","kind":"execute"}}}"#;
+    dispatch_agy_message(serde_json::from_str(done).unwrap(), &pending, &state, &tx);
+    assert!(!state.approvals.lock().unwrap().contains_key("agy-apr-p1"));
+    let mut saw_resolved = false;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, DriverEvent::ApprovalResolved { approval_id, .. } if approval_id == "agy-apr-p1") {
+            saw_resolved = true;
+        }
+    }
+    assert!(saw_resolved, "completing tool_call must emit ApprovalResolved for stale pending approval");
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use akmux_protocol::ApprovalPermissionMode;
 use serde_json::{json, Value};
 
-use crate::drivers::jsonrpc::JsonRpcStdioProcess;
+use crate::drivers::jsonrpc::{JsonRpcStdioProcess, SESSION_BOOTSTRAP_RPC_TIMEOUT};
 use crate::drivers::{DriverError, McpHttpEndpoint};
 
 /// Maps AkironMux's 4-tier `ApprovalPermissionMode` to the ACP `modeId`.
@@ -43,7 +43,7 @@ pub fn build_acp_mcp_servers(endpoints: &[McpHttpEndpoint]) -> Value
 pub async fn acp_initialize(process: &Arc<JsonRpcStdioProcess>) -> Result<Value, DriverError>
 {
     process
-        .request(
+        .request_with_timeout(
             "initialize",
             json!({
                 "protocolVersion": 1,
@@ -56,6 +56,7 @@ pub async fn acp_initialize(process: &Arc<JsonRpcStdioProcess>) -> Result<Value,
                     "version": env!("CARGO_PKG_VERSION")
                 }
             }),
+            SESSION_BOOTSTRAP_RPC_TIMEOUT,
         )
         .await
 }
@@ -64,12 +65,13 @@ pub async fn acp_initialize(process: &Arc<JsonRpcStdioProcess>) -> Result<Value,
 pub async fn acp_session_new(process: &Arc<JsonRpcStdioProcess>, cwd: &str, mcp_endpoints: &[McpHttpEndpoint]) -> Result<String, DriverError>
 {
     let res = process
-        .request(
+        .request_with_timeout(
             "session/new",
             json!({
                 "cwd": cwd,
                 "mcpServers": build_acp_mcp_servers(mcp_endpoints),
             }),
+            SESSION_BOOTSTRAP_RPC_TIMEOUT,
         )
         .await?;
     res["sessionId"]
@@ -82,13 +84,14 @@ pub async fn acp_session_new(process: &Arc<JsonRpcStdioProcess>, cwd: &str, mcp_
 pub async fn acp_session_load(process: &Arc<JsonRpcStdioProcess>, session_id: &str, cwd: &str, mcp_endpoints: &[McpHttpEndpoint]) -> Result<Value, DriverError>
 {
     process
-        .request(
+        .request_with_timeout(
             "session/load",
             json!({
                 "sessionId": session_id,
                 "cwd": cwd,
                 "mcpServers": build_acp_mcp_servers(mcp_endpoints),
             }),
+            SESSION_BOOTSTRAP_RPC_TIMEOUT,
         )
         .await
 }

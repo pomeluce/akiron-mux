@@ -186,9 +186,12 @@ pub struct WorkspaceFilePreview
     /// Total document page count when known (`#39`).
     #[serde(default)]
     pub total_pages: Option<u32>,
-    /// Name of the native visual renderer used (e.g. `"Poppler"`, `"WinRT PDF"`, `"LibreOffice"`, `"WPS Office"`).
+    /// Name of the built-in visual renderer used (e.g. `"Built-in PDF"`).
     #[serde(default)]
     pub renderer_engine: Option<String>,
+    /// Rich in-process structured document IR (Word pages, styled Excel sheets, 16:9 PPTX slides, `#43`).
+    #[serde(default)]
+    pub structured_doc: Option<super::WorkspaceStructuredDoc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

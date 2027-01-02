@@ -13,7 +13,7 @@ use akmux_protocol::*;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::jsonrpc::{format_turn_prompt, JsonRpcIncomingLine, JsonRpcStdioProcess};
+use super::jsonrpc::{format_turn_prompt, JsonRpcIncomingLine, JsonRpcStdioProcess, QUICK_CONFIG_RPC_TIMEOUT, SESSION_BOOTSTRAP_RPC_TIMEOUT};
 use super::{AgentDriver, BoxFuture, DriverError, DriverEvent, DriverSession, DriverStartRequest, DriverTurnInput, McpHttpEndpoint, SessionReconfigureOutcome};
 
 pub type CodexIncomingLine = JsonRpcIncomingLine;
@@ -97,12 +97,13 @@ impl CodexAppServerDriver
 
         let _init = session
             .process
-            .request(
+            .request_with_timeout(
                 "initialize",
                 json!({
                     "clientInfo": { "name": "akmuxd", "version": env!("CARGO_PKG_VERSION") },
                     "capabilities": { "experimentalApi": true }
                 }),
+                SESSION_BOOTSTRAP_RPC_TIMEOUT,
             )
             .await?;
         session.process.notify("initialized", None).await?;
@@ -194,7 +195,7 @@ impl AgentDriver for CodexAppServerDriver
             if !req.mcp_endpoints.is_empty() {
                 params["config"] = json!({ "mcp_servers": build_codex_mcp_servers(&req.mcp_endpoints) });
             }
-            let res = session.process.request("thread/start", params).await?;
+            let res = session.process.request_with_timeout("thread/start", params, SESSION_BOOTSTRAP_RPC_TIMEOUT).await?;
             let tid = res["thread"]["id"]
                 .as_str()
                 .or_else(|| res["threadId"].as_str())
@@ -229,7 +230,7 @@ impl AgentDriver for CodexAppServerDriver
             if !req.mcp_endpoints.is_empty() {
                 params["config"] = json!({ "mcp_servers": build_codex_mcp_servers(&req.mcp_endpoints) });
             }
-            let _res = session.process.request("thread/resume", params).await?;
+            let _res = session.process.request_with_timeout("thread/resume", params, SESSION_BOOTSTRAP_RPC_TIMEOUT).await?;
             if let Ok(mut guard) = session.native_thread_id.lock() {
                 *guard = Some(native_session_id.clone());
             }
@@ -257,7 +258,7 @@ impl DriverSession for CodexSession
                 *cur = None;
             }
             if akmux_protocol::extract_compact_instructions(&input.text).is_some() && input.attachments.is_empty() && input.browser_annotations.is_empty() {
-                let _ = self.process.request("thread/compact/start", json!({ "threadId": thread_id })).await?;
+                let _ = self.process.request_until_closed("thread/compact/start", json!({ "threadId": thread_id })).await?;
                 return Ok(());
             }
             let effective_approval = input
@@ -292,7 +293,7 @@ impl DriverSession for CodexSession
             if let Some(effort) = input.reasoning_effort {
                 params["effort"] = Value::String(effort);
             }
-            let res = self.process.request("turn/start", params).await?;
+            let res = self.process.request_with_timeout("turn/start", params, SESSION_BOOTSTRAP_RPC_TIMEOUT).await?;
             if let Some(codex_tid) = res["turn"]["id"].as_str().or_else(|| res["turnId"].as_str()) {
                 if let Ok(mut map) = self.active_turn_map.lock() {
                     map.insert(codex_tid.to_owned(), input.turn_id);
@@ -311,7 +312,10 @@ impl DriverSession for CodexSession
             let thread_id = self.native_session_id().ok_or_else(|| DriverError::Protocol("codex session has no threadId".into()))?;
             let codex_turn_id = self.current_codex_turn_id.lock().ok().and_then(|g| g.clone());
             if let Some(tid) = codex_turn_id {
-                let _ = self.process.request("turn/interrupt", json!({ "threadId": thread_id, "turnId": tid })).await?;
+                let _ = self
+                    .process
+                    .request_with_timeout("turn/interrupt", json!({ "threadId": thread_id, "turnId": tid }), QUICK_CONFIG_RPC_TIMEOUT)
+                    .await?;
             }
             Ok(())
         })
@@ -326,7 +330,7 @@ impl DriverSession for CodexSession
             };
             let prompt_text = format_turn_prompt(&input);
             let params = json!({ "threadId": thread_id, "expectedTurnId": expected_tid, "input": [{ "type": "text", "text": prompt_text }] });
-            Ok(self.process.request("turn/steer", params).await.is_ok())
+            Ok(self.process.request_with_timeout("turn/steer", params, QUICK_CONFIG_RPC_TIMEOUT).await.is_ok())
         })
     }
 
@@ -341,12 +345,22 @@ impl DriverSession for CodexSession
                 .and_then(|mut map| map.remove(&approval_id))
                 .ok_or_else(|| DriverError::ApprovalConflict(approval_id.clone()))?;
             match pending {
-                CodexPendingApproval::Standard { rpc_id, .. } => {
-                    let codex_decision = match decision.option_id.as_str() {
-                        "allow" | "allow_once" | "accept" => "accept",
-                        "allow_always" | "acceptForSession" => "acceptForSession",
-                        "cancel" => "cancel",
-                        _ => "decline",
+                CodexPendingApproval::Standard { rpc_id, method, .. } => {
+                    let is_legacy = matches!(method.as_str(), "execCommandApproval" | "applyPatchApproval");
+                    let codex_decision = if is_legacy {
+                        match decision.option_id.as_str() {
+                            "allow" | "allow_once" | "accept" => json!("approved"),
+                            "allow_always" | "acceptForSession" => json!("approved_for_session"),
+                            "cancel" => json!("abort"),
+                            _ => json!({ "denied": { "rejection": "User declined" } }),
+                        }
+                    } else {
+                        match decision.option_id.as_str() {
+                            "allow" | "allow_once" | "accept" => json!("accept"),
+                            "allow_always" | "acceptForSession" => json!("acceptForSession"),
+                            "cancel" => json!("cancel"),
+                            _ => json!("decline"),
+                        }
                     };
                     self.process.send_response(rpc_id, json!({ "decision": codex_decision })).await
                 }
@@ -464,7 +478,10 @@ impl DriverSession for CodexSession
             if name.is_empty() {
                 return Ok(());
             }
-            self.process.request("thread/name/set", json!({ "threadId": thread_id, "name": name })).await.map(|_| ())
+            self.process
+                .request_with_timeout("thread/name/set", json!({ "threadId": thread_id, "name": name }), QUICK_CONFIG_RPC_TIMEOUT)
+                .await
+                .map(|_| ())
         })
     }
 

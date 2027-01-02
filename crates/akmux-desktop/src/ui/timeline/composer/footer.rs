@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::i18n::{self, Language};
+use crate::i18n;
 use crate::theme::NeutralPalette;
 use crate::ui::{icons, ActiveOverlay, AkironMuxApp};
 
@@ -219,16 +219,7 @@ impl AkironMuxApp
     {
         let lang = self.state.language;
         let perm_mode = self.state.selected_composer_permission();
-        let (perm_icon, perm_label) = match (perm_mode, lang) {
-            (ApprovalPermissionMode::Plan, Language::ZhCn) => (IconName::Eye, "规划"),
-            (ApprovalPermissionMode::Plan, Language::English) => (IconName::Eye, "Plan"),
-            (ApprovalPermissionMode::Ask, Language::ZhCn) => (IconName::Shield, "按需审批"),
-            (ApprovalPermissionMode::Ask, Language::English) => (IconName::Shield, "Ask"),
-            (ApprovalPermissionMode::AutoEdit, Language::ZhCn) => (IconName::FilePen, "自动"),
-            (ApprovalPermissionMode::AutoEdit, Language::English) => (IconName::FilePen, "Auto"),
-            (ApprovalPermissionMode::FullAccess, Language::ZhCn) => (IconName::ShieldAlert, "完全访问"),
-            (ApprovalPermissionMode::FullAccess, Language::English) => (IconName::ShieldAlert, "Full access"),
-        };
+        let (perm_icon, perm_label) = crate::ui::icons::permission_mode_badge(perm_mode, lang);
         let context_ring_el = self.render_context_ring(selected_agent, p, cx);
 
         div()

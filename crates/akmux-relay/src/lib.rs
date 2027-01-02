@@ -9,7 +9,7 @@
 //! - Serves HTTP `POST /push` accepting ONLY `{ device_push_token, ciphertext_blob }` (`deny_unknown_fields`)
 //!   with zero plaintext business content.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -18,15 +18,18 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 const MAX_FRAMES_PER_SECOND: u32 = 240;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RELAY_SLOTS: usize = 2048;
+const MAX_CONCURRENT_CONNS: usize = 4096;
 const MAX_PUSH_BODY_BYTES: usize = 64 * 1024;
+const PUSH_TOTAL_DEADLINE: Duration = Duration::from_secs(10);
 const PEER_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(serde::Deserialize)]
@@ -57,7 +60,7 @@ pub struct RelayHub
     next_conn_id: Arc<AtomicU64>,
     slots: Arc<StdMutex<HashMap<String, HostSlot>>>,
     forwarded_frames: Arc<AtomicU64>,
-    forwarded_push_envelopes: Arc<Mutex<Vec<akmux_protocol::OpaquePushEnvelope>>>,
+    forwarded_push_envelopes: Arc<Mutex<VecDeque<akmux_protocol::OpaquePushEnvelope>>>,
 }
 
 impl RelayHub
@@ -81,16 +84,16 @@ impl RelayHub
         }
         let mut q = self.forwarded_push_envelopes.lock().await;
         if q.len() >= 1000 {
-            q.remove(0);
+            q.pop_front();
         }
-        q.push(env);
+        q.push_back(env);
         Ok(())
     }
 
     pub async fn drain_recorded_pushes(&self) -> Vec<akmux_protocol::OpaquePushEnvelope>
     {
         let mut q = self.forwarded_push_envelopes.lock().await;
-        std::mem::take(&mut *q)
+        q.drain(..).collect()
     }
 
     pub async fn serve(self, bind_addr: SocketAddr) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)>
@@ -98,11 +101,17 @@ impl RelayHub
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
         let hub = self;
+        let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
+                let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
                 let h = hub.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let _ = h.dispatch_connection(stream).await;
                 });
             }
@@ -127,10 +136,11 @@ impl RelayHub
 
     async fn handle_http_push(&self, mut stream: TcpStream) -> Result<(), String>
     {
+        let deadline = tokio::time::Instant::now() + PUSH_TOTAL_DEADLINE;
         let mut buf = Vec::with_capacity(4096);
         let mut chunk = [0u8; 2048];
         let header_end = loop {
-            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+            let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk))
                 .await
                 .map_err(|_| "push read timeout".to_owned())?
                 .map_err(|e| e.to_string())?;
@@ -142,7 +152,7 @@ impl RelayHub
                 break pos + 4;
             }
             if buf.len() > 16 * 1024 {
-                let _ = write_http_response(&mut stream, 413, "headers too large").await;
+                let _ = write_http_text(&mut stream, 413, "headers too large").await;
                 return Err("headers too large".into());
             }
         };
@@ -156,12 +166,12 @@ impl RelayHub
             })
             .unwrap_or(0);
         if content_len == 0 || content_len > MAX_PUSH_BODY_BYTES {
-            let _ = write_http_response(&mut stream, 400, "invalid content-length").await;
+            let _ = write_http_text(&mut stream, 400, "invalid content-length").await;
             return Err("invalid push content-length".into());
         }
 
         while buf.len() < header_end + content_len {
-            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+            let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk))
                 .await
                 .map_err(|_| "push body timeout".to_owned())?
                 .map_err(|e| e.to_string())?;
@@ -170,7 +180,11 @@ impl RelayHub
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        let body = &buf[header_end..(header_end + content_len).min(buf.len())];
+        if buf.len() < header_end + content_len {
+            let _ = write_http_text(&mut stream, 400, "incomplete push request body").await;
+            return Err("incomplete push body".into());
+        }
+        let body = &buf[header_end..header_end + content_len];
         match serde_json::from_slice::<StrictOpaquePushEnvelope>(body) {
             Ok(strict) => {
                 let env = akmux_protocol::OpaquePushEnvelope {
@@ -179,17 +193,17 @@ impl RelayHub
                 };
                 match self.submit_opaque_push(env).await {
                     Ok(()) => {
-                        let _ = write_http_response(&mut stream, 202, r#"{"accepted":true}"#).await;
+                        let _ = write_http_json(&mut stream, 202, r#"{"accepted":true}"#).await;
                         Ok(())
                     }
                     Err(err) => {
-                        let _ = write_http_response(&mut stream, 400, &err).await;
+                        let _ = write_http_text(&mut stream, 400, &err).await;
                         Err(err)
                     }
                 }
             }
             Err(_) => {
-                let _ = write_http_response(&mut stream, 400, "envelope must contain ONLY device_push_token and ciphertext_blob").await;
+                let _ = write_http_text(&mut stream, 400, "envelope must contain ONLY device_push_token and ciphertext_blob").await;
                 Err("invalid push envelope".into())
             }
         }
@@ -216,7 +230,6 @@ impl RelayHub
                 host_id: String,
             },
             RejectAndClose(String),
-            InvalidRoute(String),
         }
         let mut registration: Option<Registration> = None;
 
@@ -226,10 +239,9 @@ impl RelayHub
                 let route_path = req.uri().path().to_owned();
                 let parts: Vec<&str> = route_path.trim_matches('/').split('/').collect();
                 if parts.len() != 2 || !matches!(parts[0], "host" | "client") || parts[1].is_empty() {
-                    registration = Some(Registration::InvalidRoute(format!(
-                        "invalid relay route `{route_path}`; expected /host/<id> or /client/<id>"
-                    )));
-                    return Ok(resp);
+                    let mut err_resp = ErrorResponse::new(Some(format!("invalid relay route `{route_path}`; expected /host/<id> or /client/<id>")));
+                    *err_resp.status_mut() = StatusCode::BAD_REQUEST;
+                    return Err(err_resp);
                 }
                 let is_host = parts[0] == "host";
                 let host_id = parts[1].to_owned();
@@ -287,10 +299,6 @@ impl RelayHub
                 let _ = ws_write.send(Message::Close(None)).await;
                 return Err(reason);
             }
-            Some(Registration::InvalidRoute(reason)) => {
-                let _ = ws_write.send(Message::Close(None)).await;
-                return Err(reason);
-            }
             None => return Err("missing websocket route registration".into()),
         };
 
@@ -305,9 +313,14 @@ impl RelayHub
 
         let mut window_start = Instant::now();
         let mut window_count = 0u32;
+        let mut last_data_at = Instant::now();
 
         loop {
-            let next_msg = tokio::time::timeout(IDLE_TIMEOUT, ws_read.next()).await;
+            let remaining_idle = IDLE_TIMEOUT.saturating_sub(last_data_at.elapsed());
+            if remaining_idle.is_zero() {
+                break;
+            }
+            let next_msg = tokio::time::timeout(remaining_idle, ws_read.next()).await;
             let msg = match next_msg {
                 Ok(Some(Ok(m))) => m,
                 _ => break,
@@ -316,11 +329,8 @@ impl RelayHub
             if msg.is_close() {
                 break;
             }
-            if !msg.is_binary() && !msg.is_text() {
-                continue;
-            }
 
-            // Per-connection rate limit: close cleanly instead of dropping encrypted Noise frames!
+            // Count ALL inbound frames (including Ping/Pong control frames) against the rate limit (`D7`).
             if window_start.elapsed() >= Duration::from_secs(1) {
                 window_start = Instant::now();
                 window_count = 0;
@@ -330,6 +340,11 @@ impl RelayHub
                 let _ = tx.try_send(Message::Close(None));
                 break;
             }
+
+            if !msg.is_binary() && !msg.is_text() {
+                continue;
+            }
+            last_data_at = Instant::now();
 
             // Forward opaque ciphertext frame directly to peer without inspecting bytes
             let peer_tx = {
@@ -391,7 +406,17 @@ impl RelayHub
     }
 }
 
-async fn write_http_response(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()>
+async fn write_http_json(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()>
+{
+    write_http_response(stream, status, "application/json", body).await
+}
+
+async fn write_http_text(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()>
+{
+    write_http_response(stream, status, "text/plain; charset=utf-8", body).await
+}
+
+async fn write_http_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &str) -> std::io::Result<()>
 {
     let reason = match status {
         202 => "Accepted",
@@ -400,7 +425,7 @@ async fn write_http_response(stream: &mut TcpStream, status: u16, body: &str) ->
         _ => "Error",
     };
     let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(resp.as_bytes()).await?;

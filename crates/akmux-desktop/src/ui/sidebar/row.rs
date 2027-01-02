@@ -73,7 +73,7 @@ fn render_status_tag(status: SidebarThreadStatus, lang: i18n::Language, p: Neutr
     };
 
     div()
-        .h(px(18.))
+        .h(px(19.))
         .px_1p5()
         .rounded_full()
         .flex_shrink_0()
@@ -86,8 +86,9 @@ fn render_status_tag(status: SidebarThreadStatus, lang: i18n::Language, p: Neutr
         .when(show_dot, |el| el.child(div().w(px(5.)).h(px(5.)).rounded_full().bg(rgb(p.accent_bg))))
         .child(
             div()
-                .text_size(px(10.))
-                .line_height(px(11.))
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .mb(px(1.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color)
                 .child(i18n::text(lang, label_key)),

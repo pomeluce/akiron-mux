@@ -128,6 +128,7 @@ fn ssh_bridge_args_reuse_ssh_config_and_invoke_bridge_stdio()
 {
     let args = build_ssh_bridge_args("gpu-box", None);
     assert!(args.contains(&"-T".to_owned()));
+    assert!(args.contains(&"ConnectTimeout=10".to_owned()));
     assert!(args.contains(&"--".to_owned()));
     assert!(args.contains(&"gpu-box".to_owned()));
     assert!(args.ends_with(&["--".to_owned(), "gpu-box".to_owned(), "akmuxd".to_owned(), "bridge-stdio".to_owned()]));
@@ -135,6 +136,38 @@ fn ssh_bridge_args_reuse_ssh_config_and_invoke_bridge_stdio()
     assert!(custom.ends_with(&["/opt/bin/akmuxd".to_owned(), "bridge-stdio".to_owned()]));
     assert!(SshTunnelHostAdapter::connect("-oProxyCommand=id", None).is_err());
     assert!(SshTunnelHostAdapter::connect("host with space", None).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_bridge_handshake_times_out_and_kills_stalled_child()
+{
+    let info = HostInfo {
+        host_id: "ssh:stall".into(),
+        display_name: "stall".into(),
+        kind: HostKind::Remote,
+        status: HostStatus::Connecting,
+        transport: TransportMode::SshTunnel,
+        os: "linux".into(),
+        arch: String::new(),
+        home_dir: String::new(),
+        general_root_dir: String::new(),
+        daemon_version: String::new(),
+        protocol_version: 0,
+        distribution: None,
+        latency_ms: None,
+        status_reason: None,
+        enabled_agents: Vec::new(),
+        registered_agents: Vec::new(),
+    };
+    let started = std::time::Instant::now();
+    let err = match StdioBridgeHostAdapter::spawn_with_timeout("sh", &["-c".into(), "sleep 30".into()], info, Duration::from_millis(120)) {
+        Ok(_) => panic!("stalled bridge should time out"),
+        Err(err) => err,
+    };
+    assert_eq!(err.code, RpcErrorCode::Timeout);
+    assert!(err.message.contains("timed out"), "unexpected error: {}", err.message);
+    assert!(started.elapsed() < Duration::from_secs(3));
 }
 
 fn spawn_mock_e2ee_responder(host_kp: StaticKeypair, host_id: &'static str) -> (std::net::SocketAddr, std::thread::JoinHandle<()>)

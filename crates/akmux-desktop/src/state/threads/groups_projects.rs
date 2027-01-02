@@ -189,48 +189,79 @@ impl WorkspaceState
 
     pub fn set_session_sort(&mut self, mode: crate::state::SessionSortMode)
     {
-        self.session_sort = mode;
         if mode == crate::state::SessionSortMode::Manual && self.sidebar_order.manual_session_order.is_empty() {
-            self.sidebar_order.manual_session_order = self.threads.iter().filter(|t| !t.archived).map(|t| t.id.clone()).collect();
+            let (visual_ids, _) = self.collect_visual_session_buckets();
+            self.sidebar_order.manual_session_order = visual_ids;
         }
+        self.session_sort = mode;
         self.persist_sidebar_collapse_state();
     }
 
     pub fn set_project_sort(&mut self, mode: crate::state::ProjectSortMode)
     {
-        self.project_sort = mode;
         if mode == crate::state::ProjectSortMode::Manual && self.sidebar_order.manual_project_order.is_empty() {
-            self.sidebar_order.manual_project_order = self.projects.iter().map(|p| p.id.clone()).collect();
+            self.sidebar_order.manual_project_order = self.sidebar_projection().project_buckets.into_iter().map(|(p, _)| p.id).collect();
         }
+        self.project_sort = mode;
         self.persist_sidebar_collapse_state();
+    }
+
+    fn collect_visual_session_buckets(&self) -> (Vec<String>, Vec<Vec<String>>)
+    {
+        let proj = self.sidebar_projection();
+        let mut buckets: Vec<Vec<String>> = vec![
+            proj.pinned_sessions.into_iter().map(|t| t.id).collect(),
+            proj.ungrouped_sessions.into_iter().map(|t| t.id).collect(),
+        ];
+        for (_, items) in proj.grouped_sessions {
+            buckets.push(items.into_iter().map(|t| t.id).collect());
+        }
+        for (_, items) in proj.project_buckets {
+            buckets.push(items.into_iter().map(|t| t.id).collect());
+        }
+        let ids: Vec<String> = buckets.iter().flat_map(|b| b.iter().cloned()).collect();
+        (ids, buckets)
+    }
+
+    fn seed_manual_order(current_is_manual: bool, order: &mut Vec<String>, visual_ids: Vec<String>)
+    {
+        if !current_is_manual || order.is_empty() {
+            *order = visual_ids;
+        } else {
+            for id in visual_ids {
+                if !order.contains(&id) {
+                    order.push(id);
+                }
+            }
+        }
     }
 
     pub fn move_session_manual_order(&mut self, thread_id: &str, move_up: bool)
     {
+        let (visual_ids, buckets) = self.collect_visual_session_buckets();
+        Self::seed_manual_order(
+            self.session_sort == crate::state::SessionSortMode::Manual,
+            &mut self.sidebar_order.manual_session_order,
+            visual_ids,
+        );
         self.session_sort = crate::state::SessionSortMode::Manual;
-        let current_ids: Vec<String> = {
-            let proj = self.sidebar_projection();
-            let mut ids = Vec::new();
-            ids.extend(proj.pinned_sessions.into_iter().map(|t| t.id));
-            ids.extend(proj.ungrouped_sessions.into_iter().map(|t| t.id));
-            for (_, items) in proj.grouped_sessions {
-                ids.extend(items.into_iter().map(|t| t.id));
-            }
-            for (_, items) in proj.project_buckets {
-                ids.extend(items.into_iter().map(|t| t.id));
-            }
-            ids
-        };
-        for id in current_ids {
-            if !self.sidebar_order.manual_session_order.contains(&id) {
-                self.sidebar_order.manual_session_order.push(id);
-            }
-        }
-        if let Some(pos) = self.sidebar_order.manual_session_order.iter().position(|x| x == thread_id) {
-            if move_up && pos > 0 {
-                self.sidebar_order.manual_session_order.swap(pos, pos - 1);
-            } else if !move_up && pos + 1 < self.sidebar_order.manual_session_order.len() {
-                self.sidebar_order.manual_session_order.swap(pos, pos + 1);
+        if let Some(bucket) = buckets.iter().find(|b| b.iter().any(|id| id == thread_id)) {
+            if let Some(b_pos) = bucket.iter().position(|x| x == thread_id) {
+                let neighbor = if move_up && b_pos > 0 {
+                    Some(&bucket[b_pos - 1])
+                } else if !move_up && b_pos + 1 < bucket.len() {
+                    Some(&bucket[b_pos + 1])
+                } else {
+                    None
+                };
+                if let Some(other_id) = neighbor {
+                    if let (Some(p1), Some(p2)) = (
+                        self.sidebar_order.manual_session_order.iter().position(|x| x == thread_id),
+                        self.sidebar_order.manual_session_order.iter().position(|x| x == other_id),
+                    ) {
+                        self.sidebar_order.manual_session_order.swap(p1, p2);
+                    }
+                }
             }
         }
         self.persist_sidebar_collapse_state();
@@ -238,18 +269,33 @@ impl WorkspaceState
 
     pub fn move_project_manual_order(&mut self, project_id: &str, move_up: bool)
     {
+        let proj_items: Vec<(String, bool)> = self.sidebar_projection().project_buckets.into_iter().map(|(p, _)| (p.id, p.pinned)).collect();
+        let visual_ids: Vec<String> = proj_items.iter().map(|(id, _)| id.clone()).collect();
+        Self::seed_manual_order(
+            self.project_sort == crate::state::ProjectSortMode::Manual,
+            &mut self.sidebar_order.manual_project_order,
+            visual_ids,
+        );
         self.project_sort = crate::state::ProjectSortMode::Manual;
-        let proj = self.sidebar_projection();
-        for (p, _) in proj.project_buckets {
-            if !self.sidebar_order.manual_project_order.contains(&p.id) {
-                self.sidebar_order.manual_project_order.push(p.id);
-            }
-        }
-        if let Some(pos) = self.sidebar_order.manual_project_order.iter().position(|x| x == project_id) {
-            if move_up && pos > 0 {
-                self.sidebar_order.manual_project_order.swap(pos, pos - 1);
-            } else if !move_up && pos + 1 < self.sidebar_order.manual_project_order.len() {
-                self.sidebar_order.manual_project_order.swap(pos, pos + 1);
+        if let Some(pos) = proj_items.iter().position(|(id, _)| id == project_id) {
+            let is_pinned = proj_items[pos].1;
+            let same_pinned: Vec<&str> = proj_items.iter().filter(|(_, pin)| *pin == is_pinned).map(|(id, _)| id.as_str()).collect();
+            if let Some(s_pos) = same_pinned.iter().position(|id| *id == project_id) {
+                let neighbor = if move_up && s_pos > 0 {
+                    Some(same_pinned[s_pos - 1])
+                } else if !move_up && s_pos + 1 < same_pinned.len() {
+                    Some(same_pinned[s_pos + 1])
+                } else {
+                    None
+                };
+                if let Some(other_id) = neighbor {
+                    if let (Some(p1), Some(p2)) = (
+                        self.sidebar_order.manual_project_order.iter().position(|x| x == project_id),
+                        self.sidebar_order.manual_project_order.iter().position(|x| x == other_id),
+                    ) {
+                        self.sidebar_order.manual_project_order.swap(p1, p2);
+                    }
+                }
             }
         }
         self.persist_sidebar_collapse_state();
@@ -261,28 +307,12 @@ impl WorkspaceState
         if dragged_id == target_id {
             return;
         }
-        let visual_ids: Vec<String> = {
-            let proj = self.sidebar_projection();
-            let mut ids = Vec::new();
-            ids.extend(proj.pinned_sessions.into_iter().map(|t| t.id));
-            ids.extend(proj.ungrouped_sessions.into_iter().map(|t| t.id));
-            for (_, items) in proj.grouped_sessions {
-                ids.extend(items.into_iter().map(|t| t.id));
-            }
-            for (_, items) in proj.project_buckets {
-                ids.extend(items.into_iter().map(|t| t.id));
-            }
-            ids
-        };
-        if self.session_sort != crate::state::SessionSortMode::Manual || self.sidebar_order.manual_session_order.is_empty() {
-            self.sidebar_order.manual_session_order = visual_ids;
-        } else {
-            for id in visual_ids {
-                if !self.sidebar_order.manual_session_order.contains(&id) {
-                    self.sidebar_order.manual_session_order.push(id);
-                }
-            }
-        }
+        let (visual_ids, _) = self.collect_visual_session_buckets();
+        Self::seed_manual_order(
+            self.session_sort == crate::state::SessionSortMode::Manual,
+            &mut self.sidebar_order.manual_session_order,
+            visual_ids,
+        );
         self.session_sort = crate::state::SessionSortMode::Manual;
         if let Some(from) = self.sidebar_order.manual_session_order.iter().position(|x| x == dragged_id) {
             let moved = self.sidebar_order.manual_session_order.remove(from);
@@ -302,15 +332,11 @@ impl WorkspaceState
             return;
         }
         let visual_ids: Vec<String> = self.sidebar_projection().project_buckets.into_iter().map(|(p, _)| p.id).collect();
-        if self.project_sort != crate::state::ProjectSortMode::Manual || self.sidebar_order.manual_project_order.is_empty() {
-            self.sidebar_order.manual_project_order = visual_ids;
-        } else {
-            for id in visual_ids {
-                if !self.sidebar_order.manual_project_order.contains(&id) {
-                    self.sidebar_order.manual_project_order.push(id);
-                }
-            }
-        }
+        Self::seed_manual_order(
+            self.project_sort == crate::state::ProjectSortMode::Manual,
+            &mut self.sidebar_order.manual_project_order,
+            visual_ids,
+        );
         self.project_sort = crate::state::ProjectSortMode::Manual;
         if let Some(from) = self.sidebar_order.manual_project_order.iter().position(|x| x == dragged_id) {
             let moved = self.sidebar_order.manual_project_order.remove(from);

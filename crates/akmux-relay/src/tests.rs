@@ -99,6 +99,20 @@ async fn http_push_bridge_accepts_opaque_envelope_and_rejects_extra_plaintext_fi
     let mut bad_resp = String::new();
     s2.read_to_string(&mut bad_resp).await.unwrap();
     assert!(bad_resp.starts_with("HTTP/1.1 400"), "extra plaintext field must be rejected: {bad_resp}");
+    assert!(bad_resp.contains("Content-Type: text/plain"), "text error should send text/plain: {bad_resp}");
+
+    // Truncated body shorter than Content-Length -> 400 Bad Request (no partial parse)
+    let mut s3 = TcpStream::connect(addr).await.unwrap();
+    let trunc_req = "POST /push HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 500\r\n\r\n{\"device_push_token\":\"x\"}";
+    s3.write_all(trunc_req.as_bytes()).await.unwrap();
+    s3.shutdown().await.unwrap();
+    let mut trunc_resp = String::new();
+    s3.read_to_string(&mut trunc_resp).await.unwrap();
+    assert!(trunc_resp.starts_with("HTTP/1.1 400"), "truncated body must be rejected: {trunc_resp}");
+
+    // Invalid WebSocket route -> rejected during HTTP handshake with 400 Bad Request (`D7`).
+    let bad_ws = tokio_tungstenite::connect_async(format!("ws://{addr}/invalid/route/here")).await;
+    assert!(bad_ws.is_err(), "invalid route must be rejected at WS handshake");
 
     server.abort();
 }

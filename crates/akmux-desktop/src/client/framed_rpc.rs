@@ -1,155 +1,69 @@
 //! Persistent full-duplex framed RPC connection and Unix Local IPC adapter.
 
-use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-#[cfg(unix)]
-use std::time::Duration;
+use std::sync::Mutex;
 
 use akmux_protocol::*;
 
+use super::rpc_core::RpcSessionCore;
 #[cfg(unix)]
-use super::spawn_local_daemon_detached;
+use super::rpc_core::{connect_or_spawn_local, offline_local_host_info};
 #[cfg(unix)]
 use super::HostClient;
-use super::{read_frame_sync, take_pending_sender, write_frame_sync, PendingMap, MAX_BUFFERED_EVENTS, RPC_TIMEOUT};
+use super::{read_frame_sync, write_frame_sync};
 
 /// Deep persistent full-duplex RPC + Event connection shared across Local IPC
 /// and stdio-bridged (WSL/SSH) transports.
 pub(super) struct FramedRpcConnection<W: Write + Send + 'static>
 {
     writer: Mutex<W>,
-    pending: Arc<Mutex<PendingMap>>,
-    events: Arc<Mutex<VecDeque<RpcEventEnvelope>>>,
-    latest_binary: Arc<Mutex<Option<Vec<u8>>>>,
-    next_id: AtomicI64,
-    closed: Arc<AtomicBool>,
+    core: RpcSessionCore,
 }
 
 impl<W: Write + Send + 'static> FramedRpcConnection<W>
 {
     pub(super) fn new<R: Read + Send + 'static>(mut reader: R, writer: W) -> Self
     {
-        let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
-        let events: Arc<Mutex<VecDeque<RpcEventEnvelope>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let latest_binary: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let closed = Arc::new(AtomicBool::new(false));
-
-        let pending_bg = pending.clone();
-        let events_bg = events.clone();
-        let binary_bg = latest_binary.clone();
-        let closed_bg = closed.clone();
+        let core = RpcSessionCore::new();
+        let sink = core.handle();
 
         let _ = std::thread::Builder::new().name("akmux-rpc-reader".into()).spawn(move || loop {
-            let frame = match read_frame_sync(&mut reader) {
-                Ok(frame) => frame,
+            match read_frame_sync(&mut reader) {
+                Ok(frame) => sink.dispatch_frame(frame.channel, frame.payload),
                 Err(err) => {
-                    closed_bg.store(true, Ordering::SeqCst);
-                    if let Ok(mut map) = pending_bg.lock() {
-                        for (_, tx) in map.drain() {
-                            let _ = tx.send(Err(err.clone()));
-                        }
-                    }
+                    sink.close_with_error(err);
                     break;
-                }
-            };
-            match frame.channel {
-                FrameChannel::NormalEvent => {
-                    if let Ok(ev) = serde_json::from_slice::<RpcEventEnvelope>(&frame.payload) {
-                        if let Ok(mut q) = events_bg.lock() {
-                            if q.len() >= MAX_BUFFERED_EVENTS {
-                                q.pop_front();
-                            }
-                            q.push_back(ev);
-                        }
-                    }
-                }
-                FrameChannel::HighControl => {
-                    if let Ok(resp) = serde_json::from_slice::<RpcResponseEnvelope>(&frame.payload) {
-                        let sender = pending_bg.lock().ok().and_then(|mut map| take_pending_sender(&mut map, &resp));
-                        if let Some(tx) = sender {
-                            let outcome = match (resp.result, resp.error) {
-                                (_, Some(err)) => Err(err),
-                                (Some(res), None) => Ok(res),
-                                (None, None) => Err(RpcError::new(RpcErrorCode::Internal, "empty RPC response")),
-                            };
-                            let _ = tx.send(outcome);
-                        }
-                    }
-                }
-                FrameChannel::LowBinary => {
-                    if let Ok(mut slot) = binary_bg.lock() {
-                        *slot = Some(frame.payload);
-                    }
                 }
             }
         });
 
-        Self {
-            writer: Mutex::new(writer),
-            pending,
-            events,
-            latest_binary,
-            next_id: AtomicI64::new(1),
-            closed,
-        }
+        Self { writer: Mutex::new(writer), core }
     }
 
     pub(super) fn call(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>
     {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(RpcError::new(RpcErrorCode::Internal, "host connection is closed"));
-        }
-        let id = RpcId::Number(self.next_id.fetch_add(1, Ordering::SeqCst));
-        let env = RpcRequestEnvelope {
-            protocol_version: PROTOCOL_VERSION,
-            id: id.clone(),
-            request,
-        };
-        let payload = serde_json::to_vec(&env).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
-
-        let (tx, rx) = mpsc::sync_channel(1);
-        {
-            let mut map = self.pending.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "pending lock poisoned"))?;
-            if self.closed.load(Ordering::SeqCst) {
-                return Err(RpcError::new(RpcErrorCode::Internal, "host connection is closed"));
-            }
-            map.insert(id.clone(), tx);
-        }
-
+        let (id, payload, rx) = self.core.begin_request(request, "host connection is closed")?;
         let write_res = {
             let mut writer = self.writer.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "writer lock poisoned"))?;
             write_frame_sync(&mut *writer, &BridgeFrame::control(payload))
         };
         if let Err(err) = write_res {
-            if let Ok(mut map) = self.pending.lock() {
-                map.remove(&id);
-            }
+            self.core.cancel_pending(&id);
             return Err(err);
         }
-
-        match rx.recv_timeout(RPC_TIMEOUT) {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                if let Ok(mut map) = self.pending.lock() {
-                    map.remove(&id);
-                }
-                Err(RpcError::new(RpcErrorCode::Timeout, "RPC request timed out"))
-            }
-        }
+        self.core.wait_response(&id, rx, "RPC request timed out")
     }
 
     pub(super) fn drain_events(&self) -> Vec<RpcEventEnvelope>
     {
-        self.events.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+        self.core.drain_events()
     }
 
     pub(super) fn take_latest_binary_frame(&self) -> Option<Vec<u8>>
     {
-        self.latest_binary.lock().ok().and_then(|mut slot| slot.take())
+        self.core.take_latest_binary_frame()
     }
 }
 
@@ -166,6 +80,7 @@ impl Drop for LocalIpcHostAdapter
 {
     fn drop(&mut self)
     {
+        self.conn.core.mark_closed();
         if let Ok(stream) = self.conn.writer.lock() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
@@ -198,53 +113,7 @@ impl LocalIpcHostAdapter
 
     pub fn connect_or_spawn(socket_path: PathBuf) -> Result<Self, RpcError>
     {
-        if let Ok(adapter) = Self::connect(&socket_path) {
-            let remote_proto = adapter.host_info().protocol_version;
-            if remote_proto >= PROTOCOL_VERSION {
-                // Attached to an existing compatible daemon (e.g. systemd / manual `akmuxd serve`);
-                // Desktop does not own its lifecycle (`P0-3`).
-                return Ok(adapter);
-            }
-            // Local daemon is running an older protocol version: request graceful shutdown and respawn
-            // the matching sibling `akmuxd` binary so newer RPCs never fail with deserialization errors (`#27`, `#28`).
-            let shutdown_accepted = adapter.call(RpcRequest::DaemonShutdown).is_ok();
-            drop(adapter);
-            if shutdown_accepted {
-                for _ in 0..30 {
-                    std::thread::sleep(Duration::from_millis(50));
-                    if Self::connect(&socket_path).is_err() {
-                        break;
-                    }
-                }
-                let _ = spawn_local_daemon_detached(&socket_path);
-                for _ in 0..40 {
-                    std::thread::sleep(Duration::from_millis(50));
-                    if let Ok(mut fresh) = Self::connect(&socket_path) {
-                        if fresh.host_info().protocol_version == PROTOCOL_VERSION {
-                            fresh.spawned_by_desktop = true;
-                            return Ok(fresh);
-                        }
-                    }
-                }
-            }
-            // Legacy pre-v2 daemon refused DaemonShutdown — reconnect so user still gets a working session + clear warning.
-            if let Ok(fallback) = Self::connect(&socket_path) {
-                return Ok(fallback);
-            }
-        }
-        let _ = spawn_local_daemon_detached(&socket_path);
-        let mut last_err = RpcError::new(RpcErrorCode::Internal, "failed to connect to local akmuxd");
-        for _ in 0..40 {
-            std::thread::sleep(Duration::from_millis(50));
-            match Self::connect(&socket_path) {
-                Ok(mut adapter) => {
-                    adapter.spawned_by_desktop = true;
-                    return Ok(adapter);
-                }
-                Err(err) => last_err = err,
-            }
-        }
-        Err(last_err)
+        connect_or_spawn_local(&socket_path, Self::connect, |a| a.spawned_by_desktop = true, 40)
     }
 
     pub fn catch_up_events(&self, since_seq: u64) -> Result<(u64, Vec<RpcEventEnvelope>, bool), RpcError>
@@ -265,24 +134,7 @@ impl HostClient for LocalIpcHostAdapter
 {
     fn host_info(&self) -> HostInfo
     {
-        self.info.lock().map(|g| g.clone()).unwrap_or_else(|_| HostInfo {
-            host_id: "local".into(),
-            display_name: "Local".into(),
-            kind: HostKind::Local,
-            status: HostStatus::Offline,
-            transport: TransportMode::LocalIpc,
-            os: std::env::consts::OS.into(),
-            arch: std::env::consts::ARCH.into(),
-            home_dir: String::new(),
-            general_root_dir: String::new(),
-            daemon_version: env!("CARGO_PKG_VERSION").into(),
-            protocol_version: PROTOCOL_VERSION,
-            distribution: None,
-            latency_ms: None,
-            status_reason: None,
-            enabled_agents: Vec::new(),
-            registered_agents: Vec::new(),
-        })
+        self.info.lock().map(|g| g.clone()).unwrap_or_else(|_| offline_local_host_info(HostStatus::Offline))
     }
 
     fn call(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>

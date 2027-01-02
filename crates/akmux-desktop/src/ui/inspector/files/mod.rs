@@ -5,11 +5,15 @@
 
 mod doc_viewer;
 mod local_preview_server;
-mod page_viewer;
+mod office_primitives;
+pub(in crate::ui) mod page_viewer;
 pub(in crate::ui) mod preview;
 mod scrollbar;
+mod sheet_viewer;
+mod slide_viewer;
 mod table_viewer;
 mod tree;
+mod word_viewer;
 
 use gpui_kit::*;
 
@@ -71,31 +75,40 @@ impl AkironMuxApp
     }
 }
 
-/// Opens a local file path using the OS default application (detached, non-blocking).
+/// Opens a local file path using the OS default application (detached, non-blocking, shell-injection-safe `D6`).
 pub(super) fn open_path_in_system_app(path: &str)
 {
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(path);
-        c
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(path);
-        c
-    };
     #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", path]);
-        crate::client::configure_background_command(&mut c);
-        c
-    };
-    let _ = cmd
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(std::iter::once(0)).collect();
+        let file: Vec<u16> = OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
+        unsafe {
+            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("open");
+            c.arg(path);
+            c
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(path);
+            c
+        };
+        let _ = cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 }

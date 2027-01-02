@@ -120,7 +120,7 @@ impl AkironMuxApp
             ActiveOverlay::ComposerProjectPicker => (
                 OverlayPlacement::PopoverUp {
                     anchor: "composer-space".into(),
-                    width: 360.,
+                    width: 280.,
                     estimated_height: 360.,
                 },
                 self.overlay_composer_project_picker(p, cx).into_any_element(),

@@ -151,17 +151,17 @@ impl<'a> Applier<'a>
             backup = Some(self.backups.create(&request.target.id, request.tool, "apply", plan.backups.clone())?);
         }
 
-        let mut affected_pairs: BTreeMap<PathBuf, PathPair> = BTreeMap::new();
+        let mut affected_pairs: BTreeMap<PathBuf, (PathPair, bool)> = BTreeMap::new();
         for write in &plan.writes {
-            affected_pairs.entry(write.path.host.clone()).or_insert_with(|| write.path.clone());
+            affected_pairs.entry(write.path.host.clone()).or_insert_with(|| (write.path.clone(), write.private));
         }
         for removal in &plan.removals {
-            affected_pairs.entry(removal.path.host.clone()).or_insert_with(|| removal.path.clone());
+            affected_pairs.entry(removal.path.host.clone()).or_insert_with(|| (removal.path.clone(), true));
         }
-        let mut snapshot: BTreeMap<PathBuf, (PathPair, Option<Vec<u8>>)> = BTreeMap::new();
-        for (host_path, pair) in affected_pairs {
+        let mut snapshot: BTreeMap<PathBuf, (PathPair, Option<Vec<u8>>, bool)> = BTreeMap::new();
+        for (host_path, (pair, is_private)) in affected_pairs {
             let contents = self.io.read(&host_path)?;
-            snapshot.insert(host_path, (pair, contents));
+            snapshot.insert(host_path, (pair, contents, is_private));
         }
 
         let execute = (|| -> Result<VerificationResult> {
@@ -306,14 +306,14 @@ pub(crate) fn load_official_auth_restore(
     Ok(Some(bytes))
 }
 
-pub(crate) fn restore_snapshot(io: &dyn TargetIo, executor: &TargetExecutor, snapshot: &BTreeMap<PathBuf, (PathPair, Option<Vec<u8>>)>) -> Result<()>
+pub(crate) fn restore_snapshot(io: &dyn TargetIo, executor: &TargetExecutor, snapshot: &BTreeMap<PathBuf, (PathPair, Option<Vec<u8>>, bool)>) -> Result<()>
 {
     let mut errors = Vec::new();
-    for (path, (pair, contents)) in snapshot {
+    for (path, (pair, contents, private)) in snapshot {
         let result = match contents {
             Some(contents) => {
-                let res = io.write_atomic(path, contents, true);
-                if res.is_ok() && executor.target().kind == TargetKind::Wsl {
+                let res = io.write_atomic(path, contents, *private);
+                if res.is_ok() && *private && executor.target().kind == TargetKind::Wsl {
                     let _ = executor.make_private(&pair.native);
                 }
                 res

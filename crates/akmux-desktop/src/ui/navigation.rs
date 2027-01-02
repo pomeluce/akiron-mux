@@ -362,51 +362,53 @@ impl AkironMuxApp
 
     pub(in crate::ui) fn open_agent_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>)
     {
-        if self.state.enabled_agents.is_empty() {
-            self.state.open_settings(Some(SettingsSection::Agents));
-            cx.notify();
-            return;
-        }
-        let focused = self.state.selected_composer_agent().or_else(|| self.state.enabled_agents.first().copied());
-        self.picker_focused_agent = focused;
-        // Pre-fetch model lists for all enabled agents once so hovering across agents never blocks or jitters.
-        let enabled_snapshot = self.state.enabled_agents.clone();
-        for a in enabled_snapshot {
-            let _ = self.state.refresh_agent_models(a);
-        }
-        self.picker_focused_model = self.state.selected_composer_model().or_else(|| {
-            focused
-                .and_then(|a| self.state.agent_models.get(&a))
-                .and_then(|list| list.iter().find(|m| m.is_default).or_else(|| list.first()))
-                .map(|m| m.id.clone())
-        });
-        self.model_search_input.update(cx, |i, cx| i.set_value("", window, cx));
-        self.active_overlay = ActiveOverlay::ComposerAgentModelPicker;
-        cx.notify();
+        self.open_agent_model_picker_impl(false, window, cx);
     }
 
     pub(in crate::ui) fn open_side_chat_agent_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>)
+    {
+        self.open_agent_model_picker_impl(true, window, cx);
+    }
+
+    fn open_agent_model_picker_impl(&mut self, for_side_chat: bool, window: &mut Window, cx: &mut Context<Self>)
     {
         if self.state.enabled_agents.is_empty() {
             self.state.open_settings(Some(SettingsSection::Agents));
             cx.notify();
             return;
         }
-        self.state.seed_side_chat_defaults_from_composer();
-        let focused = self.state.selected_side_chat_agent().or_else(|| self.state.enabled_agents.first().copied());
+        if for_side_chat {
+            self.state.seed_side_chat_defaults_from_composer();
+        }
+        let focused = if for_side_chat {
+            self.state.selected_side_chat_agent()
+        } else {
+            self.state.selected_composer_agent()
+        }
+        .or_else(|| self.state.enabled_agents.first().copied());
         self.picker_focused_agent = focused;
+        // Pre-fetch model lists for all enabled agents once so hovering across agents never blocks or jitters.
         let enabled_snapshot = self.state.enabled_agents.clone();
         for a in enabled_snapshot {
             let _ = self.state.refresh_agent_models(a);
         }
-        self.picker_focused_model = self.state.selected_side_chat_model().or_else(|| {
+        let selected_model = if for_side_chat {
+            self.state.selected_side_chat_model()
+        } else {
+            self.state.selected_composer_model()
+        };
+        self.picker_focused_model = selected_model.or_else(|| {
             focused
                 .and_then(|a| self.state.agent_models.get(&a))
                 .and_then(|list| list.iter().find(|m| m.is_default).or_else(|| list.first()))
                 .map(|m| m.id.clone())
         });
         self.model_search_input.update(cx, |i, cx| i.set_value("", window, cx));
-        self.active_overlay = ActiveOverlay::SideChatAgentModelPicker;
+        self.active_overlay = if for_side_chat {
+            ActiveOverlay::SideChatAgentModelPicker
+        } else {
+            ActiveOverlay::ComposerAgentModelPicker
+        };
         cx.notify();
     }
 

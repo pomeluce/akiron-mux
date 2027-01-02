@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use akmux_protocol::*;
 use base64::Engine;
 
-use documents::{document_format_for_ext, extract_document_preview, render_visual_document_pages};
+use documents::{document_format_for_ext, parse_document};
 use meta::{git_status_map, image_mime_for_ext, infer_language_for_file, lookup_git_status};
 
 pub use host_browse::{browse_host_directories, browse_host_files};
@@ -27,6 +27,10 @@ pub use host_read::read_host_file;
 
 pub const DEFAULT_MAX_PREVIEW_BYTES: u64 = 512 * 1024;
 pub const DEFAULT_MAX_HOST_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+/// Raw image byte limit so base64 (+33% ≈ 12 MiB) always fits inside `MAX_FRAME_LEN` (16 MiB).
+const MAX_IMAGE_PREVIEW_BYTES: u64 = 9 * 1024 * 1024;
+/// Cap inline SVG source alongside base64 so `text + base64` stays safely under `MAX_FRAME_LEN`.
+const MAX_SVG_INLINE_TEXT_BYTES: usize = 3 * 1024 * 1024;
 const MAX_SEARCH_VISITED: usize = 8_000;
 const IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", ".next", "dist", "build", ".venv", "__pycache__"];
 
@@ -133,8 +137,9 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
     let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let detected_lang = infer_language_for_file(file_name, &ext);
     let doc_fmt = document_format_for_ext(&ext);
+    let effective_cap = if image_mime_for_ext(&ext).is_some() { cap.min(MAX_IMAGE_PREVIEW_BYTES) } else { cap };
 
-    if size_bytes > cap {
+    if size_bytes > effective_cap {
         return Ok(WorkspaceFilePreview {
             rel_path: norm_rel,
             kind: WorkspaceFileContentKind::TooLarge,
@@ -151,13 +156,14 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             rendered_pages: Vec::new(),
             total_pages: None,
             renderer_engine: None,
+            structured_doc: None,
         });
     }
 
     let file = fs::File::open(target).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
     let mut raw = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(file, cap + 1), &mut raw).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
-    if raw.len() as u64 > cap {
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, effective_cap + 1), &mut raw).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
+    if raw.len() as u64 > effective_cap {
         return Ok(WorkspaceFilePreview {
             rel_path: norm_rel,
             kind: WorkspaceFileContentKind::TooLarge,
@@ -174,18 +180,19 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             rendered_pages: Vec::new(),
             total_pages: None,
             renderer_engine: None,
+            structured_doc: None,
         });
     }
 
     if let Some(mime) = image_mime_for_ext(&ext) {
-        let svg_text = (ext == "svg").then(|| String::from_utf8_lossy(&raw).into_owned());
+        let svg_text = (ext == "svg" && raw.len() <= MAX_SVG_INLINE_TEXT_BYTES).then(|| String::from_utf8_lossy(&raw).into_owned());
         let svg_lines = svg_text.as_deref().map(|s| s.lines().count() as u32).unwrap_or(0);
         return Ok(WorkspaceFilePreview {
             rel_path: norm_rel,
             kind: WorkspaceFileContentKind::Image,
             size_bytes,
             line_count: svg_lines,
-            language: if ext == "svg" { Some("xml".into()) } else { None },
+            language: if svg_text.is_some() { Some("xml".into()) } else { None },
             text: svg_text,
             base64_data: Some(base64::engine::general_purpose::STANDARD.encode(&raw)),
             mime_type: Some(mime.to_owned()),
@@ -196,34 +203,29 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             rendered_pages: Vec::new(),
             total_pages: None,
             renderer_engine: None,
+            structured_doc: None,
         });
     }
 
     if let Some(fmt) = doc_fmt {
-        let visual = render_visual_document_pages(target, fmt);
-        let extracted = extract_document_preview(fmt, &raw);
-        if visual.is_some() || extracted.is_some() {
-            let (extracted_md, line_count) = extracted.unwrap_or_else(|| (String::new(), 0));
-            let (rendered_pages, total_pages, renderer_engine) = match visual {
-                Some(v) => (v.pages, v.total_pages, Some(v.engine)),
-                None => (Vec::new(), None, None),
-            };
+        if let Some(parsed) = parse_document(fmt, &raw) {
             return Ok(WorkspaceFilePreview {
                 rel_path: norm_rel,
                 kind: WorkspaceFileContentKind::Document,
                 size_bytes,
-                line_count,
+                line_count: parsed.line_count,
                 language: Some("markdown".into()),
-                text: Some(extracted_md),
+                text: Some(parsed.markdown),
                 base64_data: None,
                 mime_type: Some(format!("application/{fmt}")),
                 git_status,
                 is_external,
                 full_path,
                 document_format: Some(fmt.to_owned()),
-                rendered_pages,
-                total_pages,
-                renderer_engine,
+                rendered_pages: parsed.rendered_pages,
+                total_pages: parsed.total_pages,
+                renderer_engine: parsed.renderer_engine,
+                structured_doc: parsed.structured_doc,
             });
         }
     }
@@ -246,6 +248,7 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
             rendered_pages: Vec::new(),
             total_pages: None,
             renderer_engine: None,
+            structured_doc: None,
         });
     }
 
@@ -267,6 +270,7 @@ pub(super) fn build_file_preview(target: &Path, norm_rel: String, git_status: Wo
         rendered_pages: Vec::new(),
         total_pages: None,
         renderer_engine: None,
+        structured_doc: None,
     })
 }
 

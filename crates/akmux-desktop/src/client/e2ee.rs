@@ -1,15 +1,14 @@
 //! Direct-First with Relay Fallback `Noise_IK_25519_ChaChaPoly_SHA256` WebSocket Host adapter.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use akmux_protocol::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{take_pending_sender, HostClient, PendingMap, MAX_BUFFERED_EVENTS, RPC_TIMEOUT};
+use super::rpc_core::RpcSessionCore;
+use super::HostClient;
 
 /// Configuration for connecting to a Remote Host over **Direct E2EE** with **Relay Fallback**
 /// using `Noise_IK_25519_ChaChaPoly_SHA256` (`PLAN.md` Step 3.2.2–3.2.4).
@@ -32,11 +31,7 @@ pub struct DirectOrRelayE2eeHostAdapter
 {
     info: Mutex<HostInfo>,
     outbound_tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
-    pending: Arc<Mutex<PendingMap>>,
-    events: Arc<Mutex<VecDeque<RpcEventEnvelope>>>,
-    latest_binary: Arc<Mutex<Option<Vec<u8>>>>,
-    next_id: AtomicI64,
-    closed: Arc<AtomicBool>,
+    core: RpcSessionCore,
     _shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
@@ -51,15 +46,8 @@ impl DirectOrRelayE2eeHostAdapter
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(TransportMode, u32, tokio::sync::mpsc::UnboundedSender<Vec<u8>>), RpcError>>(1);
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
-        let events: Arc<Mutex<VecDeque<RpcEventEnvelope>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let latest_binary: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let closed = Arc::new(AtomicBool::new(false));
-
-        let pending_bg = pending.clone();
-        let events_bg = events.clone();
-        let binary_bg = latest_binary.clone();
-        let closed_bg = closed.clone();
+        let core = RpcSessionCore::new();
+        let sink = core.handle();
         let cfg_clone = cfg.clone();
 
         std::thread::Builder::new()
@@ -186,36 +174,7 @@ impl DirectOrRelayE2eeHostAdapter
                                     Message::Binary(ct) => {
                                         let Ok(plain) = recv_cipher.decrypt_frame(&ct) else { break };
                                         let Ok((frame, _)) = BridgeFrame::decode(&plain) else { break };
-                                        match frame.channel {
-                                            FrameChannel::NormalEvent => {
-                                                if let Ok(ev) = serde_json::from_slice::<RpcEventEnvelope>(&frame.payload) {
-                                                    if let Ok(mut q) = events_bg.lock() {
-                                                        if q.len() >= MAX_BUFFERED_EVENTS {
-                                                            q.pop_front();
-                                                        }
-                                                        q.push_back(ev);
-                                                    }
-                                                }
-                                            }
-                                            FrameChannel::HighControl => {
-                                                if let Ok(resp) = serde_json::from_slice::<RpcResponseEnvelope>(&frame.payload) {
-                                                    let sender = pending_bg.lock().ok().and_then(|mut m| take_pending_sender(&mut m, &resp));
-                                                    if let Some(tx) = sender {
-                                                        let outcome = match (resp.result, resp.error) {
-                                                            (_, Some(err)) => Err(err),
-                                                            (Some(res), None) => Ok(res),
-                                                            (None, None) => Err(RpcError::new(RpcErrorCode::Internal, "empty RPC response")),
-                                                        };
-                                                        let _ = tx.send(outcome);
-                                                    }
-                                                }
-                                            }
-                                            FrameChannel::LowBinary => {
-                                                if let Ok(mut slot) = binary_bg.lock() {
-                                                    *slot = Some(frame.payload);
-                                                }
-                                            }
-                                        }
+                                        sink.dispatch_frame(frame.channel, frame.payload);
                                     }
                                     _ => {}
                                 }
@@ -223,13 +182,8 @@ impl DirectOrRelayE2eeHostAdapter
                         }
                     }
 
-                    closed_bg.store(true, Ordering::SeqCst);
                     writer.abort();
-                    if let Ok(mut map) = pending_bg.lock() {
-                        for (_, tx) in map.drain() {
-                            let _ = tx.send(Err(RpcError::new(RpcErrorCode::Internal, "E2EE connection closed")));
-                        }
-                    }
+                    sink.close_with_error(RpcError::new(RpcErrorCode::Internal, "E2EE connection closed"));
                 });
             })
             .map_err(|e| RpcError::new(RpcErrorCode::Internal, format!("failed to spawn E2EE client thread: {e}")))?;
@@ -266,11 +220,7 @@ impl DirectOrRelayE2eeHostAdapter
                 registered_agents: Vec::new(),
             }),
             outbound_tx,
-            pending,
-            events,
-            latest_binary,
-            next_id: AtomicI64::new(1),
-            closed,
+            core,
             _shutdown_tx: Mutex::new(Some(shutdown_tx)),
         };
 
@@ -302,6 +252,7 @@ impl Drop for DirectOrRelayE2eeHostAdapter
 {
     fn drop(&mut self)
     {
+        self.core.mark_closed();
         if let Ok(mut g) = self._shutdown_tx.lock() {
             if let Some(tx) = g.take() {
                 let _ = tx.send(());
@@ -319,37 +270,19 @@ impl HostClient for DirectOrRelayE2eeHostAdapter
 
     fn call(&self, request: RpcRequest) -> Result<RpcResponse, RpcError>
     {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(RpcError::new(RpcErrorCode::Internal, "E2EE connection is closed"));
-        }
-        let id = RpcId::Number(self.next_id.fetch_add(1, Ordering::SeqCst));
-        let env = RpcRequestEnvelope {
-            protocol_version: PROTOCOL_VERSION,
-            id: id.clone(),
-            request,
-        };
-        let payload = serde_json::to_vec(&env).map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
-        let encoded_frame = BridgeFrame::control(payload).encode().map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
-
-        let (tx, rx) = mpsc::sync_channel(1);
-        {
-            let mut map = self.pending.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "pending lock poisoned"))?;
-            if self.closed.load(Ordering::SeqCst) {
-                return Err(RpcError::new(RpcErrorCode::Internal, "E2EE connection is closed"));
-            }
-            map.insert(id.clone(), tx);
-        }
-
+        let (id, payload, rx) = self.core.begin_request(request, "E2EE connection is closed")?;
+        let encoded_frame = BridgeFrame::control(payload).encode().map_err(|e| {
+            self.core.cancel_pending(&id);
+            RpcError::new(RpcErrorCode::Internal, e.to_string())
+        })?;
         if self.outbound_tx.send(encoded_frame).is_err() {
-            if let Ok(mut map) = self.pending.lock() {
-                map.remove(&id);
-            }
+            self.core.cancel_pending(&id);
             return Err(RpcError::new(RpcErrorCode::Internal, "E2EE outbound channel closed"));
         }
 
-        match rx.recv_timeout(RPC_TIMEOUT) {
-            Ok(Ok(RpcResponse::HostInfo(mut info))) => {
-                let canonical = self.info.lock().unwrap().clone();
+        match self.core.wait_response(&id, rx, "E2EE RPC timed out") {
+            Ok(RpcResponse::HostInfo(mut info)) => {
+                let canonical = self.host_info();
                 info.host_id = canonical.host_id;
                 info.kind = HostKind::Remote;
                 info.transport = canonical.transport;
@@ -358,20 +291,21 @@ impl HostClient for DirectOrRelayE2eeHostAdapter
                 }
                 Ok(RpcResponse::HostInfo(info))
             }
-            Ok(outcome) => outcome,
-            Err(_) => {
-                if let Ok(mut map) = self.pending.lock() {
-                    map.remove(&id);
+            Ok(RpcResponse::ProviderSnapshots(mut snaps)) => {
+                let canonical_id = self.host_info().host_id;
+                for snap in &mut snaps {
+                    snap.host_id = canonical_id.clone();
                 }
-                Err(RpcError::new(RpcErrorCode::Timeout, "E2EE RPC timed out"))
+                Ok(RpcResponse::ProviderSnapshots(snaps))
             }
+            other => other,
         }
     }
 
     fn drain_events(&self) -> Vec<RpcEventEnvelope>
     {
-        let canonical_id = self.info.lock().map(|g| g.host_id.clone()).unwrap_or_default();
-        let mut events: Vec<RpcEventEnvelope> = self.events.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        let canonical_id = self.host_info().host_id;
+        let mut events = self.core.drain_events();
         if !canonical_id.is_empty() {
             for env in &mut events {
                 env.host_id = canonical_id.clone();
@@ -382,7 +316,7 @@ impl HostClient for DirectOrRelayE2eeHostAdapter
 
     fn take_latest_binary_frame(&self) -> Option<Vec<u8>>
     {
-        self.latest_binary.lock().ok().and_then(|mut slot| slot.take())
+        self.core.take_latest_binary_frame()
     }
 }
 

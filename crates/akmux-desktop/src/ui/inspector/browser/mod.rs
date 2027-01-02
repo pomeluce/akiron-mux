@@ -5,11 +5,12 @@
 //!   live GPUI screencast viewport with mouse/wheel/keyboard forwarding, and Console / Downloads / History drawers.
 
 mod drawers;
+mod input;
 mod pick_overlay;
 mod toolbar;
 mod viewport;
 
-use akmux_protocol::BrowserViewportPreset;
+use akmux_protocol::{BrowserResizeViewportParams, BrowserViewportPreset, RpcRequest};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -52,7 +53,7 @@ impl AkironMuxApp
         }
     }
 
-    pub(crate) fn sync_browser_viewport_to_canvas(&mut self)
+    pub(crate) fn sync_browser_viewport_to_canvas(&mut self, cx: &mut Context<Self>)
     {
         let Some(sess) = self.state.browser_session.as_ref() else {
             self.last_browser_viewport_px = None;
@@ -72,7 +73,19 @@ impl AkironMuxApp
             }
         }
         self.last_browser_viewport_px = Some((w, h));
-        let _ = self.state.resize_browser_viewport(w, h);
+        let Some(client) = self.state.active_client() else {
+            return;
+        };
+        let sid = sess.session_id.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = client.call(RpcRequest::BrowserResizeViewport(BrowserResizeViewportParams {
+                    session_id: sid,
+                    width: w,
+                    height: h,
+                }));
+            })
+            .detach();
     }
 
     pub(in crate::ui) fn render_browser_inspector(&self, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement

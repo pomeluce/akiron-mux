@@ -225,6 +225,10 @@ impl AkironMuxApp
         for root in candidate_roots {
             if let Some(rel) = relative_under_root(&norm_path, canon_target.as_deref(), &root.replace('\\', "/"), is_local_host) {
                 let _ = self.state.open_right_tool(InspectorTab::Files);
+                if crate::ui::inspector::files::page_viewer::is_rich_document_rel_path(&rel) {
+                    self.open_workspace_file_in_cwd_smart(root, rel, cx);
+                    return;
+                }
                 if self.state.open_workspace_file_in_cwd(&root, &rel).is_ok() {
                     cx.notify();
                     return;
@@ -232,11 +236,15 @@ impl AkironMuxApp
             }
         }
 
-        // External readable host file outside connected projects (`#3`, `#12`):
+        // External readable host file outside connected projects (`#3`, `#12`, `#43`):
         // open directly in the Inspector preview pane while keeping the file tree on the active project.
         let is_abs_or_home = norm_path.starts_with('/') || norm_path.starts_with("~/") || (norm_path.len() >= 2 && norm_path.as_bytes()[1] == b':');
         if is_abs_or_home {
             let _ = self.state.open_right_tool(InspectorTab::Files);
+            if crate::ui::inspector::files::page_viewer::is_rich_document_rel_path(&norm_path) {
+                self.open_external_host_file_smart(norm_path, cx);
+                return;
+            }
             if self.state.open_external_host_file(&norm_path).is_ok() {
                 cx.notify();
                 return;
@@ -270,8 +278,7 @@ impl AkironMuxApp
                 }
             }
         }
-        let _ = self.state.open_workspace_file(rel_candidate);
-        cx.notify();
+        self.open_workspace_file_smart(rel_candidate.to_owned(), cx);
     }
 }
 

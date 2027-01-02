@@ -287,18 +287,53 @@ impl AkironMuxApp
         let Some(preview) = &self.state.workspace_file_preview else {
             self.cached_file_image = None;
             self.cached_file_doc_pages.clear();
+            self.cached_doc_media.clear();
+            self.cached_file_identity.clear();
             self.cached_file_preview_key.clear();
             self.file_image_zoom = 1.0;
             self.file_xlsx_sheet_idx = 0;
+            self.file_sheet_selected_cell = None;
             return;
         };
-        let key = format!("{}:{}:{:?}:{}", preview.rel_path, preview.size_bytes, preview.kind, preview.rendered_pages.len());
+        let file_identity = format!("{}:{}:{}", self.state.active_host_id, preview.rel_path, preview.full_path.as_deref().unwrap_or(""));
+        let payload_hash = {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            if let Some(b64) = preview.base64_data.as_deref() {
+                b64.len().hash(&mut h);
+                b64.as_bytes().hash(&mut h);
+            }
+            if let Some(txt) = preview.text.as_deref() {
+                txt.len().hash(&mut h);
+                txt.as_bytes().hash(&mut h);
+            }
+            for pg in &preview.rendered_pages {
+                pg.page_number.hash(&mut h);
+                pg.base64_data.len().hash(&mut h);
+                pg.base64_data.as_bytes().get(..64).hash(&mut h);
+            }
+            h.finish()
+        };
+        let has_struct = preview.structured_doc.is_some();
+        let key = format!(
+            "{file_identity}:{}:{:?}:{}:{}:{payload_hash}",
+            preview.size_bytes,
+            preview.kind,
+            preview.rendered_pages.len(),
+            has_struct
+        );
+        let file_changed = self.cached_file_identity != file_identity;
         let key_changed = self.cached_file_preview_key != key;
-        if key_changed {
-            self.cached_file_preview_key = key;
+        if file_changed {
+            self.cached_file_identity = file_identity;
             self.file_image_zoom = 1.0;
             self.file_xlsx_sheet_idx = 0;
+            self.file_sheet_selected_cell = None;
+        }
+        if key_changed {
+            self.cached_file_preview_key = key;
             self.cached_file_doc_pages.clear();
+            self.cached_doc_media.clear();
         }
         if preview.kind == WorkspaceFileContentKind::Document {
             self.cached_file_image = None;
@@ -315,6 +350,24 @@ impl AkironMuxApp
                     }
                 }
                 self.cached_file_doc_pages = decoded;
+            }
+            if key_changed {
+                let media_list: &[WorkspaceDocMedia] = match preview.structured_doc.as_ref() {
+                    Some(WorkspaceStructuredDoc::Word(w)) => &w.media,
+                    Some(WorkspaceStructuredDoc::Presentation(pr)) => &pr.media,
+                    _ => &[],
+                };
+                for m in media_list {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&m.base64_data) {
+                        let fmt = match m.mime_type.as_str() {
+                            "image/jpeg" => ImageFormat::Jpeg,
+                            "image/webp" => ImageFormat::Webp,
+                            "image/gif" => ImageFormat::Gif,
+                            _ => ImageFormat::Png,
+                        };
+                        self.cached_doc_media.insert(m.id.clone(), Arc::new(Image::from_bytes(fmt, bytes)));
+                    }
+                }
             }
             return;
         }

@@ -110,6 +110,7 @@ impl WorkspaceState
         self.thread_cache.insert(thread_id.clone(), thread.clone());
         self.active_thread = Some(thread);
         self.active_thread_needs_refresh = false;
+        self.active_thread_mutation_gen = self.active_thread_mutation_gen.wrapping_add(1);
         self.shell_mode = ShellMode::Workspace;
         self.pending_scroll_to_bottom = true;
         if switching {
@@ -138,6 +139,17 @@ impl WorkspaceState
                 }
             }
         }
+    }
+
+    /// Merges a silent background `GetThread` revalidation only when no newer local mutation
+    /// (`respond_approval`, `respond_question`, `send_turn`) occurred while the RPC was in flight (`#48`).
+    pub fn merge_background_thread_refresh_if_fresh(&mut self, thread: Thread, was_pinned_to_bottom: bool, expected_gen: u64) -> bool
+    {
+        if self.active_thread_mutation_gen != expected_gen {
+            self.active_thread_needs_refresh = false;
+            return false;
+        }
+        self.merge_background_thread_refresh(thread, was_pinned_to_bottom)
     }
 
     /// Merges a silent background `GetThread` revalidation into the currently open thread

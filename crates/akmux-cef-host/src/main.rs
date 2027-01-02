@@ -107,6 +107,7 @@ fn main()
         tabs: Mutex::new(HashMap::new()),
         open_chrome_windows: AtomicUsize::new(0),
         pending_popup_urls: Mutex::new(Vec::new()),
+        download_dir: args.download_dir.clone(),
     });
 
     if let Some(chrome_url) = args.chrome_window_url.as_deref() {
@@ -162,17 +163,22 @@ fn initialize_cef(api: &Arc<CefApi>, main_args: &cef_main_args_t, args: &CliArgs
 fn run_chrome_window_mode(api: &Arc<CefApi>, state: &Arc<SharedHostState>, chrome_url: &str)
 {
     session::create_chrome_window(api, state, "chrome-win-1", chrome_url);
+    let started = std::time::Instant::now();
     let mut saw_window = false;
     loop {
         unsafe { (api.cef_do_message_loop_work)() };
         let open = state.open_chrome_windows.load(Ordering::SeqCst);
         if open > 0 {
             saw_window = true;
-        } else if saw_window {
+        } else if saw_window || started.elapsed() > Duration::from_secs(10) {
             break;
         }
         // Windows system timer ticks at 15.625ms, so sleeping 16ms rounds up to ~31ms (32Hz).
         std::thread::sleep(Duration::from_millis(if cfg!(target_os = "windows") { 8 } else { 16 }));
+    }
+    for _ in 0..5 {
+        unsafe { (api.cef_do_message_loop_work)() };
+        std::thread::sleep(Duration::from_millis(16));
     }
     unsafe { (api.cef_shutdown)() };
 }

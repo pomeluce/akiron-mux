@@ -15,6 +15,7 @@ mod e2ee;
 mod framed_rpc;
 mod in_memory;
 mod offline;
+mod rpc_core;
 mod stdio_bridge;
 #[cfg(all(test, unix))]
 mod tests;
@@ -42,7 +43,7 @@ pub use windows_ipc::LocalIpcHostAdapter;
 pub use wsl::{decode_wsl_output, discover_wsl_distros, parse_wsl_list_output, wsl_host_id_for_distro, WslDistroInfo, WslHostAdapter};
 
 pub(super) const MAX_BUFFERED_EVENTS: usize = 4096;
-pub(super) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) type PendingMap = HashMap<RpcId, mpsc::SyncSender<Result<RpcResponse, RpcError>>>;
 

@@ -34,7 +34,7 @@ pub enum CodexPendingApproval
 {
     Standard
     {
-        rpc_id: RpcId, method: String
+        rpc_id: RpcId, method: String, item_id: Option<String>
     },
     Permissions
     {
@@ -111,14 +111,22 @@ pub fn dispatch_codex_message(msg: CodexIncomingLine, pending: &PendingRpcMap, s
             };
             let _ = events.send(DriverEvent::QuestionRequested { turn_id, item });
         }
-        (Some(req_id), Some(method)) => {
+        (Some(req_id), Some(method))
+            if matches!(
+                method.as_str(),
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/permissions/requestApproval" | "execCommandApproval" | "applyPatchApproval"
+            ) =>
+        {
             let params = msg.params.unwrap_or(Value::Null);
             let is_permissions = method == "item/permissions/requestApproval";
+            let is_legacy = matches!(method.as_str(), "execCommandApproval" | "applyPatchApproval");
             // Live mid-turn switch to `FullAccess` immediately auto-approves subsequent approval requests (`#4`).
             if state.auto_approve_in_flight.load(Ordering::SeqCst) {
                 if let Some(reply_tx) = &state.auto_reply_tx {
                     let auto_payload = if is_permissions {
                         json!({ "permissions": params["permissions"].clone(), "scope": "session" })
+                    } else if is_legacy {
+                        json!({ "decision": "approved_for_session" })
                     } else {
                         json!({ "decision": "acceptForSession" })
                     };
@@ -129,6 +137,11 @@ pub fn dispatch_codex_message(msg: CodexIncomingLine, pending: &PendingRpcMap, s
             let codex_turn_id = params["turnId"].as_str().unwrap_or("");
             let turn_id = resolve_turn_id(codex_turn_id, &state.active_turn_map, &state.pending_local_turn);
             let approval_id = format!("codex-apr-{}", rpc_id_token(&req_id));
+            let item_id = params["itemId"]
+                .as_str()
+                .or_else(|| params["callId"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
             let pending_entry = if is_permissions {
                 CodexPendingApproval::Permissions {
                     rpc_id: req_id,
@@ -138,40 +151,43 @@ pub fn dispatch_codex_message(msg: CodexIncomingLine, pending: &PendingRpcMap, s
                 CodexPendingApproval::Standard {
                     rpc_id: req_id,
                     method: method.clone(),
+                    item_id,
                 }
             };
             if let Ok(mut ids) = state.approvals.lock() {
                 ids.insert(approval_id.clone(), pending_entry);
             }
             let (title, command_or_diff) = format_codex_approval_title_and_body(&method, &params);
+            let is_human_only = params["kind"].as_str() == Some("humanCommand");
+            let mut options = vec![ApprovalOption {
+                option_id: "accept".into(),
+                label: "Allow once".into(),
+                kind: ApprovalOptionKind::AllowOnce,
+            }];
+            if !is_human_only {
+                options.push(ApprovalOption {
+                    option_id: "acceptForSession".into(),
+                    label: "Allow for session".into(),
+                    kind: ApprovalOptionKind::AllowAlways,
+                });
+            }
+            options.push(ApprovalOption {
+                option_id: "decline".into(),
+                label: "Deny".into(),
+                kind: ApprovalOptionKind::DenyOnce,
+            });
             let item = CanonicalTimelineItem::ApprovalRequest {
                 id: approval_id.clone(),
                 approval_id,
                 scope: method,
                 title,
                 command_or_diff,
-                options: vec![
-                    ApprovalOption {
-                        option_id: "accept".into(),
-                        label: "Allow once".into(),
-                        kind: ApprovalOptionKind::AllowOnce,
-                    },
-                    ApprovalOption {
-                        option_id: "acceptForSession".into(),
-                        label: "Allow for session".into(),
-                        kind: ApprovalOptionKind::AllowAlways,
-                    },
-                    ApprovalOption {
-                        option_id: "decline".into(),
-                        label: "Deny".into(),
-                        kind: ApprovalOptionKind::DenyOnce,
-                    },
-                ],
+                options,
                 resolution: None,
             };
             let _ = events.send(DriverEvent::ApprovalRequested { turn_id, item });
         }
-        (Some(RpcId::Number(id)), None) => JsonRpcStdioProcess::resolve_response(pending, id, msg.result, msg.error),
+        (Some(id), None) => JsonRpcStdioProcess::resolve_rpc_id(pending, &id, msg.result, msg.error),
         (None, Some(method)) => {
             let params = msg.params.unwrap_or(Value::Null);
             let codex_turn_id = params["turnId"].as_str().or_else(|| params["turn"]["id"].as_str()).unwrap_or("");
@@ -203,6 +219,28 @@ pub fn dispatch_codex_message(msg: CodexIncomingLine, pending: &PendingRpcMap, s
                 }
                 "item/started" | "item/completed" => {
                     let completed = method == "item/completed";
+                    if completed {
+                        if let Some(done_id) = params["item"]["id"].as_str().filter(|s| !s.is_empty()) {
+                            let stale: Vec<String> = state
+                                .approvals
+                                .lock()
+                                .map(|mut map| {
+                                    let keys: Vec<String> = map
+                                        .iter()
+                                        .filter(|(_, p)| matches!(p, CodexPendingApproval::Standard { item_id: Some(iid), .. } if iid == done_id))
+                                        .map(|(k, _)| k.clone())
+                                        .collect();
+                                    for k in &keys {
+                                        map.remove(k);
+                                    }
+                                    keys
+                                })
+                                .unwrap_or_default();
+                            for approval_id in stale {
+                                let _ = events.send(DriverEvent::ApprovalResolved { approval_id, option_id: None });
+                            }
+                        }
+                    }
                     if let Some(item) = map_codex_item(&params["item"], completed) {
                         let is_completed_compact = matches!(
                             &item,
@@ -257,13 +295,19 @@ pub fn dispatch_codex_message(msg: CodexIncomingLine, pending: &PendingRpcMap, s
                     if let Some(rid) = params.get("requestId") {
                         let tok = rid.to_string();
                         let tok = tok.trim_matches('"');
+                        let aid = format!("codex-apr-{tok}");
+                        let qid = format!("codex-q-{tok}");
+                        if let Ok(mut map) = state.approvals.lock() {
+                            map.remove(&aid);
+                        }
+                        if let Ok(mut map) = state.questions.lock() {
+                            map.remove(&qid);
+                        }
                         let _ = events.send(DriverEvent::ApprovalResolved {
-                            approval_id: format!("codex-apr-{tok}"),
+                            approval_id: aid,
                             option_id: None,
                         });
-                        let _ = events.send(DriverEvent::QuestionResolved {
-                            question_request_id: format!("codex-q-{tok}"),
-                        });
+                        let _ = events.send(DriverEvent::QuestionResolved { question_request_id: qid });
                     }
                 }
                 "thread/compacted" => {
@@ -286,6 +330,12 @@ pub fn dispatch_codex_message(msg: CodexIncomingLine, pending: &PendingRpcMap, s
                                 *cur = None;
                             }
                         }
+                    }
+                    if let Ok(mut map) = state.approvals.lock() {
+                        map.clear();
+                    }
+                    if let Ok(mut map) = state.questions.lock() {
+                        map.clear();
                     }
                     let status = match params["turn"]["status"].as_str().unwrap_or("completed") {
                         "interrupted" | "cancelled" => TurnStatus::Cancelled,

@@ -305,6 +305,7 @@ impl AkironMuxApp
         div()
             .w(px(636.))
             .h(px(372.))
+            .max_h_full()
             .p_3()
             .rounded_2xl()
             .bg(rgb(p.popover_bg))

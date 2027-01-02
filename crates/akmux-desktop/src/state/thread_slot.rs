@@ -110,6 +110,28 @@ pub(in crate::state) fn apply_turn_finished(slot: &mut Option<Thread>, thread_id
     if let Some(turn) = thr.turns.iter_mut().find(|t| t.id == turn_id) {
         turn.status = status;
         turn.error = error;
+        let now = chrono::Utc::now().to_rfc3339();
+        for item in &mut turn.items {
+            match item {
+                CanonicalTimelineItem::ApprovalRequest { resolution, .. } if resolution.is_none() => {
+                    *resolution = Some(ApprovalResolution {
+                        option_id: if status == TurnStatus::Completed { "allow_once".into() } else { "cancel".into() },
+                        resolved_at: now.clone(),
+                        resolved_by: Some("system".into()),
+                        note: None,
+                    });
+                }
+                CanonicalTimelineItem::UserQuestionRequest { resolution, .. } if resolution.is_none() => {
+                    *resolution = Some(QuestionResolution {
+                        answers: Vec::new(),
+                        cancelled: true,
+                        resolved_at: now.clone(),
+                        resolved_by: Some("system".into()),
+                    });
+                }
+                _ => {}
+            }
+        }
     }
     *timeline_grew = true;
 }

@@ -45,12 +45,19 @@ impl ToolAdapter for PiAdapter
         let models = read_file(io, "models", &paths.pi_models)?;
         let auth = read_file(io, "auth", &paths.pi_auth)?;
         let settings = read_file(io, "settings", &paths.pi_settings)?;
+        let custom_provider_ids: std::collections::HashSet<String> = models
+            .contents
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+            .and_then(|v| v.get("providers").and_then(Value::as_object).cloned())
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
         state.official_auth_present = auth
             .contents
             .as_deref()
             .and_then(|b| serde_json::from_slice::<Value>(b).ok())
             .and_then(|v| v.as_object().cloned())
-            .is_some_and(|obj| obj.keys().any(|k| k != MANAGED_PI_PROVIDER_ID));
+            .is_some_and(|obj| obj.keys().any(|k| k != MANAGED_PI_PROVIDER_ID && !custom_provider_ids.contains(k)));
         state.files.insert("models".to_owned(), models);
         state.files.insert("auth".to_owned(), auth);
         state.files.insert("settings".to_owned(), settings);

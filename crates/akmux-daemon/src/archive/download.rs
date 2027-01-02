@@ -3,11 +3,19 @@ use std::process::Stdio;
 
 use akmux_protocol::{RpcError, RpcErrorCode};
 
-/// Downloads an HTTPS (or localhost HTTP) binary payload up to `max_bytes` using `curl`,
-/// safely rejecting non-HTTP(S) schemes, HTTPS->HTTP redirect downgrades, shell injection,
-/// and unbounded chunked-encoding OOM bombs.
+/// Downloads an HTTPS (or localhost HTTP) binary payload up to `max_bytes` using `curl`
+/// with a default 30-second timeout.
 pub fn download_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>, RpcError>
 {
+    download_https_bytes_with_timeout(raw_url, max_bytes, 30)
+}
+
+/// Downloads an HTTPS (or localhost HTTP) binary payload up to `max_bytes` using `curl`
+/// with an explicit timeout (`timeout_secs`), safely rejecting non-HTTP(S) schemes,
+/// HTTPS->HTTP redirect downgrades, shell injection, and unbounded chunked-encoding OOM bombs.
+pub fn download_https_bytes_with_timeout(raw_url: &str, max_bytes: usize, timeout_secs: u64) -> Result<Vec<u8>, RpcError>
+{
+    let timeout_str = timeout_secs.clamp(2, 120).to_string();
     let parsed = url::Url::parse(raw_url.trim()).map_err(|e| RpcError::new(RpcErrorCode::InvalidRequest, format!("invalid URL: {e}")))?;
     let is_localhost_http = match parsed.scheme() {
         "https" => false,
@@ -24,14 +32,14 @@ pub fn download_https_bytes(raw_url: &str, max_bytes: usize) -> Result<Vec<u8>, 
     };
     let mut cmd = crate::process_util::std_background_command("curl");
     if is_localhost_http {
-        cmd.args(["-fsS", "--max-time", "30", "--max-filesize", &max_bytes.to_string(), "--proto", "=http,https", "--"]);
+        cmd.args(["-fsS", "--max-time", &timeout_str, "--max-filesize", &max_bytes.to_string(), "--proto", "=http,https", "--"]);
     } else {
         cmd.args([
             "-fsSL",
             "--max-redirs",
             "5",
             "--max-time",
-            "30",
+            &timeout_str,
             "--max-filesize",
             &max_bytes.to_string(),
             "--proto",

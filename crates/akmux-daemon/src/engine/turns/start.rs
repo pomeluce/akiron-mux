@@ -334,6 +334,23 @@ impl DaemonEngine
             let turn_id = input.turn_id.clone();
             tokio::spawn(async move {
                 if let Err(err) = session.send_turn(input).await {
+                    // Tear down and close a poisoned/timed-out/crashed session so subsequent turns
+                    // cleanly resume from `native_session_id` instead of failing on a wedged child (`#47`, `#48`).
+                    let should_reset_session = matches!(err, DriverError::Io(_) | DriverError::ProcessExited(_) | DriverError::Protocol(_));
+                    if should_reset_session {
+                        let detached = engine_clone.live_threads.lock().ok().and_then(|mut live| {
+                            let st = live.get_mut(&tid_clone)?;
+                            let same = st.session.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &session));
+                            if same {
+                                st.session.take()
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(stale) = detached {
+                            let _ = stale.close().await;
+                        }
+                    }
                     engine_clone.finish_turn_and_advance(&tid_clone, &turn_id, TurnStatus::Failed, Some(err.to_string())).await;
                 }
             });

@@ -1,6 +1,7 @@
 //! Antigravity ACP incoming message dispatcher (permissions, interactive questions, streaming thoughts/tools/compactions).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use akmux_protocol::*;
@@ -8,6 +9,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 pub use super::permissions::{evaluate_agy_permission, AgyPendingApproval, LivePermissionDecision};
+pub use super::questions::format_agy_question_answers;
+use super::questions::parse_agy_questions;
 pub use super::AgyIncomingLine;
 use crate::drivers::jsonrpc::{JsonRpcStdioProcess, PendingRpcMap};
 use crate::drivers::{redact_driver_error, DriverEvent};
@@ -40,37 +43,6 @@ pub struct AgyTurnQuestionBridge
     pub suppress_fallback_chunk: bool,
 }
 
-pub fn format_agy_question_answers(questions: &[UserQuestionItem], response: &QuestionResponse) -> String
-{
-    let mut lines = Vec::new();
-    for (idx, q) in questions.iter().enumerate() {
-        let joined = response
-            .answers
-            .iter()
-            .find(|a| a.question_id == q.id)
-            .map(|a| a.answers.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))
-            .unwrap_or_default();
-        if joined.is_empty() {
-            continue;
-        }
-        if questions.len() == 1 {
-            return joined;
-        }
-        let label = if q.question.trim().is_empty() { &q.header } else { &q.question };
-        lines.push(format!("{}. {}: {joined}", idx + 1, label.trim()));
-    }
-    if lines.is_empty() {
-        response
-            .answers
-            .iter()
-            .flat_map(|a| a.answers.iter().map(|s| s.trim()).filter(|s| !s.is_empty()))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        lines.join("\n")
-    }
-}
-
 fn rpc_id_token(id: &RpcId) -> String
 {
     match id {
@@ -86,6 +58,7 @@ pub struct AgyDispatchState
     pub question_bridge: Arc<Mutex<AgyTurnQuestionBridge>>,
     pub current_turn_id: Arc<Mutex<Option<TurnId>>>,
     pub live_permission_mode: Arc<Mutex<ApprovalPermissionMode>>,
+    pub loading_history: Arc<AtomicBool>,
     pub auto_reply_tx: Option<mpsc::UnboundedSender<(RpcId, Value)>>,
 }
 
@@ -229,11 +202,13 @@ pub fn dispatch_agy_message(msg: AgyIncomingLine, pending: &PendingRpcMap, state
             }
 
             let approval_id = format!("agy-apr-{}", rpc_id_token(&req_id));
+            let tool_call_id = tool_call["toolCallId"].as_str().filter(|s| !s.is_empty()).map(ToOwned::to_owned);
             if let Ok(mut map) = state.approvals.lock() {
                 map.insert(
                     approval_id.clone(),
                     AgyPendingApproval {
                         rpc_id: req_id,
+                        tool_call_id,
                         tool_name: tool_name.to_owned(),
                         tool_kind: tool_kind.clone(),
                         command_line: cmd_for_policy.to_owned(),
@@ -253,8 +228,11 @@ pub fn dispatch_agy_message(msg: AgyIncomingLine, pending: &PendingRpcMap, state
             };
             let _ = events.send(DriverEvent::ApprovalRequested { turn_id, item });
         }
-        (Some(RpcId::Number(id)), None) => JsonRpcStdioProcess::resolve_response(pending, id, msg.result, msg.error),
+        (Some(id), None) => JsonRpcStdioProcess::resolve_rpc_id(pending, &id, msg.result, msg.error),
         (None, Some(method)) if method == "session/update" => {
+            if state.loading_history.load(Ordering::SeqCst) {
+                return;
+            }
             let update = msg.params.as_ref().map(|p| &p["update"]).unwrap_or(&Value::Null);
             let kind = update["sessionUpdate"].as_str().unwrap_or("");
             match kind {
@@ -358,6 +336,9 @@ pub fn dispatch_agy_message(msg: AgyIncomingLine, pending: &PendingRpcMap, state
                         "pending" => ToolCallStatus::Pending,
                         _ => ToolCallStatus::Running,
                     };
+                    if matches!(status, ToolCallStatus::Completed | ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                        resolve_agy_approvals_for_tool_call(&state.approvals, &id, status, events);
+                    }
                     let item = CanonicalTimelineItem::ToolCall {
                         id,
                         tool_name: name.clone(),
@@ -434,48 +415,32 @@ pub fn dispatch_agy_message(msg: AgyIncomingLine, pending: &PendingRpcMap, state
     }
 }
 
-fn parse_agy_questions(raw: &Value) -> Vec<UserQuestionItem>
+fn resolve_agy_approvals_for_tool_call(
+    approvals: &Arc<Mutex<HashMap<String, AgyPendingApproval>>>,
+    tool_call_id: &str,
+    status: ToolCallStatus,
+    events: &mpsc::UnboundedSender<DriverEvent>,
+)
 {
-    let owned_parsed: Option<Value> = raw.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let effective = owned_parsed.as_ref().unwrap_or(raw);
-    let Some(arr) = effective.as_array() else {
-        return Vec::new();
-    };
-    arr.iter()
-        .enumerate()
-        .map(|(idx, q)| {
-            let id = q["id"].as_str().map(ToOwned::to_owned).unwrap_or_else(|| format!("q{}", idx + 1));
-            let header = redact_driver_error(q["header"].as_str().unwrap_or(""));
-            let question = redact_driver_error(q["question"].as_str().unwrap_or(""));
-            let is_multi_select = q["is_multi_select"].as_bool().or_else(|| q["isMultiSelect"].as_bool()).unwrap_or(false);
-            let options = q["options"]
-                .as_array()
-                .map(|opts| {
-                    opts.iter()
-                        .filter_map(|o| {
-                            let label = o.as_str().or_else(|| o["label"].as_str())?.trim();
-                            if label.is_empty() {
-                                return None;
-                            }
-                            Some(QuestionOption {
-                                label: redact_driver_error(label),
-                                description: redact_driver_error(o["description"].as_str().unwrap_or("")),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            UserQuestionItem {
-                id,
-                header,
-                question,
-                options,
-                is_multi_select,
-                allow_other: q["allow_other"].as_bool().or_else(|| q["isOther"].as_bool()).unwrap_or(true),
-                is_secret: q["is_secret"].as_bool().or_else(|| q["isSecret"].as_bool()).unwrap_or(false),
-                placeholder: q["placeholder"].as_str().map(ToOwned::to_owned),
-                prefill: q["prefill"].as_str().map(ToOwned::to_owned),
+    let matched: Vec<String> = approvals
+        .lock()
+        .map(|mut map| {
+            let keys: Vec<String> = map
+                .iter()
+                .filter(|(_, p)| p.tool_call_id.as_deref() == Some(tool_call_id))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in &keys {
+                map.remove(k);
             }
+            keys
         })
-        .collect()
+        .unwrap_or_default();
+    let opt = if status == ToolCallStatus::Completed { "allow_once" } else { "cancel" };
+    for approval_id in matched {
+        let _ = events.send(DriverEvent::ApprovalResolved {
+            approval_id,
+            option_id: Some(opt.into()),
+        });
+    }
 }

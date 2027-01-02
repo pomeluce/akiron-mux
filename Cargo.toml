@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "3.0.21"
+version = "3.0.22"
 edition = "2021"
 license = "GPL-3.0"
 
@@ -44,6 +44,8 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 similar = "2"
 tempfile = "3"
+hayro = "0.10"
+calamine = { version = "0.41", features = ["dates"] }
 gpui-kit = { version = "=0.12.0", features = ["syntect"] }
 
 [profile.release]

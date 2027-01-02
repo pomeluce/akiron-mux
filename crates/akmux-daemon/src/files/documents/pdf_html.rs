@@ -127,7 +127,9 @@ pub(super) fn extract_html(bytes: &[u8]) -> String
 /// and decodes both literal `(...)` and hex `<...>` strings in `Tj`/`TJ` text operators (`#28`).
 pub(super) fn extract_pdf(bytes: &[u8]) -> String
 {
+    const MAX_TOTAL_STREAM_BYTES: usize = 32 * 1024 * 1024;
     let mut streams: Vec<Vec<u8>> = Vec::new();
+    let mut total_stream_bytes = 0usize;
     let mut pos = 0usize;
     while let Some(rel) = find_subslice(&bytes[pos..], b"stream") {
         let start_kw = pos + rel + 6;
@@ -143,11 +145,19 @@ pub(super) fn extract_pdf(bytes: &[u8]) -> String
         let raw_stream = &bytes[stream_start..stream_start + end_rel];
         pos = stream_start + end_rel + 9;
 
+        let remaining = MAX_TOTAL_STREAM_BYTES.saturating_sub(total_stream_bytes);
+        if remaining == 0 {
+            break;
+        }
+        let stream_cap = remaining.min(2 * 1024 * 1024);
         let mut decoded = Vec::new();
-        if ZlibDecoder::new(raw_stream).take(2 * 1024 * 1024).read_to_end(&mut decoded).is_ok() && !decoded.is_empty() {
+        if ZlibDecoder::new(raw_stream).take(stream_cap as u64).read_to_end(&mut decoded).is_ok() && !decoded.is_empty() {
+            total_stream_bytes += decoded.len();
             streams.push(decoded);
         } else {
-            streams.push(raw_stream.to_vec());
+            let take_len = raw_stream.len().min(stream_cap);
+            total_stream_bytes += take_len;
+            streams.push(raw_stream[..take_len].to_vec());
         }
         if streams.len() >= 256 {
             break;
@@ -224,14 +234,14 @@ fn parse_tounicode_cmap(text: &str, cmap: &mut HashMap<u32, String>)
             let span = end_code.saturating_sub(start).min(1024);
             if line.contains('[') {
                 for (offset, dst) in tokens.iter().skip(2).take((span + 1) as usize).enumerate() {
-                    if let Some(decoded) = decode_utf16be_hex(dst) {
-                        cmap.insert(start + offset as u32, decoded);
+                    if let (Some(code), Some(decoded)) = (start.checked_add(offset as u32), decode_utf16be_hex(dst)) {
+                        cmap.insert(code, decoded);
                     }
                 }
             } else if let Ok(base_dst) = u32::from_str_radix(&tokens[2], 16) {
                 for offset in 0..=span {
-                    if let Some(ch) = char::from_u32(base_dst + offset) {
-                        cmap.insert(start + offset, ch.to_string());
+                    if let (Some(code), Some(ch)) = (start.checked_add(offset), base_dst.checked_add(offset).and_then(char::from_u32)) {
+                        cmap.insert(code, ch.to_string());
                     }
                 }
             }

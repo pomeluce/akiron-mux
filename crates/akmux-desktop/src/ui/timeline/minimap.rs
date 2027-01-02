@@ -28,7 +28,8 @@ impl AkironMuxApp
         const TICK_H: f32 = 16.0;
         const RAIL_PAD_Y: f32 = 6.0;
 
-        let visible: &[TimelineUserAnchor] = &anchors[..anchors.len().min(36)];
+        // Always include the latest 36 anchors so long conversations stay navigable at the active tail (`L5`).
+        let visible: &[TimelineUserAnchor] = &anchors[anchors.len().saturating_sub(36)..];
         let count = visible.len();
         let top_child = self.timeline_scroll_handle.top_item();
         let top_block = if has_load_more {
@@ -122,7 +123,7 @@ impl AkironMuxApp
                         if target_block < window_start {
                             let needed = total_blocks.saturating_sub(target_block).saturating_add(8);
                             this.timeline_visible_tail_limit = this.timeline_visible_tail_limit.max(needed);
-                            let new_start = total_blocks.saturating_sub(this.timeline_visible_tail_limit);
+                            let new_start = crate::timeline_model::compute_aligned_timeline_window_start(&this.cached_timeline_blocks, this.timeline_visible_tail_limit);
                             let child_idx = target_block.saturating_sub(new_start) + usize::from(new_start > 0);
                             let handle = this.timeline_scroll_handle.clone();
                             window.defer(cx, move |window, cx| {

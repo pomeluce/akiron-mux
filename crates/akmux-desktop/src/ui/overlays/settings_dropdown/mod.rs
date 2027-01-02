@@ -98,7 +98,7 @@ impl AkironMuxApp
                 vec![
                     ("auto".into(), i18n::text(lang, "browser.vp_auto").into(), None, cur == BrowserViewportPreset::Auto),
                     ("desktop".into(), "Desktop 1280×800".into(), None, cur == BrowserViewportPreset::Desktop),
-                    ("tablet".into(), "Tablet 768×1024".into(), None, cur == BrowserViewportPreset::Tablet),
+                    ("tablet".into(), "Tablet 820×1180".into(), None, cur == BrowserViewportPreset::Tablet),
                     ("mobile".into(), "Mobile 390×844".into(), None, cur == BrowserViewportPreset::Mobile),
                 ]
             }

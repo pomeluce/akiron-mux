@@ -309,6 +309,20 @@ fn read_limited<R: Read + Send + 'static>(reader: Option<R>, max_output: usize) 
 
 fn terminate(child: &mut Child)
 {
+    #[cfg(unix)]
+    {
+        // Child was spawned in its own process group (`process_group(0)`): terminate the whole group
+        // so subshells / helper descendants don't linger holding stdout/stderr pipes (`C3`).
+        let pid = child.id();
+        if pid > 0 {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
 }

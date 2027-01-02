@@ -148,22 +148,22 @@ impl DaemonEngine
                         let list = tokio::task::spawn_blocking(move || {
                             if url.ends_with(".zip") {
                                 mgr.import_skill(&url, scope, agent, validated_cwd.as_deref())?;
+                            } else if let Some((repo, branch_path)) = url.strip_prefix("https://github.com/").and_then(|rest| rest.split_once("/tree/")) {
+                                let raw_url = format!("https://raw.githubusercontent.com/{repo}/{branch_path}/SKILL.md");
+                                let bytes = crate::archive::download_https_bytes(&raw_url, 512 * 1024)
+                                    .map_err(|e| RpcError::new(e.code, format!("failed to download SKILL.md for `{}` from `{raw_url}`: {}", item.name, e.message)))?;
+                                let md = String::from_utf8(bytes)
+                                    .ok()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .ok_or_else(|| RpcError::new(RpcErrorCode::InvalidRequest, format!("downloaded SKILL.md for `{}` is empty or invalid UTF-8", item.name)))?;
+                                mgr.save_skill(&skill_name, &desc, &md, scope, agent, validated_cwd.as_deref(), None, &extra_cwds)?;
                             } else {
-                                let fetched_md = url
-                                    .strip_prefix("https://github.com/")
-                                    .and_then(|rest| rest.split_once("/tree/"))
-                                    .map(|(repo, branch_path)| format!("https://raw.githubusercontent.com/{repo}/{branch_path}/SKILL.md"))
-                                    .and_then(|raw_url| crate::archive::download_https_bytes(&raw_url, 512 * 1024).ok())
-                                    .and_then(|bytes| String::from_utf8(bytes).ok())
-                                    .filter(|s| !s.trim().is_empty());
-                                let md = fetched_md.unwrap_or_else(|| {
-                                    format!(
-                                        "# {}\n\n{}\n\nSource: {}\n",
-                                        item.name,
-                                        if desc.is_empty() { "Installed from marketplace." } else { &desc },
-                                        url
-                                    )
-                                });
+                                let md = format!(
+                                    "# {}\n\n{}\n\nSource: {}\n",
+                                    item.name,
+                                    if desc.is_empty() { "Installed from marketplace." } else { &desc },
+                                    url
+                                );
                                 mgr.save_skill(&skill_name, &desc, &md, scope, agent, validated_cwd.as_deref(), None, &extra_cwds)?;
                             }
                             Ok::<_, RpcError>(mgr.list_skills_with_registry(&agents, &enabled_vec, validated_cwd.as_deref()))
@@ -209,6 +209,9 @@ impl DaemonEngine
                             Some(a) => vec![a],
                             None => self.enabled_agents_vec(),
                         };
+                        if target_agents.is_empty() {
+                            return Err(RpcError::new(RpcErrorCode::InvalidRequest, "no agents enabled on this host"));
+                        }
                         let srv_name = crate::marketplace::marketplace_mcp_server_name(&item);
                         let cfg_summary = if let Some(cmd) = item.mcp_command.as_deref() {
                             format!("{cmd} {}", item.mcp_args.join(" "))
@@ -227,11 +230,12 @@ impl DaemonEngine
                             let ags = target_agents.clone();
                             tokio::task::spawn_blocking(move || {
                                 for ag in ags {
-                                    let _ = agents.save_mcp_server(ag, &sn, transport, cmd.as_deref(), &args, url.as_deref(), true);
+                                    agents.save_mcp_server(ag, &sn, transport, cmd.as_deref(), &args, url.as_deref(), true)?;
                                 }
+                                Ok::<_, RpcError>(())
                             })
                             .await
-                            .map_err(map_join_err)?;
+                            .map_err(map_join_err)??;
                         }
                         let mut plugins = crate::marketplace::list_installed_plugins(&self.storage);
                         let mut merged_agents = plugins.iter().find(|p| p.id == item.id).map(|p| p.agents.clone()).unwrap_or_default();
@@ -270,17 +274,19 @@ impl DaemonEngine
                 }
                 let mut plugins = crate::marketplace::list_installed_plugins(&self.storage);
                 if let Some(pl) = plugins.iter_mut().find(|p| p.id == id) {
-                    pl.enabled = enabled;
                     if let Some(mcp_name) = pl.install_path.strip_prefix("mcp:").map(ToOwned::to_owned) {
                         let agents = self.agents.clone();
                         let ags = pl.agents.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
+                        tokio::task::spawn_blocking(move || {
                             for ag in ags {
-                                let _ = agents.toggle_mcp_server(ag, &mcp_name, enabled);
+                                agents.toggle_mcp_server(ag, &mcp_name, enabled)?;
                             }
+                            Ok::<_, RpcError>(())
                         })
-                        .await;
+                        .await
+                        .map_err(map_join_err)??;
                     }
+                    pl.enabled = enabled;
                 }
                 crate::marketplace::save_installed_plugins(&self.storage, &plugins)?;
                 Ok(RpcResponse::InstalledPlugins(plugins))
@@ -291,17 +297,20 @@ impl DaemonEngine
                 }
                 let mut plugins = crate::marketplace::list_installed_plugins(&self.storage);
                 if let Some(pos) = plugins.iter().position(|p| p.id == id) {
-                    let removed = plugins.remove(pos);
+                    let removed = plugins[pos].clone();
                     if let Some(mcp_name) = removed.install_path.strip_prefix("mcp:").map(ToOwned::to_owned) {
                         let agents = self.agents.clone();
                         let ags = removed.agents;
-                        let _ = tokio::task::spawn_blocking(move || {
+                        tokio::task::spawn_blocking(move || {
                             for ag in ags {
-                                let _ = agents.delete_mcp_server(ag, &mcp_name);
+                                agents.delete_mcp_server(ag, &mcp_name)?;
                             }
+                            Ok::<_, RpcError>(())
                         })
-                        .await;
+                        .await
+                        .map_err(map_join_err)??;
                     }
+                    plugins.remove(pos);
                 }
                 crate::marketplace::save_installed_plugins(&self.storage, &plugins)?;
                 Ok(RpcResponse::InstalledPlugins(plugins))

@@ -155,7 +155,7 @@ impl Render for AkironMuxApp
         }
         if self.state.inspector_open && self.state.inspector_tab == InspectorTab::Browser {
             self.sync_browser_url_input_from_state(window, cx);
-            self.sync_browser_viewport_to_canvas();
+            self.sync_browser_viewport_to_canvas(cx);
         }
         if self.state.inspector_open && self.state.inspector_tab == InspectorTab::Terminal {
             self.ensure_active_terminal_spawned(window, cx);

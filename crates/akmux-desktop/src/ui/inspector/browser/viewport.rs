@@ -1,138 +1,19 @@
 //! Live GPUI Browser screencast/SHM viewport with mouse, wheel, keyboard, and element-picker forwarding (`IN-13`, `IN-14`, `IN-16`).
 
-use akmux_protocol::{BrowserInputEvent, BrowserPointParams, BrowserViewportPreset, RpcRequest, RpcResponse};
+use akmux_protocol::{BrowserInputEvent, BrowserViewportPreset};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::browser_viewport::map_canvas_point_to_viewport;
+use super::input::map_gpui_key_to_cdp;
 use crate::i18n;
-use crate::state::{SettingsSection, ToastLevel};
+use crate::state::SettingsSection;
 use crate::theme::NeutralPalette;
 use crate::ui::icons::lucide;
 use crate::ui::AkironMuxApp;
 
-fn map_gpui_key_to_cdp(key: &str) -> Option<&'static str>
-{
-    match key.to_ascii_lowercase().as_str() {
-        "enter" | "return" => Some("Enter"),
-        "backspace" => Some("Backspace"),
-        "delete" => Some("Delete"),
-        "tab" => Some("Tab"),
-        "escape" => Some("Escape"),
-        "up" => Some("ArrowUp"),
-        "down" => Some("ArrowDown"),
-        "left" => Some("ArrowLeft"),
-        "right" => Some("ArrowRight"),
-        "home" => Some("Home"),
-        "end" => Some("End"),
-        "pageup" => Some("PageUp"),
-        "pagedown" => Some("PageDown"),
-        "space" | " " => Some("Space"),
-        _ => None,
-    }
-}
-
 impl AkironMuxApp
 {
-    /// Single-flight, latest-wins async DOM hover probe on background executor so Pick Element
-    /// can NEVER block the GPUI main UI thread or queue stale mouse moves (`#2`).
-    pub(in crate::ui) fn schedule_browser_hover(&mut self, vx: f64, vy: f64, cx: &mut Context<Self>)
-    {
-        if !self.state.browser_pick_mode {
-            return;
-        }
-        if self.browser_hover_in_flight {
-            self.browser_hover_pending_pt = Some((vx, vy));
-            return;
-        }
-        let Some(client) = self.state.active_client() else {
-            return;
-        };
-        let Some(sid) = self.state.browser_session.as_ref().map(|s| s.session_id.clone()) else {
-            return;
-        };
-        self.browser_hover_in_flight = true;
-        self.browser_hover_pending_pt = None;
-        self.last_browser_hover_at = Some(std::time::Instant::now());
-        self.browser_hover_seq = self.browser_hover_seq.wrapping_add(1);
-        let seq = self.browser_hover_seq;
-
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { client.call(RpcRequest::BrowserHoverElement(BrowserPointParams { session_id: sid, x: vx, y: vy })) })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                app.browser_hover_in_flight = false;
-                if app.state.browser_pick_mode && app.browser_hover_seq == seq {
-                    if let Ok(RpcResponse::BrowserElementHover(hovered)) = res {
-                        app.state.browser_hovered_element = hovered.map(|b| *b);
-                        cx.notify();
-                    }
-                    if let Some((nx, ny)) = app.browser_hover_pending_pt.take() {
-                        app.schedule_browser_hover(nx, ny, cx);
-                    }
-                } else {
-                    app.browser_hover_pending_pt = None;
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Immediately clears local hover state & cancels in-flight probes, then removes the DOM overlay asynchronously (`#2`).
-    pub(in crate::ui) fn clear_browser_hover_async(&mut self, cx: &mut Context<Self>)
-    {
-        self.state.browser_hovered_element = None;
-        self.browser_hover_pending_pt = None;
-        self.browser_hover_seq = self.browser_hover_seq.wrapping_add(1);
-        let Some(client) = self.state.active_client() else {
-            return;
-        };
-        let Some(sid) = self.state.browser_session.as_ref().map(|s| s.session_id.clone()) else {
-            return;
-        };
-        cx.background_executor()
-            .spawn(async move {
-                let _ = client.call(RpcRequest::BrowserClearHover { session_id: sid });
-            })
-            .detach();
-    }
-
-    /// Runs `BrowserPickElement` on the background executor so clicking an element never freezes the UI (`#2`).
-    pub(in crate::ui) fn pick_browser_element_async(&mut self, vx: f64, vy: f64, cx: &mut Context<Self>)
-    {
-        self.browser_hover_pending_pt = None;
-        self.browser_hover_seq = self.browser_hover_seq.wrapping_add(1);
-        let Some(client) = self.state.active_client() else {
-            return;
-        };
-        let Some(sid) = self.state.browser_session.as_ref().map(|s| s.session_id.clone()) else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { client.call(RpcRequest::BrowserPickElement(BrowserPointParams { session_id: sid, x: vx, y: vy })) })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                match res {
-                    Ok(RpcResponse::BrowserElementPick(pick)) => {
-                        app.state.apply_picked_browser_element(*pick);
-                    }
-                    Err(err) => {
-                        let msg = i18n::format_user_error(&err, app.state.language);
-                        app.state.push_toast(ToastLevel::Error, msg);
-                    }
-                    Ok(_) => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(in crate::ui) fn render_browser_viewport(&self, viewport: BrowserViewportPreset, p: NeutralPalette, cx: &mut Context<Self>) -> impl IntoElement
     {
         let lang = self.state.language;
@@ -170,25 +51,18 @@ impl AkironMuxApp
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     this.browser_focus_handle.focus(window, cx);
-                    let bounds = this.browser_canvas_bounds.lock().ok().and_then(|g| *g);
-                    let (vx, vy) = match bounds {
-                        Some(b) => {
-                            let local_x = f64::from(f32::from(ev.position.x - b.origin.x));
-                            let local_y = f64::from(f32::from(ev.position.y - b.origin.y));
-                            let w = f64::from(f32::from(b.size.width));
-                            let h = f64::from(f32::from(b.size.height));
-                            map_canvas_point_to_viewport(local_x, local_y, w, h, viewport)
-                        }
-                        None => (120.0, 120.0),
-                    };
+                    let (vx, vy) = this.map_browser_event_point(ev.position, viewport).unwrap_or((120.0, 120.0));
                     if this.state.browser_pick_mode {
                         this.pick_browser_element_async(vx, vy, cx);
                     } else if this.state.browser_session.is_some() {
-                        let _ = this.state.dispatch_browser_input(BrowserInputEvent::MouseClick {
-                            x: vx,
-                            y: vy,
-                            button: Some("left".into()),
-                        });
+                        this.dispatch_browser_input_async(
+                            BrowserInputEvent::MouseClick {
+                                x: vx,
+                                y: vy,
+                                button: Some("left".into()),
+                            },
+                            cx,
+                        );
                     }
                     cx.notify();
                 }),
@@ -197,12 +71,7 @@ impl AkironMuxApp
                 if this.state.browser_session.is_none() {
                     return;
                 }
-                if let Some(b) = this.browser_canvas_bounds.lock().ok().and_then(|g| *g) {
-                    let local_x = f64::from(f32::from(ev.position.x - b.origin.x));
-                    let local_y = f64::from(f32::from(ev.position.y - b.origin.y));
-                    let w = f64::from(f32::from(b.size.width));
-                    let h = f64::from(f32::from(b.size.height));
-                    let (vx, vy) = map_canvas_point_to_viewport(local_x, local_y, w, h, viewport);
+                if let Some((vx, vy)) = this.map_browser_event_point(ev.position, viewport) {
                     if this.state.browser_pick_mode {
                         if this.browser_hover_in_flight {
                             this.browser_hover_pending_pt = Some((vx, vy));
@@ -210,7 +79,7 @@ impl AkironMuxApp
                             this.schedule_browser_hover(vx, vy, cx);
                         }
                     } else if ev.pressed_button.is_some() {
-                        let _ = this.state.dispatch_browser_input(BrowserInputEvent::MouseMove { x: vx, y: vy });
+                        this.dispatch_browser_input_async(BrowserInputEvent::MouseMove { x: vx, y: vy }, cx);
                         cx.notify();
                     }
                 }
@@ -221,18 +90,21 @@ impl AkironMuxApp
                 }
                 if let Some(cdp_key) = map_gpui_key_to_cdp(&ev.keystroke.key) {
                     if cdp_key == "Space" {
-                        let _ = this.state.dispatch_browser_input(BrowserInputEvent::KeyDown {
-                            key: " ".into(),
-                            text: Some(" ".into()),
-                        });
+                        this.dispatch_browser_input_async(
+                            BrowserInputEvent::KeyDown {
+                                key: " ".into(),
+                                text: Some(" ".into()),
+                            },
+                            cx,
+                        );
                     } else {
-                        let _ = this.state.dispatch_browser_input(BrowserInputEvent::KeyDown { key: cdp_key.into(), text: None });
+                        this.dispatch_browser_input_async(BrowserInputEvent::KeyDown { key: cdp_key.into(), text: None }, cx);
                     }
                     cx.stop_propagation();
                     cx.notify();
                 } else if let Some(ch) = ev.keystroke.key_char.as_deref() {
                     if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                        let _ = this.state.dispatch_browser_input(BrowserInputEvent::InsertText { text: ch.to_owned() });
+                        this.dispatch_browser_input_async(BrowserInputEvent::InsertText { text: ch.to_owned() }, cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -240,24 +112,17 @@ impl AkironMuxApp
             }))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 if this.state.browser_session.is_some() {
-                    let bounds = this.browser_canvas_bounds.lock().ok().and_then(|g| *g);
-                    let (vx, vy) = match bounds {
-                        Some(b) => {
-                            let local_x = f64::from(f32::from(ev.position.x - b.origin.x));
-                            let local_y = f64::from(f32::from(ev.position.y - b.origin.y));
-                            let w = f64::from(f32::from(b.size.width));
-                            let h = f64::from(f32::from(b.size.height));
-                            map_canvas_point_to_viewport(local_x, local_y, w, h, viewport)
-                        }
-                        None => (0.0, 0.0),
-                    };
+                    let (vx, vy) = this.map_browser_event_point(ev.position, viewport).unwrap_or((0.0, 0.0));
                     let delta = ev.delta.pixel_delta(px(24.));
-                    let _ = this.state.dispatch_browser_input(BrowserInputEvent::MouseWheel {
-                        x: vx,
-                        y: vy,
-                        delta_x: f64::from(f32::from(delta.x)),
-                        delta_y: -f64::from(f32::from(delta.y)),
-                    });
+                    this.dispatch_browser_input_async(
+                        BrowserInputEvent::MouseWheel {
+                            x: vx,
+                            y: vy,
+                            delta_x: f64::from(f32::from(delta.x)),
+                            delta_y: -f64::from(f32::from(delta.y)),
+                        },
+                        cx,
+                    );
                     cx.notify();
                 }
             }))

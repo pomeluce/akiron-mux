@@ -212,7 +212,7 @@ impl NativeHistoryScanner
                             _ => None,
                         })
                     })
-                    .unwrap_or_else(|| format!("Antigravity {}", &id[..id.len().min(8)]));
+                    .unwrap_or_else(|| format!("Antigravity {}", id.chars().take(8).collect::<String>()));
                 storage.upsert_native_history_row(&NativeHistoryIndexRow {
                     key,
                     source_path: transcript.to_string_lossy().into_owned(),

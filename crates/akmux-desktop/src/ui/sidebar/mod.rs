@@ -10,7 +10,7 @@ mod quota;
 mod quota_popover;
 mod row;
 mod sessions;
-mod surface;
+pub(in crate::ui) mod surface;
 
 use akmux_protocol::*;
 use gpui_kit::assets::IconName;

@@ -208,7 +208,7 @@ fn render_layered_with_dir(nodes: &[FlowNode], edges: &[FlowEdge], dir: Directio
     let mut svg = svg_header(total_w, total_h, theme);
 
     draw_subgraphs(&mut svg, nodes, &pos, &sizes, theme);
-    draw_edges(&mut svg, edges, &id_to_idx, &pos, &sizes, &layer, horizontal, total_w, total_h, theme);
+    draw_edges(&mut svg, edges, &id_to_idx, &pos, &sizes, &layer, &back_edges, dir, total_w, total_h, theme);
     draw_nodes(&mut svg, nodes, &wrapped_lines, &pos, &sizes, &indeg, theme);
 
     svg.push_str("</g></svg>");

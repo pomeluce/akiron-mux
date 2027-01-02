@@ -2,6 +2,7 @@
 //! `CefLifeSpanHandler`, `CefDisplayHandler`) for both Alloy-Style OSR tabs and Chrome-Style native windows.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
@@ -32,6 +33,7 @@ pub struct SharedHostState
     pub tabs: Mutex<HashMap<String, TabBrowserSlot>>,
     pub open_chrome_windows: AtomicUsize,
     pub pending_popup_urls: Mutex<Vec<String>>,
+    pub download_dir: Option<PathBuf>,
 }
 
 impl SharedHostState
@@ -110,6 +112,7 @@ macro_rules! impl_cef_refcount {
 mod app;
 mod client;
 mod display;
+mod download;
 mod life_span;
 mod render;
 

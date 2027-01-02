@@ -7,7 +7,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection};
 
-use super::{build_tray_menu_model, DesktopTrayEvent, SharedTrayMenuState, TrayMenuEntry};
+use super::{build_tray_menu_model, resolve_tray_command_event, DesktopTrayEvent, SharedTrayMenuState, TrayMenuEntry};
 
 pub(super) const TRAY_PNG_32: &[u8] = include_bytes!("../../../../assets/icons/32x32.png");
 pub(super) const TRAY_PNG_128: &[u8] = include_bytes!("../../../../assets/icons/128x128.png");
@@ -251,25 +251,12 @@ impl DesktopDbusMenu
         if event_id != "clicked" {
             return;
         }
-        match id {
-            11 => {
-                let _ = self.tx.send(DesktopTrayEvent::NewChat);
-            }
-            12 => {
-                let _ = self.tx.send(DesktopTrayEvent::ShowWindow);
-            }
-            14 => {
-                let _ = self.tx.send(DesktopTrayEvent::QuitApp);
-            }
-            other => {
-                let target_tid = self.menu_state.lock().ok().and_then(|st| {
-                    let entries = build_tray_menu_model(&st.snapshot);
-                    find_entry(&entries, other).and_then(|e| e.thread_id.clone())
-                });
-                if let Some(tid) = target_tid {
-                    let _ = self.tx.send(DesktopTrayEvent::OpenThread(tid));
-                }
-            }
+        let ev = self.menu_state.lock().ok().and_then(|st| {
+            let entries = build_tray_menu_model(&st.snapshot);
+            resolve_tray_command_event(&entries, id)
+        });
+        if let Some(ev) = ev {
+            let _ = self.tx.send(ev);
         }
     }
 

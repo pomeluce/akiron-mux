@@ -1,12 +1,16 @@
 //! RPC handlers for Turns, Approvals, and Attachment Staging.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use akmux_protocol::*;
 
 use super::super::{map_storage_err, DaemonEngine};
-use crate::drivers::DriverTurnInput;
+use crate::drivers::{DriverError, DriverSession, DriverTurnInput};
 use crate::storage::now_rfc3339;
+
+const INTERACTIVE_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+const INTERACTIVE_STEER_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl DaemonEngine
 {
@@ -180,36 +184,31 @@ impl DaemonEngine
                     }
                 };
                 if let Some(tid) = active_turn_id {
-                    if let Some(sess) = session {
-                        sess.cancel_turn(&tid).await.map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
-                    } else {
-                        self.finish_turn_and_advance(&thread_id, &tid, TurnStatus::Cancelled, None).await;
-                    }
+                    self.cancel_or_force_finish_turn(&thread_id, &tid, session).await;
                 }
                 Ok(RpcResponse::Ok)
             }
             RpcRequest::RespondApproval(RespondApprovalParams { thread_id, approval_id, decision }) => {
-                let (session, new_attention, updated_turn, resolved_item) = {
+                let (session, new_attention, updated_turn, resolved_item, conflict_err) = {
                     let mut live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
                     let st = live
                         .get_mut(&thread_id)
                         .ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, format!("live thread {thread_id}")))?;
-                    let att = st
-                        .attention
-                        .resolve_approval(&approval_id)
-                        .map_err(|e| RpcError::new(RpcErrorCode::Conflict, e.to_string()))?;
+                    let att_res = st.attention.resolve_approval(&approval_id);
                     let mut out_item = None;
                     if let Some(turn) = &mut st.active_turn {
-                        if turn.status == TurnStatus::WaitingApproval && att != AttentionState::Interaction {
-                            turn.status = TurnStatus::Running;
+                        if let Ok(att) = att_res {
+                            if turn.status == TurnStatus::WaitingApproval && att != AttentionState::Interaction {
+                                turn.status = TurnStatus::Running;
+                            }
                         }
                         for item in &mut turn.items {
                             if let CanonicalTimelineItem::ApprovalRequest { approval_id: aid, resolution, .. } = item {
-                                if aid == &approval_id {
+                                if aid == &approval_id && resolution.is_none() {
                                     *resolution = Some(ApprovalResolution {
                                         option_id: decision.option_id.clone(),
                                         resolved_at: now_rfc3339(),
-                                        resolved_by: Some("user".into()),
+                                        resolved_by: Some(if att_res.is_ok() { "user" } else { "system" }.into()),
                                         note: decision.note.clone(),
                                     });
                                     out_item = Some((turn.id.clone(), item.clone()));
@@ -217,7 +216,10 @@ impl DaemonEngine
                             }
                         }
                     }
-                    (st.session.clone(), att, st.active_turn.clone(), out_item)
+                    match att_res {
+                        Ok(att) => (st.session.clone(), Some(att), st.active_turn.clone(), out_item, None),
+                        Err(e) => (None, None, out_item.as_ref().and_then(|_| st.active_turn.clone()), out_item, Some(e)),
+                    }
                 };
                 if let Some(turn) = updated_turn {
                     self.save_turn_logged(&thread_id, &turn);
@@ -229,15 +231,25 @@ impl DaemonEngine
                         item,
                     });
                 }
-                if let Some(sess) = session {
-                    sess.respond_approval(&approval_id, decision)
-                        .await
-                        .map_err(|e| RpcError::new(RpcErrorCode::Conflict, e.to_string()))?;
+                if let Some(err) = conflict_err {
+                    return Err(RpcError::new(RpcErrorCode::Conflict, err.to_string()));
                 }
-                self.events.publish(RpcEvent::AttentionChanged {
-                    thread_id,
-                    attention: new_attention,
-                });
+                if let Some(sess) = session {
+                    match sess.respond_approval(&approval_id, decision).await {
+                        Ok(()) | Err(DriverError::ApprovalConflict(_)) => {}
+                        Err(err @ (DriverError::Io(_) | DriverError::ProcessExited(_))) => {
+                            self.detach_and_close_session(&thread_id, &sess).await;
+                            return Err(RpcError::new(RpcErrorCode::Internal, err.to_string()));
+                        }
+                        Err(err) => return Err(RpcError::new(RpcErrorCode::Internal, err.to_string())),
+                    }
+                }
+                if let Some(new_attention) = new_attention {
+                    self.events.publish(RpcEvent::AttentionChanged {
+                        thread_id,
+                        attention: new_attention,
+                    });
+                }
                 Ok(RpcResponse::Ok)
             }
             RpcRequest::RespondQuestion(RespondQuestionParams {
@@ -245,19 +257,18 @@ impl DaemonEngine
                 question_request_id,
                 response,
             }) => {
-                let (session, new_attention, updated_turn, resolved_item) = {
+                let (session, new_attention, updated_turn, resolved_item, conflict_err) = {
                     let mut live = self.live_threads.lock().map_err(|_| RpcError::new(RpcErrorCode::Internal, "live lock poisoned"))?;
                     let st = live
                         .get_mut(&thread_id)
                         .ok_or_else(|| RpcError::new(RpcErrorCode::NotFound, format!("live thread {thread_id}")))?;
-                    let att = st
-                        .attention
-                        .resolve_approval(&question_request_id)
-                        .map_err(|e| RpcError::new(RpcErrorCode::Conflict, e.to_string()))?;
+                    let att_res = st.attention.resolve_approval(&question_request_id);
                     let mut out_item = None;
                     if let Some(turn) = &mut st.active_turn {
-                        if turn.status == TurnStatus::WaitingApproval && att != AttentionState::Interaction {
-                            turn.status = TurnStatus::Running;
+                        if let Ok(att) = att_res {
+                            if turn.status == TurnStatus::WaitingApproval && att != AttentionState::Interaction {
+                                turn.status = TurnStatus::Running;
+                            }
                         }
                         for item in &mut turn.items {
                             if let CanonicalTimelineItem::UserQuestionRequest {
@@ -266,19 +277,22 @@ impl DaemonEngine
                                 ..
                             } = item
                             {
-                                if qid == &question_request_id {
+                                if qid == &question_request_id && resolution.is_none() {
                                     *resolution = Some(QuestionResolution {
                                         answers: response.answers.clone(),
                                         cancelled: response.cancelled,
                                         resolved_at: now_rfc3339(),
-                                        resolved_by: Some("user".into()),
+                                        resolved_by: Some(if att_res.is_ok() { "user" } else { "system" }.into()),
                                     });
                                     out_item = Some((turn.id.clone(), item.clone()));
                                 }
                             }
                         }
                     }
-                    (st.session.clone(), att, st.active_turn.clone(), out_item)
+                    match att_res {
+                        Ok(att) => (st.session.clone(), Some(att), st.active_turn.clone(), out_item, None),
+                        Err(e) => (None, None, out_item.as_ref().and_then(|_| st.active_turn.clone()), out_item, Some(e)),
+                    }
                 };
                 if let Some(turn) = updated_turn {
                     self.save_turn_logged(&thread_id, &turn);
@@ -290,15 +304,25 @@ impl DaemonEngine
                         item,
                     });
                 }
-                if let Some(sess) = session {
-                    sess.respond_question(&question_request_id, response)
-                        .await
-                        .map_err(|e| RpcError::new(RpcErrorCode::Conflict, e.to_string()))?;
+                if let Some(err) = conflict_err {
+                    return Err(RpcError::new(RpcErrorCode::Conflict, err.to_string()));
                 }
-                self.events.publish(RpcEvent::AttentionChanged {
-                    thread_id,
-                    attention: new_attention,
-                });
+                if let Some(sess) = session {
+                    match sess.respond_question(&question_request_id, response).await {
+                        Ok(()) | Err(DriverError::ApprovalConflict(_)) => {}
+                        Err(err @ (DriverError::Io(_) | DriverError::ProcessExited(_))) => {
+                            self.detach_and_close_session(&thread_id, &sess).await;
+                            return Err(RpcError::new(RpcErrorCode::Internal, err.to_string()));
+                        }
+                        Err(err) => return Err(RpcError::new(RpcErrorCode::Internal, err.to_string())),
+                    }
+                }
+                if let Some(new_attention) = new_attention {
+                    self.events.publish(RpcEvent::AttentionChanged {
+                        thread_id,
+                        attention: new_attention,
+                    });
+                }
                 Ok(RpcResponse::Ok)
             }
             RpcRequest::StageAttachmentChunk(params) => {
@@ -336,7 +360,7 @@ impl DaemonEngine
         };
 
         if let Some(sess) = session.as_ref() {
-            if matches!(sess.steer_turn(input.clone()).await, Ok(true)) {
+            if matches!(tokio::time::timeout(INTERACTIVE_STEER_TIMEOUT, sess.steer_turn(input.clone())).await, Ok(Ok(true))) {
                 let steered_item = CanonicalTimelineItem::UserMessage {
                     id: format!("u-steer-{}", input.turn_id),
                     text: input.display_text.clone().unwrap_or_else(|| input.text.clone()),
@@ -387,12 +411,32 @@ impl DaemonEngine
             queued_turns,
         });
         if let Some(active_tid) = active_turn_id {
-            if let Some(sess) = session {
-                let _ = sess.cancel_turn(&active_tid).await;
-            } else {
-                self.finish_turn_and_advance(thread_id, &active_tid, TurnStatus::Cancelled, None).await;
-            }
+            self.cancel_or_force_finish_turn(thread_id, &active_tid, session).await;
         }
         Ok(())
+    }
+
+    async fn detach_and_close_session(&self, thread_id: &str, sess: &Arc<dyn DriverSession>)
+    {
+        let detached = self.live_threads.lock().ok().and_then(|mut live| {
+            let st = live.get_mut(thread_id)?;
+            st.session.as_ref().is_some_and(|c| Arc::ptr_eq(c, sess)).then(|| st.session.take()).flatten()
+        });
+        if let Some(stale) = detached {
+            let _ = stale.close().await;
+        }
+    }
+
+    async fn cancel_or_force_finish_turn(self: &Arc<Self>, thread_id: &str, active_tid: &str, session: Option<Arc<dyn DriverSession>>)
+    {
+        if let Some(sess) = session {
+            let cancel_ok = matches!(tokio::time::timeout(INTERACTIVE_CANCEL_TIMEOUT, sess.cancel_turn(active_tid)).await, Ok(Ok(())));
+            if !cancel_ok {
+                self.detach_and_close_session(thread_id, &sess).await;
+                self.finish_turn_and_advance(thread_id, active_tid, TurnStatus::Cancelled, None).await;
+            }
+        } else {
+            self.finish_turn_and_advance(thread_id, active_tid, TurnStatus::Cancelled, None).await;
+        }
     }
 }

@@ -136,6 +136,9 @@ pub struct WorkspaceState
     pub acknowledged_completion_threads: HashSet<ThreadId>,
     /// Set by background daemon events when the active non-live thread's external lock or CLI transcript changed.
     pub active_thread_needs_refresh: bool,
+    /// Monotonic counter incremented on local thread mutations (`respond_approval`, `send_turn`, etc.)
+    /// so in-flight silent background `GetThread` responses never overwrite fresher user actions (`#48`).
+    pub active_thread_mutation_gen: u64,
 
     // Side Chat independent model & permission controls (`#4`, `#5`: defaults inherit from main thread)
     pub side_chat_agent: Option<AgentKind>,
@@ -382,6 +385,7 @@ impl WorkspaceState
             thread_cache: HashMap::new(),
             acknowledged_completion_threads: HashSet::new(),
             active_thread_needs_refresh: false,
+            active_thread_mutation_gen: 0,
             side_chat_agent: None,
             side_chat_model: None,
             side_chat_thinking: None,

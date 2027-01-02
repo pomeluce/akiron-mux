@@ -22,7 +22,9 @@ use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 use super::{redact_driver_error, DriverError, DriverEvent, DriverTurnInput};
 
-pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(120);
+pub const SESSION_BOOTSTRAP_RPC_TIMEOUT: Duration = Duration::from_secs(180);
+pub const QUICK_CONFIG_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub type PendingRpcMap = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, DriverError>>>>>;
 
@@ -106,12 +108,27 @@ impl JsonRpcStdioProcess
         let reader_label = label.clone();
         let reader_stderr = stderr_tail;
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.trim().is_empty() {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                let Ok(n) = reader.read_until(b'\n', &mut buf).await else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                while buf.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                    buf.pop();
+                }
+                if buf.is_empty() {
                     continue;
                 }
-                if let Ok(msg) = serde_json::from_str::<JsonRpcIncomingLine>(&line) {
+                let parsed = serde_json::from_slice::<JsonRpcIncomingLine>(&buf).or_else(|_| {
+                    let lossy = String::from_utf8_lossy(&buf);
+                    serde_json::from_str::<JsonRpcIncomingLine>(lossy.trim())
+                });
+                if let Ok(msg) = parsed {
                     on_line(msg, &reader_pending, &events);
                 }
             }
@@ -156,6 +173,17 @@ impl JsonRpcStdioProcess
         }))
     }
 
+    pub fn resolve_rpc_id(pending: &PendingRpcMap, id: &RpcId, result: Option<Value>, error: Option<Value>)
+    {
+        let numeric = match id {
+            RpcId::Number(n) => Some(*n),
+            RpcId::String(s) => s.trim().parse::<i64>().ok(),
+        };
+        if let Some(num) = numeric {
+            Self::resolve_response(pending, num, result, error);
+        }
+    }
+
     pub fn resolve_response(pending: &PendingRpcMap, id: i64, result: Option<Value>, error: Option<Value>)
     {
         if let Some(tx) = pending.lock().ok().and_then(|mut m| m.remove(&id)) {
@@ -182,7 +210,40 @@ impl JsonRpcStdioProcess
         self.request_with_timeout(method, params, DEFAULT_RPC_TIMEOUT).await
     }
 
+    /// Sends a JSON-RPC request and awaits the response for as long as the child process stays alive
+    /// (used for long-running turn executions such as ACP `session/prompt` or compaction so active
+    /// turns match native CLI behavior without artificial wall-clock timeouts, `#47`).
+    /// Immediately unblocks with `DriverError::ProcessExited` if the child exits or `close()` runs.
+    pub async fn request_until_closed(&self, method: &str, params: Value) -> Result<Value, DriverError>
+    {
+        let (id, rx) = self.send_request_frame(method, params).await?;
+        match rx.await {
+            Ok(res) => res,
+            Err(_) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                Err(DriverError::ProcessExited(format!("{} terminated before response", self.label)))
+            }
+        }
+    }
+
     pub async fn request_with_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, DriverError>
+    {
+        let (id, rx) = self.send_request_frame(method, params).await?;
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(DriverError::ProcessExited(format!("{} terminated before response", self.label))),
+            Err(_) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                Err(DriverError::Io(format!("{} RPC `{method}` timed out after {}s", self.label, timeout.as_secs())))
+            }
+        }
+    }
+
+    async fn send_request_frame(&self, method: &str, params: Value) -> Result<(i64, oneshot::Receiver<Result<Value, DriverError>>), DriverError>
     {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
@@ -194,16 +255,7 @@ impl JsonRpcStdioProcess
             }
             return Err(err);
         }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(DriverError::ProcessExited(format!("{} terminated before response", self.label))),
-            Err(_) => {
-                if let Ok(mut map) = self.pending.lock() {
-                    map.remove(&id);
-                }
-                Err(DriverError::Io(format!("{} RPC `{method}` timed out after {}s", self.label, timeout.as_secs())))
-            }
-        }
+        Ok((id, rx))
     }
 
     pub async fn notify(&self, method: &str, params: Option<Value>) -> Result<(), DriverError>
@@ -277,5 +329,21 @@ mod tests
         while let Ok(ev) = rx2.try_recv() {
             assert!(!matches!(ev, DriverEvent::ProcessCrashed { .. }), "graceful close must not emit crash");
         }
+    }
+
+    #[tokio::test]
+    async fn non_utf8_stdout_line_does_not_abort_reader_and_request_until_closed_succeeds()
+    {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        // Emit an invalid UTF-8 noise line followed by a valid JSON-RPC response for id 1.
+        let script = r#"printf '\377\376non-utf8-noise\n'; read line; printf '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'"#;
+        let proc = JsonRpcStdioProcess::spawn("/bin/sh", &["-c", script], "/tmp", "test-utf8", tx, |msg, pending, _| {
+            if let (Some(id), None) = (msg.id, msg.method) {
+                JsonRpcStdioProcess::resolve_rpc_id(pending, &id, msg.result, msg.error);
+            }
+        })
+        .unwrap();
+        let val = proc.request_until_closed("session/prompt", json!({})).await.expect("must survive non-utf8 stdout line");
+        assert_eq!(val["ok"], true);
     }
 }

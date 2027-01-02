@@ -1,9 +1,9 @@
 //! Loopback JSON-lines control socket server and IPC command dispatch.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::raw::c_int;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -13,6 +13,9 @@ use crate::handlers::SharedHostState;
 use crate::input;
 use crate::loader::CefApi;
 use crate::session;
+
+const MAX_CONTROL_LINE_BYTES: usize = 1024 * 1024;
+const CONTROL_CHANNEL_CAPACITY: usize = 128;
 
 pub struct PendingControlRequest
 {
@@ -32,7 +35,8 @@ impl ControlServer
     {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-        let (cmd_tx, cmd_rx) = mpsc::channel::<PendingControlRequest>();
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<PendingControlRequest>(CONTROL_CHANNEL_CAPACITY);
+        let active_conns = Arc::new(AtomicUsize::new(0));
 
         std::thread::spawn(move || {
             for conn in listener.incoming() {
@@ -43,21 +47,43 @@ impl ControlServer
                 let _ = stream.set_nodelay(true);
                 let tx = cmd_tx.clone();
                 let stop = shutdown_flag.clone();
+                let conns = active_conns.clone();
+                conns.fetch_add(1, Ordering::SeqCst);
                 std::thread::spawn(move || {
-                    let Ok(mut writer) = stream.try_clone() else { return };
-                    let reader = BufReader::new(stream);
-                    for line in reader.lines().map_while(Result::ok) {
+                    let Ok(mut writer) = stream.try_clone() else {
+                        conns.fetch_sub(1, Ordering::SeqCst);
+                        return;
+                    };
+                    let mut reader = BufReader::new(stream);
+                    let mut saw_valid_command = false;
+                    loop {
                         if stop.load(Ordering::SeqCst) {
                             break;
                         }
+                        let mut buf = Vec::new();
+                        let read_res = reader.by_ref().take((MAX_CONTROL_LINE_BYTES + 1) as u64).read_until(b'\n', &mut buf);
+                        let Ok(n) = read_res else { break };
+                        if n == 0 {
+                            break;
+                        }
+                        if buf.len() > MAX_CONTROL_LINE_BYTES {
+                            let _ = writeln!(writer, "{}", json!({ "ok": false, "error": "control command exceeds 1 MiB limit" }));
+                            let _ = writer.flush();
+                            break;
+                        }
+                        let line = String::from_utf8_lossy(&buf);
                         let trimmed = line.trim();
                         if trimmed.is_empty() {
                             continue;
                         }
                         let payload: Value = match serde_json::from_str(trimmed) {
-                            Ok(v) => v,
+                            Ok(v) => {
+                                saw_valid_command = true;
+                                v
+                            }
                             Err(e) => {
                                 let _ = writeln!(writer, "{}", json!({ "ok": false, "error": format!("invalid json: {e}") }));
+                                let _ = writer.flush();
                                 continue;
                             }
                         };
@@ -72,8 +98,12 @@ impl ControlServer
                             break;
                         }
                     }
-                    // Parent daemon disconnected: shut down CEF cleanly so zero orphan Chromium processes leak.
-                    stop.store(true, Ordering::SeqCst);
+                    // Shut down CEF cleanly only when the last active parent control client disconnects
+                    // (a stray empty probe connecting while parent is alive cannot kill the host, `L7`).
+                    let remaining = conns.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+                    if remaining == 0 && saw_valid_command {
+                        stop.store(true, Ordering::SeqCst);
+                    }
                 });
             }
         });

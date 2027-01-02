@@ -78,7 +78,6 @@ unsafe extern "C" fn app_on_before_command_line_processing(self_: *mut cef_app_t
     append_switch("disable-component-update");
     append_switch("disable-breakpad");
     append_switch("no-pings");
-    append_kv("remote-allow-origins", "*");
     // In OSR mode, software compositing guarantees reliable BGRA OnPaint across Wayland/Niri/hybrid GPUs.
     if app.osr_mode && std::env::var("AKMUX_CEF_ENABLE_GPU").ok().as_deref() != Some("1") {
         append_switch("disable-gpu");

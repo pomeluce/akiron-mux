@@ -354,6 +354,34 @@ fn all_rpc_event_variants_roundtrip_json()
         },
         RpcEvent::SkillsUpdated { skills: vec![] },
         RpcEvent::ThreadsSnapshotReplaced { threads: vec![] },
+        RpcEvent::ThreadUsageUpdated {
+            thread_id: "t1".into(),
+            usage: ThreadContextUsage {
+                used_tokens: 1200,
+                context_window: Some(128_000),
+                input_tokens: Some(800),
+                output_tokens: Some(400),
+                cached_tokens: Some(200),
+                estimated: false,
+            },
+        },
+        RpcEvent::AntigravityModelConfigUpdated {
+            config: AntigravityGlobalModelConfig {
+                model: Some("gemini-2.5-pro".into()),
+                reasoning_effort: Some("high".into()),
+                native_model: None,
+                orchestrator: None,
+            },
+        },
+        RpcEvent::TerminalOutput {
+            session_id: "term-1".into(),
+            data_base64: "aGkK".into(),
+        },
+        RpcEvent::TerminalExited {
+            session_id: "term-1".into(),
+            exit_code: Some(0),
+        },
+        RpcEvent::WorkspaceFilesChanged { cwd: "/work/akmux".into() },
     ];
 
     for (idx, ev) in events.into_iter().enumerate() {

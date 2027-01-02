@@ -21,7 +21,7 @@ use akmux_protocol::{RpcError, RpcErrorCode};
 use flate2::read::DeflateDecoder;
 
 pub use create::create_zip_from_dir;
-pub use download::download_https_bytes;
+pub use download::{download_https_bytes, download_https_bytes_with_timeout};
 
 pub const MAX_ARCHIVE_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_ARCHIVE_FILES: usize = 512;
